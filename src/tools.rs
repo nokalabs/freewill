@@ -954,11 +954,6 @@ async fn tool_mac_system(args: &Value, gate: &GatePolicy) -> String {
                     trimmed.to_string()
                 };
                 Command::new("open").arg(target).output()
-            } else if matches!(
-                trimmed.to_lowercase().as_str(),
-                "browser" | "default browser" | "web browser" | "my browser"
-            ) {
-                Command::new(mac_ui_bin()).arg("open-default-browser").output()
             } else {
                 Command::new("open").args(["-a", trimmed]).output()
             };

@@ -265,30 +265,6 @@ case "status":
     let ax = isAccessibilityTrusted(prompt: false)
     let sr = CGPreflightScreenCaptureAccess()
     print("{\"accessibility\":\(ax ? "true" : "false"),\"screen_recording\":\(sr ? "true" : "false")}")
-case "default-browser":
-    if let appUrl = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!) {
-        print(appUrl.path)
-    } else {
-        print("/Applications/Safari.app")
-    }
-case "open-default-browser":
-    if let appUrl = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!) {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        task.arguments = ["-a", appUrl.path]
-        try? task.run()
-        task.waitUntilExit()
-        if task.terminationStatus == 0 {
-            let name = appUrl.deletingPathExtension().lastPathComponent
-            print("Opened default browser `\(name)` (exit 0, now active)")
-        } else {
-            print("Error: failed to open default browser at \(appUrl.path)")
-            exit(1)
-        }
-    } else {
-        print("Error: could not resolve macOS default browser")
-        exit(1)
-    }
 case "prompt-accessibility":
     let ok = isAccessibilityTrusted(prompt: true)
     if !ok {
