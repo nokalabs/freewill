@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>freewill</title>
+  <style>
+    :root { color-scheme: dark; --bg: #0a0c0f; --panel: #12161c; --border: #222934; --fg: #e7ecf3; --muted: #8892a4; --accent: #5eead4; --warn: #fbbf24; --danger: #f87171; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, sans-serif; background: var(--bg); color: var(--fg); height: 100vh; display: flex; flex-direction: column; }
+    header { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; background: var(--panel); gap: 8px; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; letter-spacing: -0.02em; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); display: inline-block; }
+    .controls { display: flex; gap: 10px; align-items: center; font-size: 12px; color: var(--muted); }
+    .controls label { display: flex; align-items: center; gap: 4px; cursor: pointer; user-select: none; }
+    #approvals { background: #1c1608; border-bottom: 1px solid #4d380c; padding: 8px 14px; display: none; flex-direction: column; gap: 6px; font-size: 12px; }
+    .app-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .app-row code { color: var(--warn); font-size: 12px; word-break: break-all; }
+    main { flex: 1; display: grid; grid-template-columns: 1fr 300px; overflow: hidden; }
+    @media (max-width: 720px) { main { grid-template-columns: 1fr; } aside { display: none; } }
+    #log { padding: 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+    .msg { max-width: 720px; padding: 10px 13px; border-radius: 10px; line-height: 1.48; font-size: 13.5px; white-space: pre-wrap; border: 1px solid var(--border); background: var(--panel); }
+    .msg.user { align-self: flex-end; border-color: #234e48; background: #0f2422; }
+    .msg.sys { color: var(--muted); font-size: 12px; border-style: dashed; }
+    aside { border-left: 1px solid var(--border); display: flex; flex-direction: column; background: #0d1015; overflow: hidden; }
+    .tabs { display: flex; border-bottom: 1px solid var(--border); }
+    .tabs button { flex: 1; border: 0; border-radius: 0; padding: 8px; font-size: 12px; background: transparent; color: var(--muted); }
+    .tabs button.active { color: var(--accent); border-bottom: 2px solid var(--accent); }
+    #side { flex: 1; padding: 12px; overflow-y: auto; font-size: 11.5px; line-height: 1.45; color: var(--muted); white-space: pre-wrap; }
+    footer { padding: 10px 14px; border-top: 1px solid var(--border); background: var(--panel); display: flex; gap: 8px; }
+    input[type="text"] { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--fg); border-radius: 8px; padding: 9px 12px; font-size: 13.5px; outline: none; }
+    input[type="text"]:focus { border-color: var(--accent); }
+    button { background: #1a212b; color: var(--fg); border: 1px solid var(--border); border-radius: 7px; padding: 6px 12px; font-size: 12.5px; cursor: pointer; }
+    button.primary { background: var(--accent); color: #051412; border-color: var(--accent); font-weight: 600; }
+    button.rec { border-color: var(--danger); color: var(--danger); }
+    button.approve { background: #14532d; border-color: #22c55e; color: #dcfce7; padding: 4px 10px; }
+    button.deny { background: #450a0a; border-color: var(--danger); color: #fecaca; padding: 4px 10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="dot"></span> freewill</div>
+    <div class="controls">
+      <label title="Speak replies via macOS / browser voice"><input type="checkbox" id="tts" /> Voice</label>
+      <label title="Bypass Gatekeeper prompts for shell & macOS actions"><input type="checkbox" id="auto" /> Autopilot</label>
+      <button id="reload" title="Reload Planner & ~/.freewill memory">Sync</button>
+    </div>
+  </header>
+  <div id="approvals"></div>
+  <main>
+    <section id="log"></section>
+    <aside>
+      <div class="tabs">
+        <button id="tab-mem" class="active">Memory</button>
+        <button id="tab-pulse">Pulse</button>
+      </div>
+      <div id="side">Loading...</div>
+    </aside>
+  </main>
+  <footer>
+    <button id="mic" title="Click to talk">Mic</button>
+    <input id="inp" type="text" placeholder="Talk or type... (Planner & Mac tools ready)" autofocus />
+    <button id="send" class="primary">Send</button>
+  </footer>
+  <script>
+    const log = document.getElementById('log');
+    const inp = document.getElementById('inp');
+    const mic = document.getElementById('mic');
+    const side = document.getElementById('side');
+    const tts = document.getElementById('tts');
+    const auto = document.getElementById('auto');
+    const approvalsEl = document.getElementById('approvals');
+    let activeTab = 'mem';
+
+    function append(role, text) {
+      const d = document.createElement('div');
+      d.className = 'msg ' + role;
+      d.textContent = text;
+      log.appendChild(d);
+      log.scrollTop = log.scrollHeight;
+      return d;
+    }
+
+    async function refreshSide() {
+      if (activeTab === 'mem') {
+        const r = await fetch('/api/memory');
+        if (r.ok) side.textContent = await r.text();
+      } else {
+        const r = await fetch('/api/pulse');
+        if (r.ok) side.textContent = JSON.stringify(await r.json(), null, 2);
+      }
+    }
+
+    document.getElementById('tab-mem').onclick = (e) => {
+      activeTab = 'mem'; e.target.classList.add('active');
+      document.getElementById('tab-pulse').classList.remove('active'); refreshSide();
+    };
+    document.getElementById('tab-pulse').onclick = (e) => {
+      activeTab = 'pulse'; e.target.classList.add('active');
+      document.getElementById('tab-mem').classList.remove('active'); refreshSide();
+    };
+
+    document.getElementById('reload').onclick = async () => {
+      await fetch('/api/reset', { method: 'POST' });
+      await refreshSide();
+      append('sys', 'Synced Planner & reloaded working memory.');
+    };
+
+    auto.onchange = async () => {
+      await fetch('/api/autopilot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: auto.checked })
+      });
+    };
+
+    async function pollApprovals() {
+      try {
+        const r = await fetch('/api/approvals');
+        if (!r.ok) return;
+        const data = await r.json();
+        auto.checked = !!data.autopilot;
+        const list = data.pending || [];
+        if (!list.length) {
+          approvalsEl.style.display = 'none';
+          approvalsEl.innerHTML = '';
+          return;
+        }
+        approvalsEl.style.display = 'flex';
+        approvalsEl.innerHTML = '';
+        for (const item of list) {
+          const row = document.createElement('div');
+          row.className = 'app-row';
+          const code = document.createElement('code');
+          code.textContent = '[Gatekeeper #' + item.id + '] ' + item.action;
+          const btns = document.createElement('div');
+          btns.style.display = 'flex'; btns.style.gap = '6px';
+          const bYes = document.createElement('button');
+          bYes.className = 'approve'; bYes.textContent = 'Approve';
+          bYes.onclick = () => decide(item.id, true);
+          const bNo = document.createElement('button');
+          bNo.className = 'deny'; bNo.textContent = 'Deny';
+          bNo.onclick = () => decide(item.id, false);
+          btns.append(bYes, bNo);
+          row.append(code, btns);
+          approvalsEl.appendChild(row);
+        }
+      } catch (_) {}
+    }
+
+    async function decide(id, approved) {
+      await fetch('/api/approvals/' + id, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved })
+      });
+      pollApprovals();
+    }
+
+    setInterval(pollApprovals, 1000);
+
+    async function sendText(text) {
+      if (!text.trim()) return;
+      append('user', text);
+      inp.value = '';
+      const thinking = append('sys', 'Thinking...');
+      try {
+        const r = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: text, speak: tts.checked })
+        });
+        const data = await r.json();
+        thinking.remove();
+        append('assistant', data.reply || data.error || '(empty)');
+        refreshSide();
+      } catch (err) {
+        thinking.textContent = 'Error: ' + err;
+      }
+    }
+
+    document.getElementById('send').onclick = () => sendText(inp.value);
+    inp.onkeydown = (e) => { if (e.key === 'Enter') sendText(inp.value); };
+
+    // Voice input: Web Speech API first, MediaRecorder -> /api/voice fallback
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let mediaRecorder = null;
+    let chunks = [];
+
+    mic.onclick = async () => {
+      if (SR) {
+        if (!window._rec) {
+          const rec = new SR();
+          rec.lang = 'en-US';
+          rec.onstart = () => { rec._on = true; mic.classList.add('rec'); mic.textContent = 'Stop'; };
+          rec.onend = () => { rec._on = false; mic.classList.remove('rec'); mic.textContent = 'Mic'; };
+          rec.onresult = (e) => sendText(e.results[0][0].transcript);
+          window._rec = rec;
+        }
+        window._rec._on ? window._rec.stop() : window._rec.start();
+        return;
+      }
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        mediaRecorder.stop();
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      chunks = [];
+      mediaRecorder = new MediaRecorder(stream);
+      mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
+      mediaRecorder.onstart = () => { mic.classList.add('rec'); mic.textContent = 'Stop'; };
+      mediaRecorder.onstop = async () => {
+        mic.classList.remove('rec'); mic.textContent = 'Mic';
+        stream.getTracks().forEach(t => t.stop());
+        const fd = new FormData();
+        fd.append('file', new Blob(chunks, { type: 'audio/webm' }), 'voice.webm');
+        const thinking = append('sys', 'Transcribing...');
+        const r = await fetch('/api/voice', { method: 'POST', body: fd });
+        const data = await r.json();
+        thinking.remove();
+        if (data.transcript) append('user', data.transcript);
+        append('assistant', data.reply || data.error || '(empty)');
+        refreshSide();
+      };
+      mediaRecorder.start();
+    };
+
+    refreshSide();
+    pollApprovals();
+  </script>
+</body>
+</html>
