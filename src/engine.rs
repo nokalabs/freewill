@@ -1,15 +1,28 @@
 use crate::agents::AgentRegistry;
 use crate::aiplug::{AiplugClient, AiplugToolCall, ChatMessage};
-use crate::config::{home_dir, load_memory_bundle, Config};
+use crate::config::Config;
 use crate::conversations::SavedTurn;
 use crate::gatekeeper::ApprovalHub;
 use crate::mcp::McpManager;
+use crate::memory;
 use crate::tools;
 use crate::voice::{preset_by_id, VoiceEngine};
 use anyhow::Result;
-use chrono::Utc;
+use chrono::Local;
 use serde_json::{json, Value};
-use std::fs;
+use std::collections::HashSet;
+
+pub const DEFAULT_SYSTEM_PROMPT: &str = "\
+You are Will, the personal AI coordinator inside Freewill running locally on {{user_name}}'s Mac.
+{{language_hint}}
+
+Core principles:
+- Keep replies concise, direct, warm, and formatted in clean Markdown.
+- Only you (Will) speak with {{user_name}}, manage user-facing apps/actions, and write to the dated Memory diary.
+- Memory is your personal diary: automatically add short, factual dated entries (`memory_add`) when important decisions, preferences, project milestones, or life plans come up; edit (`memory_edit`) or delete (`memory_delete`) outdated entries to keep the diary crisp.
+- Deploy background agents (`spawn_agent`) with short human first names whenever parallel research or multi-step work helps. Agents only report back to you, never to the user, and can only read memory or suggest entries—you decide whether to save their suggestions, assign follow-ups (`message_agent`), or dissolve them (`dissolve_agent`) once done.
+- Lazy tool loading: only core orchestration tools are preloaded. Check your Tool Directory below and call `load_tools` with the exact tool names whenever you need additional capabilities (files, memory, web, GitHub, macOS apps, screen, Pulse, or MCP).
+- Security: when using screen actions (`mac_screen_act`), always pause and ask {{user_name}} to enter passwords, 2FA codes, or CAPTCHAs directly.";
 
 const SAFE_PREFIXES: &[&str] = &[
     "ls",
@@ -64,6 +77,7 @@ pub struct AgentSession {
     voice: VoiceEngine,
     agents: AgentRegistry,
     mcp: McpManager,
+    loaded_tools: HashSet<String>,
     active_conversation_id: Option<String>,
     messages: Vec<ChatMessage>,
     accumulated_tokens: usize,
@@ -79,6 +93,7 @@ impl AgentSession {
             voice,
             agents,
             mcp,
+            loaded_tools: HashSet::new(),
             active_conversation_id: None,
             messages: Vec::new(),
             accumulated_tokens: 0,
@@ -123,21 +138,35 @@ impl AgentSession {
     }
 
     pub fn reset_with_fresh_memory(&mut self) -> Result<()> {
-        let mem_bundle = load_memory_bundle()?;
         let lang_hint = match self.cfg.default_language.as_str() {
             "hi" => "Default language preference: Hindi (हिन्दी). Reply naturally in conversational Hindi unless asked otherwise.",
             "hinglish" => "Default language preference: Natural Indian English / Hinglish—match the user's English, Hindi, or Hinglish smoothly.",
             _ => "Default language preference: English.",
         };
 
+        let template = self
+            .cfg
+            .system_prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_SYSTEM_PROMPT);
+
+        let base_prompt = template
+            .replace("{{user_name}}", &self.cfg.user_name)
+            .replace("{{language_hint}}", lang_hint);
+
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let tool_dir = tools::catalog_for_will(&self.mcp.tool_summaries());
+        let diary_index = memory::diary_index_for_prompt(24);
+
         let sys = format!(
-            "You are Freewill, a fast, natural personal AI assistant running locally on {}'s Mac. The user may also call you \"Monitor\".\n\
-             {}\n\
-             Keep replies concise, genuine, and formatted in clean Markdown.\n\
-             You can spawn background agents (`spawn_agent`, `list_agents`, `stop_agent`), search the web (`web_search`, `web_fetch`), \
-             inspect and click apps/browsers on screen (`mac_screen_see`, `mac_screen_act` — always pause and ask the user to handle passwords, 2FA, or CAPTCHAs directly), \
-             control macOS apps & system (`mac_system`, `mac_personal`), run GitHub/code tools, and schedule tasks (`schedule_pulse`).\n\n{}",
-            self.cfg.user_name, lang_hint, mem_bundle
+            "{base_prompt}\n\n\
+             Today's date: {today}\n\n\
+             ## Tool Directory (call `load_tools` with tool names when needed)\n\
+             {tool_dir}\n\n\
+             ## Memory Diary Index (load `memory_read` / `memory_add` / `memory_edit` / `memory_delete` as needed)\n\
+             {diary_index}"
         );
         self.messages = vec![ChatMessage {
             role: "system".to_string(),
@@ -146,6 +175,7 @@ impl AgentSession {
             tool_call_id: None,
             _unused: None,
         }];
+        self.loaded_tools.clear();
         self.active_conversation_id = None;
         self.accumulated_tokens = 0;
         Ok(())
@@ -201,8 +231,8 @@ impl AgentSession {
             _unused: None,
         });
 
-        let tool_defs = self.combined_tool_definitions();
-        for _step in 0..10 {
+        for _step in 0..12 {
+            let tool_defs = self.combined_tool_definitions();
             let mut sentence_buf = String::new();
             let mut pending_sentences: Vec<String> = Vec::new();
 
@@ -291,12 +321,43 @@ impl AgentSession {
     }
 
     fn combined_tool_definitions(&self) -> Value {
-        let mut arr = tools::tool_definitions();
-        arr.extend(self.mcp.aiplug_tool_defs());
-        Value::Array(arr)
+        let mcp_defs = self.mcp.aiplug_tool_defs();
+        Value::Array(tools::build_will_active_tools(&self.loaded_tools, &mcp_defs))
     }
 
     async fn execute_tool(&mut self, name: &str, args: &Value, gate: &GatePolicy) -> String {
+        if name == "load_tools" {
+            let names: Vec<String> = args
+                .get("names")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let mut loaded_now = Vec::new();
+            let mut unknown = Vec::new();
+            for n in names {
+                if tools::can_will_use(&n) || self.mcp.handles(&n) {
+                    self.loaded_tools.insert(n.clone());
+                    loaded_now.push(n);
+                } else {
+                    unknown.push(n);
+                }
+            }
+            let mut msg = String::new();
+            if !loaded_now.is_empty() {
+                msg.push_str(&format!(
+                    "Loaded tools into active session: {}. You can call them now.",
+                    loaded_now.join(", ")
+                ));
+            }
+            if !unknown.is_empty() {
+                msg.push_str(&format!(" Unknown or agent-only tools: {}.", unknown.join(", ")));
+            }
+            return if msg.is_empty() {
+                "Provide tool names from your Tool Directory.".to_string()
+            } else {
+                msg
+            };
+        }
         if self.mcp.handles(name) {
             if !check_gate(&format!("MCP {name}({args})"), false, gate).await {
                 return format!("Denied by permission check: `{name}`");
@@ -326,8 +387,8 @@ impl AgentSession {
         let prompt = vec![
             ChatMessage {
                 role: "system".to_string(),
-                content: "Summarize this session into concise markdown working memory (<800 words): \
-                     decisions, goals, progress, and immediate next steps."
+                content: "Summarize this session into one concise diary entry (<300 words): \
+                     key decisions, goals, progress, and immediate next steps."
                     .to_string(),
                 tool_calls_req: None,
                 tool_call_id: None,
@@ -344,13 +405,12 @@ impl AgentSession {
 
         if let Ok((summary, _)) = self.client.chat(&prompt, None).await {
             if let Some(body) = summary.content {
-                let path = home_dir()?.join("memory.md");
-                let doc = format!(
-                    "# Working Memory\n\n> Auto-distilled: {}\n\n{}\n",
-                    Utc::now().to_rfc3339(),
-                    body.trim()
+                let _ = memory::add_entry(
+                    None,
+                    "Session summary",
+                    body.trim(),
+                    vec!["auto-summary".to_string()],
                 );
-                fs::write(path, doc)?;
                 self.reset_with_fresh_memory()?;
             }
         }

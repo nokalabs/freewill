@@ -52,6 +52,13 @@ impl McpManager {
         self.tools.len()
     }
 
+    pub fn tool_summaries(&self) -> Vec<(String, String)> {
+        self.tools
+            .iter()
+            .map(|t| (t.exposed_name.clone(), t.description.clone()))
+            .collect()
+    }
+
     pub fn aiplug_tool_defs(&self) -> Vec<Value> {
         self.tools
             .iter()

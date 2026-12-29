@@ -1,56 +1,297 @@
 use crate::agents::AgentRegistry;
 use crate::config::{home_dir, Config};
 use crate::engine::{check_gate, is_safe_command, truncate, GatePolicy};
+use crate::memory;
 use crate::pulse::{self, PulseJob, PulseSchedule};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// Read-only / safe tool subset exposed to spawned background worker Agents.
-pub fn worker_safe_tool_definitions() -> Vec<Value> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolScope {
+    WillOnly,
+    Shared,
+    AgentOnly,
+}
+
+pub struct ToolCatalogEntry {
+    pub name: &'static str,
+    pub scope: ToolScope,
+    pub summary: &'static str,
+}
+
+/// Complete catalog of built-in tools with their role scope and short 1-line descriptions.
+/// Only this compact directory is placed in the system prompt; full JSON schemas are loaded
+/// on demand via `load_tools`.
+pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
+    // Will-only orchestration & user-facing capabilities
+    ToolCatalogEntry {
+        name: "spawn_agent",
+        scope: ToolScope::WillOnly,
+        summary: "Deploy a dedicated background agent (human name, role, strict task brief) that reports back to Will",
+    },
+    ToolCatalogEntry {
+        name: "list_agents",
+        scope: ToolScope::WillOnly,
+        summary: "Check live status, one-line reports, outputs, and memory suggestions from all agents",
+    },
+    ToolCatalogEntry {
+        name: "message_agent",
+        scope: ToolScope::WillOnly,
+        summary: "Send a follow-up task to a kept-alive idle agent in its existing context",
+    },
+    ToolCatalogEntry {
+        name: "dissolve_agent",
+        scope: ToolScope::WillOnly,
+        summary: "Stop and dissolve an agent when its work is no longer needed for this conversation",
+    },
+    ToolCatalogEntry {
+        name: "memory_add",
+        scope: ToolScope::WillOnly,
+        summary: "Create a dated diary memory entry (Will-only write access)",
+    },
+    ToolCatalogEntry {
+        name: "memory_edit",
+        scope: ToolScope::WillOnly,
+        summary: "Edit an existing dated diary memory entry by ID (Will-only)",
+    },
+    ToolCatalogEntry {
+        name: "memory_delete",
+        scope: ToolScope::WillOnly,
+        summary: "Remove an outdated diary memory entry by ID (Will-only)",
+    },
+    ToolCatalogEntry {
+        name: "write_file",
+        scope: ToolScope::WillOnly,
+        summary: "Create or overwrite a local file (requires permission approval)",
+    },
+    ToolCatalogEntry {
+        name: "edit_file",
+        scope: ToolScope::WillOnly,
+        summary: "Patch exact text inside a local file (requires permission approval)",
+    },
+    ToolCatalogEntry {
+        name: "mac_screen_act",
+        scope: ToolScope::WillOnly,
+        summary: "Click, type, press hotkeys, or open URLs on macOS (never enter passwords/2FA/CAPTCHAs)",
+    },
+    ToolCatalogEntry {
+        name: "mac_system",
+        scope: ToolScope::WillOnly,
+        summary: "macOS controls: notifications, open apps, volume, dark mode, screenshot, clipboard, battery",
+    },
+    ToolCatalogEntry {
+        name: "mac_personal",
+        scope: ToolScope::WillOnly,
+        summary: "User personal apps: Apple Calendar, Reminders, Notes, Music, Shortcuts, AppleScript",
+    },
+    ToolCatalogEntry {
+        name: "schedule_pulse",
+        scope: ToolScope::WillOnly,
+        summary: "Create a recurring reminder or background check in Pulse",
+    },
+    ToolCatalogEntry {
+        name: "list_pulse",
+        scope: ToolScope::WillOnly,
+        summary: "List all active Pulse schedules",
+    },
+    ToolCatalogEntry {
+        name: "remove_pulse",
+        scope: ToolScope::WillOnly,
+        summary: "Remove a Pulse schedule by ID",
+    },
+    // Shared tools (available on demand to both Will and background agents)
+    ToolCatalogEntry {
+        name: "memory_list",
+        scope: ToolScope::Shared,
+        summary: "List dated diary memory entries (read-only)",
+    },
+    ToolCatalogEntry {
+        name: "memory_read",
+        scope: ToolScope::Shared,
+        summary: "Read the full contents of a dated memory entry by ID (read-only)",
+    },
+    ToolCatalogEntry {
+        name: "read_file",
+        scope: ToolScope::Shared,
+        summary: "Read a local file from disk",
+    },
+    ToolCatalogEntry {
+        name: "search_files",
+        scope: ToolScope::Shared,
+        summary: "Search local files by text or regex pattern",
+    },
+    ToolCatalogEntry {
+        name: "run_shell",
+        scope: ToolScope::Shared,
+        summary: "Run shell commands (agents: read-only commands only; Will: full with approval)",
+    },
+    ToolCatalogEntry {
+        name: "web_search",
+        scope: ToolScope::Shared,
+        summary: "Search the live web (DuckDuckGo Lite)",
+    },
+    ToolCatalogEntry {
+        name: "web_fetch",
+        scope: ToolScope::Shared,
+        summary: "Fetch readable text from any HTTP/HTTPS URL",
+    },
+    ToolCatalogEntry {
+        name: "github_cli",
+        scope: ToolScope::Shared,
+        summary: "Run GitHub CLI (`gh`) queries (agents: read-only `gh` only)",
+    },
+    ToolCatalogEntry {
+        name: "mac_screen_see",
+        scope: ToolScope::Shared,
+        summary: "Inspect the current macOS screen text & element coordinates via Apple Vision OCR",
+    },
+    // Agent-only reporting channel back to Will
+    ToolCatalogEntry {
+        name: "report_to_will",
+        scope: ToolScope::AgentOnly,
+        summary: "Send a one-line live status update (and optional memory suggestion) directly to Will",
+    },
+];
+
+pub fn catalog_for_will(mcp_summaries: &[(String, String)]) -> String {
+    let mut lines = Vec::new();
+    for t in TOOL_CATALOG {
+        if matches!(t.scope, ToolScope::WillOnly | ToolScope::Shared) {
+            let tag = if t.scope == ToolScope::WillOnly { "Will-only" } else { "shared" };
+            lines.push(format!("- `{}` ({tag}): {}", t.name, t.summary));
+        }
+    }
+    for (name, desc) in mcp_summaries {
+        lines.push(format!("- `{name}` (MCP): {desc}"));
+    }
+    lines.join("\n")
+}
+
+pub fn catalog_for_agent() -> String {
+    TOOL_CATALOG
+        .iter()
+        .filter(|t| matches!(t.scope, ToolScope::Shared | ToolScope::AgentOnly))
+        .map(|t| format!("- `{}`: {}", t.name, t.summary))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn can_agent_use(name: &str) -> bool {
+    TOOL_CATALOG
+        .iter()
+        .any(|t| t.name == name && matches!(t.scope, ToolScope::Shared | ToolScope::AgentOnly))
+}
+
+pub fn can_will_use(name: &str) -> bool {
+    TOOL_CATALOG
+        .iter()
+        .any(|t| t.name == name && matches!(t.scope, ToolScope::WillOnly | ToolScope::Shared))
+}
+
+/// Core minimal toolset loaded at the start of Will's conversation (lazy loading for everything else).
+pub fn will_core_tools() -> Vec<Value> {
     vec![
-        def_run_shell(),
-        def_read_file(),
-        def_search_files(),
-        def_web_search(),
-        def_web_fetch(),
-        def_github_cli(),
-        def_mac_screen_see(),
+        def_load_tools(),
+        def_spawn_agent(),
+        def_list_agents(),
+        def_dissolve_agent(),
     ]
 }
 
-/// Complete high-frequency tool suite available to Freewill.
-pub fn tool_definitions() -> Vec<Value> {
-    vec![
-        def_spawn_agent(),
-        def_list_agents(),
-        def_stop_agent(),
-        def_run_shell(),
-        def_read_file(),
-        def_write_file(),
-        def_edit_file(),
-        def_search_files(),
-        def_web_search(),
-        def_web_fetch(),
-        def_github_cli(),
-        def_mac_screen_see(),
-        def_mac_screen_act(),
-        def_mac_system(),
-        def_mac_personal(),
-        def_update_memory(),
-        def_schedule_pulse(),
-        def_list_pulse(),
-        def_remove_pulse(),
-    ]
+/// Core minimal toolset loaded at the start of an Agent's task.
+pub fn agent_core_tools() -> Vec<Value> {
+    vec![def_load_tools(), def_report_to_will()]
+}
+
+/// Builds the active JSON tool schema list for Will from core + lazily loaded tool names.
+pub fn build_will_active_tools(loaded: &HashSet<String>, mcp_defs: &[Value]) -> Vec<Value> {
+    let mut out = will_core_tools();
+    let mut seen: HashSet<String> = out
+        .iter()
+        .filter_map(|v| v.get("name").and_then(|n| n.as_str()).map(String::from))
+        .collect();
+    for name in loaded {
+        if seen.contains(name) {
+            continue;
+        }
+        if let Some(schema) = definition_by_name(name) {
+            if can_will_use(name) {
+                seen.insert(name.clone());
+                out.push(schema);
+            }
+        } else if let Some(mcp_schema) = mcp_defs
+            .iter()
+            .find(|v| v.get("name").and_then(|n| n.as_str()) == Some(name.as_str()))
+        {
+            seen.insert(name.clone());
+            out.push(mcp_schema.clone());
+        }
+    }
+    out
+}
+
+/// Builds the active JSON tool schema list for an Agent from core + lazily loaded permitted tools.
+pub fn build_agent_active_tools(loaded: &HashSet<String>) -> Vec<Value> {
+    let mut out = agent_core_tools();
+    let mut seen: HashSet<String> = out
+        .iter()
+        .filter_map(|v| v.get("name").and_then(|n| n.as_str()).map(String::from))
+        .collect();
+    for name in loaded {
+        if seen.contains(name) || !can_agent_use(name) {
+            continue;
+        }
+        if let Some(schema) = definition_by_name(name) {
+            seen.insert(name.clone());
+            out.push(schema);
+        }
+    }
+    out
+}
+
+pub fn definition_by_name(name: &str) -> Option<Value> {
+    match name {
+        "load_tools" => Some(def_load_tools()),
+        "spawn_agent" => Some(def_spawn_agent()),
+        "list_agents" => Some(def_list_agents()),
+        "message_agent" => Some(def_message_agent()),
+        "dissolve_agent" | "stop_agent" => Some(def_dissolve_agent()),
+        "report_to_will" => Some(def_report_to_will()),
+        "memory_list" => Some(def_memory_list()),
+        "memory_read" => Some(def_memory_read()),
+        "memory_add" => Some(def_memory_add()),
+        "memory_edit" => Some(def_memory_edit()),
+        "memory_delete" => Some(def_memory_delete()),
+        "run_shell" => Some(def_run_shell()),
+        "read_file" => Some(def_read_file()),
+        "write_file" => Some(def_write_file()),
+        "edit_file" => Some(def_edit_file()),
+        "search_files" => Some(def_search_files()),
+        "web_search" => Some(def_web_search()),
+        "web_fetch" => Some(def_web_fetch()),
+        "github_cli" => Some(def_github_cli()),
+        "mac_screen_see" => Some(def_mac_screen_see()),
+        "mac_screen_act" => Some(def_mac_screen_act()),
+        "mac_system" => Some(def_mac_system()),
+        "mac_personal" => Some(def_mac_personal()),
+        "schedule_pulse" => Some(def_schedule_pulse()),
+        "list_pulse" => Some(def_list_pulse()),
+        "remove_pulse" => Some(def_remove_pulse()),
+        _ => None,
+    }
 }
 
 pub async fn execute_worker_safe_tool(name: &str, args: &Value) -> String {
     match name {
+        "memory_list" => tool_memory_list(),
+        "memory_read" => tool_memory_read(args),
         "run_shell" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
             if !is_safe_command(cmd) {
-                return format!("Blocked in background worker (non-safe command): `{cmd}`");
+                return format!("Blocked in background agent (read-only shell only): `{cmd}`");
             }
             run_shell_raw(cmd)
         }
@@ -62,11 +303,11 @@ pub async fn execute_worker_safe_tool(name: &str, args: &Value) -> String {
         "github_cli" => {
             let gh_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("");
             if !is_safe_gh(gh_args) {
-                return format!("Blocked in background worker (mutating gh command): `gh {gh_args}`");
+                return format!("Blocked in background agent (read-only gh only): `gh {gh_args}`");
             }
             run_shell_raw(&format!("gh {gh_args}"))
         }
-        _ => format!("Tool `{name}` unavailable in worker scope"),
+        _ => format!("Tool `{name}` is restricted to Will only and unavailable in agent scope."),
     }
 }
 
@@ -106,7 +347,7 @@ pub async fn execute_tool(
         "list_agents" => {
             let list = agents.list().await;
             if list.is_empty() {
-                return "No background agents spawned in this session.".to_string();
+                return "No agents spawned in this session.".to_string();
             }
             list.iter()
                 .map(|r| {
@@ -115,20 +356,42 @@ pub async fn execute_tool(
                     } else {
                         truncate(&r.output, 900)
                     };
+                    let sug = if r.memory_suggestions.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "\n  - Memory suggestions (for Will to decide): {}",
+                            r.memory_suggestions.join(" | ")
+                        )
+                    };
                     format!(
-                        "- **{}** (`{}`, role: *{}*, status: `{:?}`): {}",
-                        r.name, r.id, r.role, r.status, preview
+                        "- **{}** (`{}`, role: *{}*, status: `{:?}`): {}{}",
+                        r.name, r.id, r.role, r.status, preview, sug
                     )
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n")
         }
-        "stop_agent" => {
+        "message_agent" => {
             let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            if agents.stop(id).await {
-                format!("Stopped `{id}`")
+            let task = args.get("task").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() || task.trim().is_empty() {
+                return "Error: `id` and `task` are required.".to_string();
+            }
+            match agents.send_followup(cfg.clone(), id, task.to_string()).await {
+                Some(rec) => format!(
+                    "Assigned follow-up task to `{}` ({}). Check progress via `list_agents`.",
+                    rec.name, rec.id
+                ),
+                None => format!("Agent `{id}` not found or already dissolved."),
+            }
+        }
+        "dissolve_agent" | "stop_agent" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if agents.dissolve(id).await {
+                format!("Dissolved agent `{id}`.")
             } else {
-                format!("Agent `{id}` was not active")
+                format!("Agent `{id}` not found.")
             }
         }
         "run_shell" => {
@@ -195,27 +458,48 @@ pub async fn execute_tool(
         "mac_system" => tool_mac_system(args, gate).await,
         "mac_personal" => tool_mac_personal(args, gate).await,
         "mac_screen_act" => tool_mac_screen_act(args, gate).await,
-        "update_memory" => {
-            let content = args.get("markdown").and_then(|v| v.as_str()).unwrap_or("");
-            let topic = args.get("topic").and_then(|v| v.as_str());
-            let Ok(root) = home_dir() else {
-                return "Could not resolve ~/.freewill".to_string();
-            };
-            let dest = if let Some(t) = topic {
-                let clean: String = t
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                    .collect();
-                root.join("memory").join(format!("{clean}.md"))
-            } else {
-                root.join("memory.md")
-            };
-            if let Some(p) = dest.parent() {
-                let _ = fs::create_dir_all(p);
+        "memory_list" => tool_memory_list(),
+        "memory_read" => tool_memory_read(args),
+        "memory_add" => {
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let date = args.get("date").and_then(|v| v.as_str());
+            let tags: Vec<String> = args
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            if title.is_empty() || content.is_empty() {
+                return "Error: `title` and `content` are required.".to_string();
             }
-            match fs::write(&dest, content) {
-                Ok(_) => format!("Saved memory to {}", dest.display()),
-                Err(e) => format!("Write error: {e}"),
+            match memory::add_entry(date, title, content, tags) {
+                Ok(e) => format!("Added diary memory `{}` ({}) — {}", e.id, e.date, e.title),
+                Err(err) => format!("Memory add error: {err}"),
+            }
+        }
+        "memory_edit" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let date = args.get("date").and_then(|v| v.as_str());
+            let title = args.get("title").and_then(|v| v.as_str());
+            let content = args.get("content").and_then(|v| v.as_str());
+            let tags: Option<Vec<String>> = args.get("tags").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().filter_map(|x| x.as_str().map(String::from)).collect()
+            });
+            if id.is_empty() {
+                return "Error: `id` is required.".to_string();
+            }
+            match memory::edit_entry(id, date, title, content, tags) {
+                Ok(Some(e)) => format!("Updated diary memory `{}` ({}) — {}", e.id, e.date, e.title),
+                Ok(None) => format!("Memory entry `{id}` not found."),
+                Err(err) => format!("Memory edit error: {err}"),
+            }
+        }
+        "memory_delete" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            match memory::delete_entry(id) {
+                Ok(true) => format!("Deleted diary memory `{id}`."),
+                Ok(false) => format!("Memory entry `{id}` not found."),
+                Err(err) => format!("Memory delete error: {err}"),
             }
         }
         "schedule_pulse" => {
@@ -260,6 +544,37 @@ pub async fn execute_tool(
             }
         }
         _ => format!("Unknown tool: {name}"),
+    }
+}
+
+fn tool_memory_list() -> String {
+    match memory::list_entries() {
+        Ok(list) if list.is_empty() => "No memory entries yet.".to_string(),
+        Ok(list) => list
+            .iter()
+            .map(|e| {
+                let tags = if e.tags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", e.tags.join(", "))
+                };
+                format!("- `{}` ({}) **{}**{}", e.id, e.date, e.title, tags)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Err(e) => format!("Memory list error: {e}"),
+    }
+}
+
+fn tool_memory_read(args: &Value) -> String {
+    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if id.is_empty() {
+        return "Error: `id` is required.".to_string();
+    }
+    match memory::get_entry(id) {
+        Ok(Some(e)) => format!("# {} ({})\nID: `{}`\n\n{}", e.title, e.date, e.id, e.content),
+        Ok(None) => format!("Memory entry `{id}` not found."),
+        Err(e) => format!("Memory read error: {e}"),
     }
 }
 
@@ -672,10 +987,125 @@ fn def_list_agents() -> Value {
     })
 }
 
-fn def_stop_agent() -> Value {
+fn def_load_tools() -> Value {
     json!({
-        "name": "stop_agent",
-        "description": "Stop a running background sub-agent by ID (e.g. 'agent-1').",
+        "name": "load_tools",
+        "description": "Load the full parameter schema of one or more tools from your Tool Directory so you can call them on the next step.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "names": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Exact tool names from your Tool Directory"
+                }
+            },
+            "required": ["names"]
+        }
+    })
+}
+
+fn def_message_agent() -> Value {
+    json!({
+        "name": "message_agent",
+        "description": "Send a follow-up task to an existing kept-alive agent by ID.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "task": { "type": "string", "description": "Clear follow-up task brief" }
+            },
+            "required": ["id", "task"]
+        }
+    })
+}
+
+fn def_dissolve_agent() -> Value {
+    json!({
+        "name": "dissolve_agent",
+        "description": "Stop and dissolve a background agent by ID when you no longer need it in this conversation.",
+        "parameters": {
+            "type": "object",
+            "properties": { "id": { "type": "string" } },
+            "required": ["id"]
+        }
+    })
+}
+
+fn def_report_to_will() -> Value {
+    json!({
+        "name": "report_to_will",
+        "description": "Report a concise one-line status update to Will. Optionally include a memory_suggestion for Will to decide whether to save in Will's diary.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "status_line": { "type": "string", "description": "Single crisp line describing current progress or finding" },
+                "memory_suggestion": { "type": "string", "description": "Optional brief fact or decision you suggest Will save to memory" }
+            },
+            "required": ["status_line"]
+        }
+    })
+}
+
+fn def_memory_list() -> Value {
+    json!({
+        "name": "memory_list",
+        "description": "List all dated diary memory entries (ID, date, title, tags).",
+        "parameters": { "type": "object", "properties": {} }
+    })
+}
+
+fn def_memory_read() -> Value {
+    json!({
+        "name": "memory_read",
+        "description": "Read the full Markdown body of a dated memory entry by ID.",
+        "parameters": {
+            "type": "object",
+            "properties": { "id": { "type": "string" } },
+            "required": ["id"]
+        }
+    })
+}
+
+fn def_memory_add() -> Value {
+    json!({
+        "name": "memory_add",
+        "description": "Add a dated entry to Will's memory diary (Will-only). Keep entries short, factual, and scannable.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "date": { "type": "string", "description": "Optional YYYY-MM-DD date (defaults to today)" },
+                "title": { "type": "string", "description": "Short descriptive title" },
+                "content": { "type": "string", "description": "Concise Markdown summary of what to remember" },
+                "tags": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["title", "content"]
+        }
+    })
+}
+
+fn def_memory_edit() -> Value {
+    json!({
+        "name": "memory_edit",
+        "description": "Edit an existing dated memory entry by ID (Will-only).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "date": { "type": "string" },
+                "title": { "type": "string" },
+                "content": { "type": "string" },
+                "tags": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["id"]
+        }
+    })
+}
+
+fn def_memory_delete() -> Value {
+    json!({
+        "name": "memory_delete",
+        "description": "Delete an outdated memory entry by ID (Will-only).",
         "parameters": {
             "type": "object",
             "properties": { "id": { "type": "string" } },
@@ -824,21 +1254,6 @@ fn def_mac_personal() -> Value {
                 "title": { "type": "string", "description": "Optional note title" }
             },
             "required": ["action"]
-        }
-    })
-}
-
-fn def_update_memory() -> Value {
-    json!({
-        "name": "update_memory",
-        "description": "Save persistent Markdown memory into ~/.freewill/memory.md (or ~/.freewill/memory/<topic>.md).",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "markdown": { "type": "string" },
-                "topic": { "type": "string" }
-            },
-            "required": ["markdown"]
         }
     })
 }

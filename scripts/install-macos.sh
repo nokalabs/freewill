@@ -23,7 +23,7 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key>
   <string>FreewillMenuBar</string>
   <key>CFBundleIconFile</key>
-  <string>AppIcon.icns</string>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.nokalabs.freewill</string>
   <key>CFBundleName</key>
@@ -33,7 +33,7 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key>
   <string>0.1.0-dev</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>3</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
@@ -55,10 +55,21 @@ swiftc -O "$ROOT/macos/FreewillMenuBar.swift" \
   -framework AppKit -framework WebKit -framework Carbon \
   -o "$APP_DIR/MacOS/FreewillMenuBar"
 
-# Ad-hoc sign and refresh LaunchServices so Finder / Applications menu / Dock show the updated AppIcon immediately
+# Attach the icon directly to the bundle, ad-hoc sign, and flush LaunchServices + IconServices caches
+swift -e '
+import AppKit
+let appPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Freewill.app").path
+let icnsPath = appPath + "/Contents/Resources/AppIcon.icns"
+if let img = NSImage(contentsOfFile: icnsPath) {
+    NSWorkspace.shared.setIcon(img, forFile: appPath, options: [])
+}
+NSWorkspace.shared.noteFileSystemChanged(appPath)
+' >/dev/null 2>&1 || true
 codesign --force --deep --sign - "$HOME/Applications/Freewill.app" >/dev/null 2>&1 || true
 touch "$HOME/Applications/Freewill.app" "$APP_DIR/Info.plist" "$APP_DIR/Resources/AppIcon.icns"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$HOME/Applications/Freewill.app" >/dev/null 2>&1 || true
+killall iconservicesagent >/dev/null 2>&1 || true
+mdimport "$HOME/Applications/Freewill.app" >/dev/null 2>&1 || true
 
 echo "==> Installed:"
 echo "    CLI:    ~/.cargo/bin/freewill"

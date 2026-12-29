@@ -7,6 +7,7 @@ mod engine;
 mod gatekeeper;
 mod hardware;
 mod mcp;
+mod memory;
 mod pulse;
 mod tools;
 mod voice;

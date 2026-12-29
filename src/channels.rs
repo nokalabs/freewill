@@ -1,10 +1,12 @@
 use crate::agents::AgentRegistry;
 use crate::config::{load_config, load_memory_bundle, save_config, Config, TelegramConfig};
 use crate::conversations;
-use crate::engine::{AgentSession, GatePolicy, StreamEvent};
+use crate::engine::{AgentSession, GatePolicy, StreamEvent, DEFAULT_SYSTEM_PROMPT};
 use crate::gatekeeper::ApprovalHub;
 use crate::hardware::SystemProfile;
+use crate::memory;
 use crate::pulse;
+use crate::tools::{ToolScope, TOOL_CATALOG};
 use crate::voice::{is_voice_installed, VoiceEngine, VOICE_CATALOG};
 use anyhow::Result;
 use axum::{
@@ -81,6 +83,24 @@ struct AiplugModelReq {
 #[derive(Deserialize)]
 struct AiplugRemoveReq {
     provider: String,
+}
+
+#[derive(Deserialize)]
+struct AdvancedSettingsReq {
+    #[serde(default)]
+    system_prompt: String,
+}
+
+#[derive(Deserialize)]
+struct MemoryEntryReq {
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -223,10 +243,29 @@ pub fn build_router(state: AppState) -> Router {
                     })
                     .collect();
 
+                let tool_catalog: Vec<Value> = TOOL_CATALOG
+                    .iter()
+                    .map(|t| {
+                        let scope = match t.scope {
+                            ToolScope::WillOnly => "will",
+                            ToolScope::Shared => "shared",
+                            ToolScope::AgentOnly => "agent",
+                        };
+                        json!({
+                            "name": t.name,
+                            "scope": scope,
+                            "summary": t.summary,
+                        })
+                    })
+                    .collect();
+
                 Json(json!({
                     "user_name": cfg.user_name,
                     "default_language": cfg.default_language,
                     "wake_phrase": cfg.wake_phrase,
+                    "system_prompt": cfg.system_prompt.clone().unwrap_or_default(),
+                    "default_system_prompt": DEFAULT_SYSTEM_PROMPT,
+                    "tool_catalog": tool_catalog,
                     "auto_allow": st.approvals.is_autopilot(),
                     "system": st.system,
                     "aiplug": aiplug_info,
@@ -246,10 +285,32 @@ pub fn build_router(state: AppState) -> Router {
             "/api/aiplug/state",
             get(|State(st): State<AppState>| async move {
                 let cfg = st.cfg.read().await.clone();
-                tokio::task::spawn_blocking(move || aiplug_state(&cfg))
+                let client = {
+                    let g = st.agent.lock().await;
+                    g.client().clone()
+                };
+                let info = client.runtime_info().await;
+                let gateway_ok = info.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                tokio::task::spawn_blocking(move || aiplug_state(&cfg, gateway_ok))
                     .await
                     .map(Json)
                     .unwrap_or_else(|_| Json(json!({ "providers": [] })))
+            }),
+        )
+        .route(
+            "/api/aiplug/test",
+            post(|State(st): State<AppState>, Json(req): Json<AiplugRemoveReq>| async move {
+                let cfg = st.cfg.read().await.clone();
+                let slug = req.provider.trim().to_string();
+                let (ok, msg) = tokio::task::spawn_blocking(move || {
+                    if slug.is_empty() {
+                        return (false, "Provider name is required".to_string());
+                    }
+                    run_aiplug_cli(&cfg, &["transport", "test", &slug])
+                })
+                .await
+                .unwrap_or((false, "internal error".to_string()));
+                Json(json!({ "ok": ok, "message": msg }))
             }),
         )
         .route(
@@ -348,6 +409,28 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .route(
+            "/api/settings/advanced",
+            post(|State(st): State<AppState>, Json(req): Json<AdvancedSettingsReq>| async move {
+                let mut disk_cfg = load_config().unwrap_or_default();
+                let trimmed = req.system_prompt.trim().to_string();
+                disk_cfg.system_prompt = if trimmed.is_empty() || trimmed == DEFAULT_SYSTEM_PROMPT.trim() {
+                    None
+                } else {
+                    Some(trimmed)
+                };
+                let _ = save_config(&disk_cfg);
+                {
+                    let mut g = st.cfg.write().await;
+                    *g = disk_cfg.clone();
+                }
+                {
+                    let mut ag = st.agent.lock().await;
+                    let _ = ag.update_config(disk_cfg);
+                }
+                Json(json!({ "ok": true }))
+            }),
+        )
+        .route(
             "/api/onboarding/progress",
             get(|State(st): State<AppState>| async move {
                 Json(st.voice.download_progress().await)
@@ -401,13 +484,64 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/agents/{id}/stop",
             post(|State(st): State<AppState>, Path(id): Path<String>| async move {
-                let stopped = st.agents.stop(&id).await;
-                Json(json!({ "stopped": stopped }))
+                let dissolved = st.agents.dissolve(&id).await;
+                Json(json!({ "stopped": dissolved, "dissolved": dissolved }))
             }),
         )
         .route(
             "/api/memory",
             get(|| async { load_memory_bundle().unwrap_or_default() }),
+        )
+        .route(
+            "/api/memory/entries",
+            get(|| async {
+                let list = memory::list_entries().unwrap_or_default();
+                Json(list)
+            }),
+        )
+        .route(
+            "/api/memory/entries",
+            post(|State(st): State<AppState>, Json(req): Json<MemoryEntryReq>| async move {
+                if req.title.trim().is_empty() || req.content.trim().is_empty() {
+                    return Json(json!({ "ok": false, "error": "Title and content are required" }));
+                }
+                match memory::add_entry(req.date.as_deref(), &req.title, &req.content, req.tags) {
+                    Ok(entry) => {
+                        let mut ag = st.agent.lock().await;
+                        let _ = ag.reset_with_fresh_memory();
+                        Json(json!({ "ok": true, "entry": entry }))
+                    }
+                    Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+                }
+            }),
+        )
+        .route(
+            "/api/memory/entries/{id}",
+            post(|State(st): State<AppState>, Path(id): Path<String>, Json(req): Json<MemoryEntryReq>| async move {
+                let tags = if req.tags.is_empty() { None } else { Some(req.tags) };
+                let title = if req.title.trim().is_empty() { None } else { Some(req.title.as_str()) };
+                let content = if req.content.trim().is_empty() { None } else { Some(req.content.as_str()) };
+                match memory::edit_entry(&id, req.date.as_deref(), title, content, tags) {
+                    Ok(Some(entry)) => {
+                        let mut ag = st.agent.lock().await;
+                        let _ = ag.reset_with_fresh_memory();
+                        Json(json!({ "ok": true, "entry": entry }))
+                    }
+                    Ok(None) => Json(json!({ "ok": false, "error": "Entry not found" })),
+                    Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+                }
+            }),
+        )
+        .route(
+            "/api/memory/entries/{id}",
+            delete(|State(st): State<AppState>, Path(id): Path<String>| async move {
+                let ok = memory::delete_entry(&id).unwrap_or(false);
+                if ok {
+                    let mut ag = st.agent.lock().await;
+                    let _ = ag.reset_with_fresh_memory();
+                }
+                Json(json!({ "deleted": ok }))
+            }),
         )
         .route(
             "/api/schedules",
@@ -615,7 +749,13 @@ fn list_aiplug_transports(cfg: &Config) -> Value {
     }
 }
 
-fn aiplug_state(cfg: &Config) -> Value {
+fn is_local_provider(slug: &str) -> bool {
+    matches!(slug, "ollama" | "lm-studio" | "llama-cpp" | "llamafile" | "vllm" | "localai")
+}
+
+/// Returns configured aiplug providers instantly from local config + gateway health
+/// without wasting a remote LLM network call on every Settings tab open.
+fn aiplug_state(cfg: &Config, gateway_ok: bool) -> Value {
     let list = list_aiplug_transports(cfg);
     let providers: Vec<Value> = list
         .as_array()
@@ -623,10 +763,19 @@ fn aiplug_state(cfg: &Config) -> Value {
         .unwrap_or_default()
         .iter()
         .map(|t| {
+            let name = t.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            let has_key = t
+                .get("apiKey")
+                .and_then(|k| k.as_str())
+                .map(|k| !k.is_empty())
+                .unwrap_or(false);
+            let model = t.get("model").and_then(|m| m.as_str()).unwrap_or("");
+            let configured_ok = !model.is_empty() && (has_key || is_local_provider(name));
             json!({
-                "name": t.get("name").cloned().unwrap_or(Value::Null),
-                "model": t.get("model").cloned().unwrap_or(Value::Null),
-                "has_key": t.get("apiKey").and_then(|k| k.as_str()).map(|k| !k.is_empty()).unwrap_or(false),
+                "name": name,
+                "model": model,
+                "has_key": has_key,
+                "configured_ok": configured_ok,
                 "active": t.get("active").and_then(|a| a.as_str()) == Some("*"),
             })
         })
@@ -635,54 +784,84 @@ fn aiplug_state(cfg: &Config) -> Value {
         .iter()
         .find(|p| p.get("active").and_then(|a| a.as_bool()) == Some(true))
         .cloned();
-    let working = match &active {
-        Some(a) => {
-            let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            let (ok, _) = run_aiplug_cli(cfg, &["transport", "test", name]);
-            ok
-        }
-        None => false,
-    };
+    let working = active
+        .as_ref()
+        .map(|a| gateway_ok && a.get("configured_ok").and_then(|v| v.as_bool()).unwrap_or(false))
+        .unwrap_or(false);
     json!({ "providers": providers, "active": active, "working": working })
 }
 
-/// Adds a provider, or updates only the fields that were supplied for an existing one
-/// (changing just the model never touches the saved key).
+/// Validates inputs strictly BEFORE adding or testing remotely.
+/// - New providers require a model name and (for cloud providers) an API key, and MUST pass
+///   `aiplug transport test` or they are rolled back and never left in the list.
+/// - Existing providers update only supplied fields (changing model alone preserves the saved key).
 fn configure_aiplug_provider(cfg: &Config, provider: &str, api_key: &str, model: &str, activate: bool) -> Value {
     let slug = provider.trim();
+    let clean_key = api_key.trim();
+    let clean_model = model.trim();
     if slug.is_empty() {
-        return json!({ "ok": false, "message": "Choose a provider" });
+        return json!({ "ok": false, "message": "Choose a provider." });
     }
     let configured = list_aiplug_transports(cfg)
         .as_array()
         .map(|a| a.iter().any(|t| t.get("name").and_then(|n| n.as_str()) == Some(slug)))
         .unwrap_or(false);
 
-    let key_flag = format!("--api-key={}", api_key.trim());
-    let model_flag = format!("--model={}", model.trim());
-    let mut args: Vec<&str> = if configured {
-        vec!["transport", "update", slug]
-    } else {
-        vec!["transport", "add", slug, "--yes"]
-    };
-    if !api_key.trim().is_empty() {
+    if !configured {
+        if clean_model.is_empty() {
+            return json!({ "ok": false, "message": "Enter a model name before adding." });
+        }
+        if !is_local_provider(slug) && clean_key.is_empty() {
+            return json!({ "ok": false, "message": "Enter an API key before adding." });
+        }
+
+        let key_flag = format!("--api-key={clean_key}");
+        let model_flag = format!("--model={clean_model}");
+        let mut args = vec!["transport", "add", slug, "--yes", &model_flag];
+        if !clean_key.is_empty() {
+            args.push(&key_flag);
+        }
+        let (added, add_msg) = run_aiplug_cli(cfg, &args);
+        if !added {
+            return json!({ "ok": false, "message": add_msg });
+        }
+
+        // Verify connection before committing to the saved list; roll back if it fails
+        let (tested, test_msg) = run_aiplug_cli(cfg, &["transport", "test", slug]);
+        if !tested {
+            let _ = run_aiplug_cli(cfg, &["transport", "remove", slug, "--yes"]);
+            return json!({
+                "ok": false,
+                "message": format!("Connection test failed (not added): {test_msg}")
+            });
+        }
+
+        if activate {
+            let _ = run_aiplug_cli(cfg, &["transport", "use", slug, "--yes"]);
+        }
+        return json!({ "ok": true, "message": "Verified and added" });
+    }
+
+    // Existing configured provider: update only supplied fields (model-only keeps saved key)
+    let key_flag = format!("--api-key={clean_key}");
+    let model_flag = format!("--model={clean_model}");
+    let mut args = vec!["transport", "update", slug];
+    if !clean_key.is_empty() {
         args.push(&key_flag);
     }
-    if !model.trim().is_empty() {
+    if !clean_model.is_empty() {
         args.push(&model_flag);
     }
-    if !configured || args.len() > 3 {
+    if args.len() > 3 {
         let (done, msg) = run_aiplug_cli(cfg, &args);
         if !done {
             return json!({ "ok": false, "message": msg });
         }
     }
-    if !activate {
-        return json!({ "ok": true, "message": "Saved" });
+    if activate {
+        let _ = run_aiplug_cli(cfg, &["transport", "use", slug, "--yes"]);
     }
-    let _ = run_aiplug_cli(cfg, &["transport", "use", slug, "--yes"]);
-    let (tested, test_msg) = run_aiplug_cli(cfg, &["transport", "test", slug]);
-    json!({ "ok": tested, "message": test_msg })
+    json!({ "ok": true, "message": "Saved" })
 }
 
 pub async fn run_telegram_loop(
