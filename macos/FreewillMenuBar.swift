@@ -1,20 +1,42 @@
 import AppKit
+import Carbon
 import WebKit
+
+private weak var globalAppDelegate: AppDelegate?
+
+private func hotKeyHandler(
+    nextHandler: EventHandlerCallRef?,
+    event: EventRef?,
+    userData: UnsafeMutableRawPointer?
+) -> OSStatus {
+    DispatchQueue.main.async {
+        globalAppDelegate?.togglePopoverFromHotkey()
+    }
+    return noErr
+}
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let popover = NSPopover()
     private var daemonProcess: Process?
+    private var hotKeyRef: EventHotKeyRef?
     private let daemonURL = URL(string: "http://127.0.0.1:3777")!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        globalAppDelegate = self
         NSApp.setActivationPolicy(.accessory)
+        NSApp.appearance = NSAppearance(named: .darkAqua)
         ensureDaemonRunning()
 
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = statusItem.button {
-            btn.title = "✦"
-            btn.toolTip = "Freewill Autopilot (Click to open, Right-click for menu)"
+            if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Freewill") {
+                img.isTemplate = true
+                btn.image = img
+            } else {
+                btn.title = "FW"
+            }
+            btn.toolTip = "Freewill (Option+Space to summon, Right-click for menu)"
             btn.action = #selector(handleStatusClick(_:))
             btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
             btn.target = self
@@ -23,10 +45,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let vc = WebPopoverController(url: daemonURL)
         popover.contentViewController = vc
         popover.behavior = .transient
-        popover.contentSize = NSSize(width: 780, height: 560)
+        popover.appearance = NSAppearance(named: .darkAqua)
+        popover.contentSize = NSSize(width: 460, height: 600)
+
+        registerGlobalHotKey()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let hk = hotKeyRef {
+            UnregisterEventHotKey(hk)
+        }
         if let proc = daemonProcess, proc.isRunning {
             proc.terminate()
         }
@@ -36,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let event = NSApp.currentEvent else { return }
         if event.type == .rightMouseUp {
             let menu = NSMenu()
-            menu.addItem(NSMenuItem(title: "Toggle Freewill", action: #selector(togglePopover), keyEquivalent: ""))
+            menu.addItem(NSMenuItem(title: "Summon Freewill (⌥Space)", action: #selector(togglePopover), keyEquivalent: ""))
             menu.addItem(NSMenuItem(title: "Open in Browser", action: #selector(openBrowser), keyEquivalent: "o"))
             menu.addItem(NSMenuItem.separator())
             menu.addItem(NSMenuItem(title: "Quit Freewill", action: #selector(quitApp), keyEquivalent: "q"))
@@ -48,14 +76,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func togglePopoverFromHotkey() {
+        togglePopover()
+    }
+
     @objc private func togglePopover() {
         guard let btn = statusItem.button else { return }
         if popover.isShown {
             popover.performClose(nil)
         } else {
+            ensureDaemonRunning()
             popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
             NSApp.activate(ignoringOtherApps: true)
         }
+    }
+
+    private func registerGlobalHotKey() {
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            hotKeyHandler,
+            1,
+            &eventType,
+            nil,
+            nil
+        )
+        let hotKeyID = EventHotKeyID(signature: OSType(0x46574C4C), id: 1) // 'FWLL'
+        // Option + Space (kVK_Space = 49, optionKey = 2048)
+        RegisterEventHotKey(
+            UInt32(kVK_Space),
+            UInt32(optionKey),
+            hotKeyID,
+            GetApplicationEventTarget(),
+            0,
+            &hotKeyRef
+        )
     }
 
     @objc private func openBrowser() {
@@ -69,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func ensureDaemonRunning() {
         let healthURL = URL(string: "http://127.0.0.1:3777/healthz")!
         var req = URLRequest(url: healthURL)
-        req.timeoutInterval = 0.6
+        req.timeoutInterval = 0.5
         let sem = DispatchSemaphore(value: 0)
         var alive = false
         URLSession.shared.dataTask(with: req) { _, resp, _ in
@@ -78,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             sem.signal()
         }.resume()
-        _ = sem.wait(timeout: .now() + 0.8)
+        _ = sem.wait(timeout: .now() + 0.6)
         if alive { return }
 
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -97,7 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-final class WebPopoverController: NSViewController {
+final class WebPopoverController: NSViewController, WKUIDelegate {
     private let targetURL: URL
     private var webView: WKWebView!
 
@@ -110,17 +168,34 @@ final class WebPopoverController: NSViewController {
 
     override func loadView() {
         let cfg = WKWebViewConfiguration()
-        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 780, height: 560), configuration: cfg)
+        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 460, height: 600), configuration: cfg)
+        webView.uiDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
         self.view = webView
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
         if webView.url == nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self = self else { return }
                 self.webView.load(URLRequest(url: self.targetURL))
             }
+        }
+    }
+
+    // Automatically grant microphone capture permission inside Freewill's local HUD
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        if origin.host == "127.0.0.1" || origin.host == "localhost" {
+            decisionHandler(.grant)
+        } else {
+            decisionHandler(.prompt)
         }
     }
 }

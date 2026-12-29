@@ -5,12 +5,14 @@ mod engine;
 mod gatekeeper;
 mod mcp;
 mod pulse;
+mod voice;
 
 use anyhow::Result;
 use channels::AppState;
 use clap::{Parser, Subcommand};
 use engine::{AgentSession, GatePolicy};
 use gatekeeper::ApprovalHub;
+use voice::VoiceEngine;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -101,6 +103,7 @@ async fn main() -> Result<()> {
             let root = config::ensure_layout()?;
             let cfg = config::load_config()?;
             let client = aiplug::AiplugClient::from_config(&cfg);
+            let voice = VoiceEngine::from_config(&cfg);
             let healthy = client.health().await.unwrap_or(false);
             let pulse_state = pulse::load_state()?;
             println!("Home:        {}", root.display());
@@ -110,6 +113,8 @@ async fn main() -> Result<()> {
                 if healthy { "ONLINE" } else { "STANDBY - will auto-start on first turn" },
                 cfg.auto_start_aiplug
             );
+            println!("Voice STT:   {}", voice.local_model_label());
+            println!("Voice TTS:   macOS `{}` (interruptible streaming)", cfg.tts_voice);
             println!("Web/Daemon:  http://{}", cfg.bind_addr);
             println!("Planner dir: {}", cfg.planner_dir.as_deref().unwrap_or("none"));
             println!("MCP servers: {}", cfg.mcp_servers.len());
@@ -129,7 +134,8 @@ async fn main() -> Result<()> {
             speak,
         } => {
             let cfg = config::load_config()?;
-            let mut session = AgentSession::new(cfg)?;
+            let voice = VoiceEngine::from_config(&cfg);
+            let mut session = AgentSession::new(cfg, voice)?;
             let gate = if trusted {
                 GatePolicy::TrustedAutopilot
             } else {
@@ -141,7 +147,8 @@ async fn main() -> Result<()> {
         }
         Commands::Chat { trusted, speak } => {
             let cfg = config::load_config()?;
-            let mut session = AgentSession::new(cfg)?;
+            let voice = VoiceEngine::from_config(&cfg);
+            let mut session = AgentSession::new(cfg, voice)?;
             let gate = if trusted {
                 GatePolicy::TrustedAutopilot
             } else {
@@ -177,8 +184,16 @@ async fn main() -> Result<()> {
             let tg_cfg = cfg.telegram.clone();
             let tick_secs = cfg.pulse_interval_secs;
 
+            let voice = VoiceEngine::from_config(&cfg);
+            if voice.has_local_whisper() {
+                let v_warm = voice.clone();
+                tokio::spawn(async move {
+                    let _ = v_warm.ensure_whisper_server().await;
+                });
+            }
+
             let approvals = ApprovalHub::new(trusted);
-            let shared = Arc::new(Mutex::new(AgentSession::new(cfg)?));
+            let shared = Arc::new(Mutex::new(AgentSession::new(cfg, voice.clone())?));
 
             let (alert_tx, mut alert_rx) = mpsc::channel::<String>(32);
             tokio::spawn(pulse::run_loop(tick_secs, Arc::new(alert_tx)));
@@ -198,14 +213,16 @@ async fn main() -> Result<()> {
             if tg_cfg.bot_token.is_some() {
                 let tg_agent = Arc::clone(&shared);
                 let tg_approvals = approvals.clone();
+                let tg_voice = voice.clone();
                 tokio::spawn(async move {
-                    let _ = channels::run_telegram_loop(tg_cfg, tg_agent, tg_approvals).await;
+                    let _ = channels::run_telegram_loop(tg_cfg, tg_agent, tg_approvals, tg_voice).await;
                 });
             }
 
             let app = channels::build_router(AppState {
                 agent: shared,
                 approvals,
+                voice,
             });
             let listener = tokio::net::TcpListener::bind(&addr).await?;
             println!("freewill daemon listening on http://{addr}");

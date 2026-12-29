@@ -18,6 +18,10 @@ pub struct Config {
     pub rebirth_threshold_pct: usize,
     pub pulse_interval_secs: u64,
     pub auto_speak_macos: bool,
+    pub tts_voice: String,
+    pub whisper_port: u16,
+    pub whisper_server_bin: Option<String>,
+    pub whisper_model_path: Option<String>,
     pub telegram: TelegramConfig,
     pub mcp_servers: Vec<McpServerConfig>,
 }
@@ -62,6 +66,10 @@ impl Default for Config {
             rebirth_threshold_pct: 80,
             pulse_interval_secs: 30,
             auto_speak_macos: false,
+            tts_voice: "Samantha".to_string(),
+            whisper_port: 3712,
+            whisper_server_bin: None,
+            whisper_model_path: None,
             telegram: TelegramConfig::default(),
             mcp_servers: Vec::new(),
         }

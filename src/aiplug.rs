@@ -47,23 +47,6 @@ pub struct FunctionCall {
     pub arguments: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Usage {
-    #[serde(alias = "totalTokens")]
-    pub total_tokens: Option<usize>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct ChatCompletionResponse {
-    choices: Vec<Choice>,
-    usage: Option<Usage>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct Choice {
-    message: WireResponseMessage,
-}
-
 #[derive(Clone)]
 pub struct AiplugClient {
     http: reqwest::Client,
@@ -167,10 +150,25 @@ impl AiplugClient {
         messages: &[ChatMessage],
         tools: Option<&Value>,
     ) -> Result<(WireResponseMessage, usize)> {
+        self.chat_streaming(messages, tools, |_| {}).await
+    }
+
+    /// Streams text deltas live via SSE from `aiplug` (`stream: true`), invoking `on_delta`
+    /// as each text chunk arrives while assembling any tool calls.
+    pub async fn chat_streaming<F>(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&Value>,
+        mut on_delta: F,
+    ) -> Result<(WireResponseMessage, usize)>
+    where
+        F: FnMut(&str),
+    {
         self.ensure_online().await?;
         let url = format!("{}/v1/chat/completions", self.base_url);
         let mut body = serde_json::json!({
             "messages": messages,
+            "stream": true,
         });
         if let Some(model) = &self.default_model {
             body["model"] = Value::String(model.clone());
@@ -181,7 +179,7 @@ impl AiplugClient {
             }
         }
 
-        let resp = self
+        let mut resp = self
             .http
             .post(&url)
             .json(&body)
@@ -190,23 +188,97 @@ impl AiplugClient {
             .with_context(|| format!("Failed calling aiplug at {}", self.base_url))?;
 
         let status = resp.status();
-        let raw = resp.text().await?;
         if !status.is_success() {
+            let raw = resp.text().await.unwrap_or_default();
             bail!("aiplug returned HTTP {}: {}", status, raw);
         }
 
-        let parsed: ChatCompletionResponse =
-            serde_json::from_str(&raw).with_context(|| format!("Invalid JSON from aiplug: {raw}"))?;
-        let first = parsed
-            .choices
-            .into_iter()
-            .next()
-            .context("aiplug returned empty choices")?;
-        let tokens = parsed
-            .usage
-            .and_then(|u| u.total_tokens)
-            .unwrap_or_else(|| estimate_tokens(messages));
-        Ok((first.message, tokens))
+        let mut buffer = String::new();
+        let mut full_content = String::new();
+        let mut tool_calls: Vec<ToolCall> = Vec::new();
+        let mut total_tokens: Option<usize> = None;
+
+        while let Some(chunk) = resp.chunk().await? {
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(pos) = buffer.find('\n') {
+                let line = buffer[..pos].trim().to_string();
+                buffer.drain(..=pos);
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let payload = data.trim();
+                if payload.is_empty() || payload == "[DONE]" {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_str::<Value>(payload) else {
+                    continue;
+                };
+                if let Some(err_msg) = val.pointer("/error/message").and_then(|m| m.as_str()) {
+                    bail!("aiplug stream error: {err_msg}");
+                }
+                if let Some(tok) = val
+                    .pointer("/usage/totalTokens")
+                    .or_else(|| val.pointer("/usage/total_tokens"))
+                    .and_then(|v| v.as_u64())
+                {
+                    total_tokens = Some(tok as usize);
+                }
+                if let Some(delta_txt) = val
+                    .pointer("/choices/0/delta/content")
+                    .and_then(|c| c.as_str())
+                {
+                    if !delta_txt.is_empty() {
+                        full_content.push_str(delta_txt);
+                        on_delta(delta_txt);
+                    }
+                }
+                if let Some(arr) = val
+                    .pointer("/choices/0/delta/tool_calls")
+                    .and_then(|t| t.as_array())
+                {
+                    for tc in arr {
+                        let id = tc
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("call")
+                            .to_string();
+                        let name = tc
+                            .pointer("/function/name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let arguments = tc
+                            .pointer("/function/arguments")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("{}")
+                            .to_string();
+                        if !name.is_empty() {
+                            tool_calls.push(ToolCall {
+                                id,
+                                kind: "function".to_string(),
+                                function: FunctionCall { name, arguments },
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let tokens = total_tokens.unwrap_or_else(|| estimate_tokens(messages) + full_content.len() / 4);
+        let msg = WireResponseMessage {
+            role: "assistant".to_string(),
+            content: if full_content.is_empty() {
+                None
+            } else {
+                Some(full_content)
+            },
+            tool_calls: if tool_calls.is_empty() {
+                None
+            } else {
+                Some(tool_calls)
+            },
+        };
+        Ok((msg, tokens))
     }
 
     pub async fn transcribe(&self, audio_bytes: Vec<u8>, filename: &str) -> Result<String> {

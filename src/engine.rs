@@ -3,6 +3,7 @@ use crate::config::{home_dir, import_markdown_dir, load_memory_bundle, Config};
 use crate::gatekeeper::ApprovalHub;
 use crate::mcp::McpManager;
 use crate::pulse::{self, PulseJob, PulseSchedule};
+use crate::voice::VoiceEngine;
 use anyhow::Result;
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -53,21 +54,28 @@ pub enum GatePolicy {
     TrustedAutopilot,
 }
 
+pub enum StreamEvent {
+    Delta(String),
+    Tool(String),
+}
+
 pub struct AgentSession {
     cfg: Config,
     client: AiplugClient,
+    voice: VoiceEngine,
     mcp: McpManager,
     messages: Vec<ChatMessage>,
     accumulated_tokens: usize,
 }
 
 impl AgentSession {
-    pub fn new(cfg: Config) -> Result<Self> {
+    pub fn new(cfg: Config, voice: VoiceEngine) -> Result<Self> {
         let client = AiplugClient::from_config(&cfg);
         let mcp = McpManager::start(&cfg.mcp_servers);
         let mut session = Self {
             cfg,
             client,
+            voice,
             mcp,
             messages: Vec::new(),
             accumulated_tokens: 0,
@@ -110,7 +118,31 @@ impl AgentSession {
         Ok(())
     }
 
-    pub async fn turn(&mut self, user_input: &str, gate: &GatePolicy, speak_override: bool) -> Result<String> {
+    pub async fn turn(
+        &mut self,
+        user_input: &str,
+        gate: &GatePolicy,
+        speak_override: bool,
+    ) -> Result<String> {
+        self.turn_streaming(user_input, gate, speak_override, |_| {})
+            .await
+    }
+
+    /// Streams tokens live and speaks completed sentences immediately as they stream in,
+    /// allowing human barge-in (`VoiceEngine::interrupt`) mid-response.
+    pub async fn turn_streaming<F>(
+        &mut self,
+        user_input: &str,
+        gate: &GatePolicy,
+        speak_override: bool,
+        mut on_event: F,
+    ) -> Result<String>
+    where
+        F: FnMut(StreamEvent),
+    {
+        self.voice.reset_turn();
+        let should_speak = self.cfg.auto_speak_macos || speak_override;
+
         self.messages.push(ChatMessage {
             role: "user".to_string(),
             content: user_input.to_string(),
@@ -121,7 +153,36 @@ impl AgentSession {
 
         let tools = self.combined_tool_definitions();
         for _step in 0..10 {
-            let (assistant_msg, tokens) = self.client.chat(&self.messages, Some(&tools)).await?;
+            let mut sentence_buf = String::new();
+            let mut ready_sentences: Vec<String> = Vec::new();
+            let voice_handle = self.voice.clone();
+
+            let (assistant_msg, tokens) = self
+                .client
+                .chat_streaming(&self.messages, Some(&tools), |delta| {
+                    on_event(StreamEvent::Delta(delta.to_string()));
+                    if should_speak {
+                        sentence_buf.push_str(delta);
+                        while let Some(idx) = find_sentence_break(&sentence_buf) {
+                            let piece = sentence_buf[..=idx].trim().to_string();
+                            sentence_buf.drain(..=idx);
+                            if piece.len() >= 3 {
+                                ready_sentences.push(piece.clone());
+                                let vh = voice_handle.clone();
+                                tokio::spawn(async move {
+                                    vh.enqueue_sentence(&piece).await;
+                                });
+                            }
+                        }
+                    }
+                })
+                .await?;
+
+            if should_speak && !sentence_buf.trim().is_empty() {
+                let tail = sentence_buf.trim().to_string();
+                self.voice.enqueue_sentence(&tail).await;
+            }
+
             self.accumulated_tokens += tokens;
             let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
             let content_str = assistant_msg.content.clone().unwrap_or_default();
@@ -151,9 +212,6 @@ impl AgentSession {
             });
 
             if tool_calls.is_empty() {
-                if (self.cfg.auto_speak_macos || speak_override) && !content_str.is_empty() {
-                    speak_macos(&content_str);
-                }
                 if self.should_rebirth() {
                     let _ = self.rebirth_memory().await;
                 }
@@ -161,6 +219,7 @@ impl AgentSession {
             }
 
             for tc in tool_calls {
+                on_event(StreamEvent::Tool(tc.function.name.clone()));
                 let args: Value = serde_json::from_str(&tc.function.arguments).unwrap_or(json!({}));
                 let output = self.execute_tool(&tc.function.name, &args, gate).await;
                 self.messages.push(ChatMessage {
@@ -493,6 +552,27 @@ async fn check_gate(action_desc: &str, is_safe: bool, gate: &GatePolicy) -> bool
 pub fn speak_macos(text: &str) {
     let clean = text.replace(['*', '`', '#'], "");
     let _ = Command::new("say").arg(truncate(&clean, 600)).spawn();
+}
+
+fn find_sentence_break(buf: &str) -> Option<usize> {
+    if buf.len() < 18 {
+        return None;
+    }
+    for (idx, ch) in buf.char_indices() {
+        if idx < 12 {
+            continue;
+        }
+        if ch == '\n' {
+            return Some(idx);
+        }
+        if matches!(ch, '.' | '?' | '!') {
+            let rest = &buf[idx + ch.len_utf8()..];
+            if rest.starts_with(' ') || rest.starts_with('\n') {
+                return Some(idx);
+            }
+        }
+    }
+    None
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {
