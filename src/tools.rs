@@ -106,7 +106,7 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
     ToolCatalogEntry {
         name: "mac_screen_act",
         scope: ToolScope::MonitorOnly,
-        summary: "Click, type, press hotkeys, or open URLs on macOS (never enter passwords/2FA/CAPTCHAs)",
+        summary: "Control macOS cursor & input: move/hover (e.g. reveal hidden Dock), click, double_click, right_click, drag, scroll, type, hotkey, or open_url",
     },
     ToolCatalogEntry {
         name: "mac_system",
@@ -1001,12 +1001,18 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
     }
 }
 
-fn mac_ui_bin() -> String {
-    dirs::home_dir()
-        .map(|h| h.join(".cargo/bin/freewill-mac-ui"))
-        .filter(|p| p.exists())
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| "freewill-mac-ui".to_string())
+pub fn mac_ui_bin() -> String {
+    if let Some(home) = dirs::home_dir() {
+        let app_bin = home.join("Applications/Freewill.app/Contents/MacOS/freewill-mac-ui");
+        if app_bin.exists() {
+            return app_bin.to_string_lossy().to_string();
+        }
+        let cargo_bin = home.join(".cargo/bin/freewill-mac-ui");
+        if cargo_bin.exists() {
+            return cargo_bin.to_string_lossy().to_string();
+        }
+    }
+    "freewill-mac-ui".to_string()
 }
 
 fn tool_mac_screen_see() -> String {
@@ -1016,7 +1022,7 @@ fn tool_mac_screen_see() -> String {
             if s.trim().is_empty() {
                 "No visible screen text detected.".to_string()
             } else {
-                truncate(&s, 7000)
+                truncate(&s, 9000)
             }
         }
         Err(e) => format!("freewill-mac-ui error: {e}"),
@@ -1027,10 +1033,20 @@ async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy) -> String {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     let x = args.get("x").and_then(|v| v.as_i64()).unwrap_or(0);
     let y = args.get("y").and_then(|v| v.as_i64()).unwrap_or(0);
+    let x2 = args.get("x2").and_then(|v| v.as_i64()).unwrap_or(x);
+    let y2 = args.get("y2").and_then(|v| v.as_i64()).unwrap_or(y);
+    let dx = args.get("dx").and_then(|v| v.as_i64()).unwrap_or(0);
+    let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(-320);
+    let dwell_ms = args.get("dwell_ms").and_then(|v| v.as_i64()).unwrap_or(220);
     let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
 
     let desc = match action {
-        "click" | "double_click" => format!("{action} screen at ({x}, {y})"),
+        "move" | "hover" => format!("move cursor to ({x}, {y})"),
+        "click" => format!("click at ({x}, {y})"),
+        "double_click" => format!("double-click at ({x}, {y})"),
+        "right_click" => format!("right-click at ({x}, {y})"),
+        "drag" => format!("drag from ({x}, {y}) to ({x2}, {y2})"),
+        "scroll" => format!("scroll screen (dx={dx}, dy={dy})"),
         "type" => format!("type text on screen ({} chars)", text.len()),
         "hotkey" => format!("press hotkey `{text}`"),
         "open_url" => format!("open URL `{text}`"),
@@ -1042,8 +1058,35 @@ async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy) -> String {
 
     let bin = mac_ui_bin();
     let out = match action {
-        "click" => Command::new(bin).args(["click", &x.to_string(), &y.to_string()]).output(),
-        "double_click" => Command::new(bin).args(["double-click", &x.to_string(), &y.to_string()]).output(),
+        "move" | "hover" => Command::new(bin)
+            .args(["move", &x.to_string(), &y.to_string(), &dwell_ms.to_string()])
+            .output(),
+        "click" => Command::new(bin)
+            .args(["click", &x.to_string(), &y.to_string()])
+            .output(),
+        "double_click" => Command::new(bin)
+            .args(["double-click", &x.to_string(), &y.to_string()])
+            .output(),
+        "right_click" => Command::new(bin)
+            .args(["right-click", &x.to_string(), &y.to_string()])
+            .output(),
+        "drag" => Command::new(bin)
+            .args([
+                "drag",
+                &x.to_string(),
+                &y.to_string(),
+                &x2.to_string(),
+                &y2.to_string(),
+            ])
+            .output(),
+        "scroll" => {
+            let mut cmd = Command::new(bin);
+            cmd.args(["scroll", &dx.to_string(), &dy.to_string()]);
+            if args.get("x").is_some() && args.get("y").is_some() {
+                cmd.args([&x.to_string(), &y.to_string()]);
+            }
+            cmd.output()
+        }
         "type" => Command::new(bin).args(["type", text]).output(),
         "hotkey" => Command::new(bin).args(["hotkey", text]).output(),
         "open_url" => Command::new("open").arg(text).output(),
@@ -1061,7 +1104,7 @@ async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy) -> String {
 fn def_mac_screen_see() -> Value {
     json!({
         "name": "mac_screen_see",
-        "description": "Inspect the live macOS screen using Apple Vision OCR: returns the frontmost app name and `[x, y] label` pixel coordinates for visible buttons, links, tabs, and fields on screen.",
+        "description": "Inspect the live macOS screen using Apple Vision OCR: returns frontmost app, screen dimensions, current cursor position, Accessibility status, and `[x, y] label` pixel coordinates for visible buttons, links, tabs, emails, and inputs.",
         "parameters": { "type": "object", "properties": {} }
     })
 }
@@ -1069,17 +1112,22 @@ fn def_mac_screen_see() -> Value {
 fn def_mac_screen_act() -> Value {
     json!({
         "name": "mac_screen_act",
-        "description": "Interact with apps and browsers on screen: open a URL, click or double-click at `[x, y]` coordinates returned by `mac_screen_see`, type text into the active input, or press keyboard shortcuts (`cmd+l`, `cmd+t`, `enter`, `tab`). Never enter passwords or bypass CAPTCHAs/2FA—pause and ask the user to complete sensitive auth steps.",
+        "description": "Full macOS cursor & keyboard control: move/hover the cursor (including revealing a hidden Dock or hover menus), click, double_click, right_click, drag from (x,y) to (x2,y2), scroll (positive dy scrolls up, negative dy scrolls down), live type text into focused inputs, press hotkeys (`cmd+l`, `enter`, `down`, `escape`, etc.), or open_url. Never enter passwords or bypass CAPTCHAs/2FA—pause and ask the user.",
         "parameters": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["open_url", "click", "double_click", "type", "hotkey"]
+                    "enum": ["open_url", "move", "hover", "click", "double_click", "right_click", "drag", "scroll", "type", "hotkey"]
                 },
-                "x": { "type": "integer", "description": "Screen X coordinate for click/double_click" },
-                "y": { "type": "integer", "description": "Screen Y coordinate for click/double_click" },
-                "text": { "type": "string", "description": "URL for open_url, text for type, or key combo like 'cmd+l' / 'enter' for hotkey" }
+                "x": { "type": "integer", "description": "Screen X coordinate (for move/hover/click/double_click/right_click/drag start, optional for scroll)" },
+                "y": { "type": "integer", "description": "Screen Y coordinate (for move/hover/click/double_click/right_click/drag start, optional for scroll)" },
+                "x2": { "type": "integer", "description": "End X coordinate for drag" },
+                "y2": { "type": "integer", "description": "End Y coordinate for drag" },
+                "dx": { "type": "integer", "description": "Horizontal scroll pixels (positive=left, negative=right)" },
+                "dy": { "type": "integer", "description": "Vertical scroll pixels (positive=up, negative=down; default -320)" },
+                "dwell_ms": { "type": "integer", "description": "Milliseconds to hover after moving cursor (default 220)" },
+                "text": { "type": "string", "description": "URL for open_url, text for type, or key combo like 'cmd+l' / 'enter' / 'down' for hotkey" }
             },
             "required": ["action"]
         }

@@ -7,13 +7,14 @@ cd "$ROOT"
 echo "==> Installing freewill Rust binary to ~/.cargo/bin/freewill..."
 cargo install --path . --quiet
 
-echo "==> Compiling native Apple Vision screen-OCR & UI automation helper (~/.cargo/bin/freewill-mac-ui)..."
-swiftc -O "$ROOT/macos/FreewillMacUI.swift" \
-  -framework AppKit -framework Vision -framework CoreGraphics \
-  -o "$HOME/.cargo/bin/freewill-mac-ui"
-
 APP_DIR="$HOME/Applications/Freewill.app/Contents"
 mkdir -p "$APP_DIR/MacOS"
+
+echo "==> Compiling native Apple Vision screen-OCR & cursor automation helper (inside Freewill.app + ~/.cargo/bin)..."
+swiftc -O "$ROOT/macos/FreewillMacUI.swift" \
+  -framework AppKit -framework ApplicationServices -framework Vision -framework CoreGraphics \
+  -o "$APP_DIR/MacOS/freewill-mac-ui"
+cp -f "$APP_DIR/MacOS/freewill-mac-ui" "$HOME/.cargo/bin/freewill-mac-ui"
 
 cat > "$APP_DIR/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -27,7 +28,9 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key>
   <string>com.nokalabs.freewill</string>
   <key>CFBundleName</key>
-  <string>Freewill</string>
+  <string>freewill</string>
+  <key>CFBundleDisplayName</key>
+  <string>freewill</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

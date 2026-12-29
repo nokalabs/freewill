@@ -170,6 +170,16 @@ struct DecisionReq {
 }
 
 #[derive(Deserialize)]
+struct SpeakPromptReq {
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct MacPermReq {
+    kind: String,
+}
+
+#[derive(Deserialize)]
 struct AutopilotReq {
     enabled: bool,
 }
@@ -770,6 +780,56 @@ pub fn build_router(state: AppState) -> Router {
             post(|State(st): State<AppState>| async move {
                 st.voice.interrupt().await;
                 Json(json!({ "interrupted": true }))
+            }),
+        )
+        .route(
+            "/api/voice/speak-prompt",
+            post(|State(st): State<AppState>, Json(req): Json<SpeakPromptReq>| async move {
+                st.voice.reset_turn();
+                match st.voice.synthesize_chunk(&req.text).await {
+                    Ok(Some(id)) => Json(json!({ "ok": true, "url": format!("/api/voice/chunk/{id}") })),
+                    Ok(None) => Json(json!({ "ok": false })),
+                    Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+                }
+            }),
+        )
+        .route(
+            "/api/permissions/mac",
+            get(|| async move {
+                let bin = crate::tools::mac_ui_bin();
+                let res = tokio::task::spawn_blocking(move || {
+                    Command::new(bin)
+                        .arg("status")
+                        .output()
+                        .ok()
+                        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+                        .unwrap_or_else(|| json!({ "accessibility": false, "screen_recording": false }))
+                })
+                .await
+                .unwrap_or_else(|_| json!({ "accessibility": false, "screen_recording": false }));
+                Json(res)
+            }),
+        )
+        .route(
+            "/api/permissions/mac/grant",
+            post(|Json(req): Json<MacPermReq>| async move {
+                let bin = crate::tools::mac_ui_bin();
+                let arg = if req.kind == "screen_recording" {
+                    "prompt-screen-recording"
+                } else {
+                    "prompt-accessibility"
+                };
+                let res = tokio::task::spawn_blocking(move || {
+                    Command::new(bin)
+                        .arg(arg)
+                        .output()
+                        .ok()
+                        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+                        .unwrap_or_else(|| json!({ "ok": true }))
+                })
+                .await
+                .unwrap_or_else(|_| json!({ "ok": true }));
+                Json(res)
             }),
         )
         .route(

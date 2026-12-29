@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Freewill</title>
+  <title>freewill</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'><rect x='4' y='4' width='56' height='56' rx='14' fill='%230b0b0e'/><path d='M14 32 C20 44,26 44,32 32 C38 20,44 20,50 32' stroke='%23fff' stroke-opacity='0.48' stroke-width='4' stroke-linecap='round'/><path d='M14 32 C20 20,26 20,32 32 C38 44,44 44,50 32' stroke='%23fff' stroke-width='4' stroke-linecap='round'/></svg>" />
   <script src="/vendor/marked.min.js"></script>
   <style>
@@ -35,34 +35,63 @@
       overflow: hidden;
     }
 
-    /* Bottom-left Hands-Free Floating Wave (?hud=1, triggered by Option+Space or voice) */
-    body.hud-mode {
-      background: rgba(12, 12, 16, 0.86);
-      backdrop-filter: blur(22px);
-      -webkit-backdrop-filter: blur(22px);
+    /* Bottom-right Hands-Free Circular Floating Monitor (?hud=1) + Single-Row Fading Live Ticker */
+    html:has(body.hud-mode), body.hud-mode {
+      background: transparent !important;
     }
     body.hud-mode .app-layout { display: none !important; }
     #hudRoot {
       display: none;
       width: 100vw;
       height: 100vh;
-      align-items: center;
-      justify-content: center;
-      position: relative;
-      cursor: pointer;
-    }
-    body.hud-mode #hudRoot { display: flex; }
-    #hudWaveCanvas { width: 100%; height: 100%; display: block; }
-    #hudLabel {
-      position: absolute;
-      bottom: 5px;
-      left: 0;
-      right: 0;
-      text-align: center;
-      font-size: 11px;
-      color: rgba(237, 237, 240, 0.58);
+      flex-direction: column;
+      align-items: flex-end;
+      justify-content: flex-end;
+      gap: 8px;
+      padding: 4px 6px 4px 6px;
       pointer-events: none;
     }
+    body.hud-mode #hudRoot { display: flex; }
+    #hudTicker {
+      width: 262px;
+      min-height: 30px;
+      border-radius: 999px;
+      background: rgba(12, 12, 16, 0.72);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding: 6px 18px;
+      -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 88%, transparent 100%);
+      mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 88%, transparent 100%);
+      pointer-events: none;
+    }
+    #hudLabel {
+      white-space: nowrap;
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      color: rgba(244, 244, 248, 0.92);
+      pointer-events: none;
+    }
+    #hudOrb {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      overflow: hidden;
+      background: rgba(12, 12, 16, 0.86);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      cursor: pointer;
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    #hudWaveCanvas { width: 64px; height: 64px; display: block; }
 
     ::-webkit-scrollbar { width: 5px; height: 5px; }
     ::-webkit-scrollbar-track { background: transparent; }
@@ -707,10 +736,12 @@
   </style>
 </head>
 <body>
-  <!-- Bottom-left translucent floating wave (?hud=1, triggered ONLY by Option+Space or wake phrase) -->
-  <div id="hudRoot" title="Click to end hands-free voice">
-    <canvas id="hudWaveCanvas" width="496" height="136"></canvas>
-    <div id="hudLabel">Listening...</div>
+  <!-- Bottom-right borderless circular floating Monitor (?hud=1) + fading live ticker -->
+  <div id="hudRoot">
+    <div id="hudTicker"><span id="hudLabel">Listening…</span></div>
+    <div id="hudOrb" title="Click to stop hands-free voice">
+      <canvas id="hudWaveCanvas" width="128" height="128"></canvas>
+    </div>
   </div>
 
   <!-- Main Conversation Window -->
@@ -722,7 +753,7 @@
             <path d="M 6 20 C 14.5 34, 23.5 34, 32 20 C 40.5 6, 49.5 6, 58 20" stroke="currentColor" stroke-opacity="0.45" stroke-width="5.2" stroke-linecap="round"/>
             <path d="M 6 20 C 14.5 6, 23.5 6, 32 20 C 40.5 34, 49.5 34, 58 20" stroke="currentColor" stroke-width="5.2" stroke-linecap="round"/>
           </svg>
-          <span>Freewill</span>
+          <span>freewill</span>
         </span>
         <button id="newChatBtn" class="new-chat-btn" type="button">+ New Chat</button>
       </div>
@@ -810,7 +841,7 @@
             <path d="M 6 20 C 14.5 34, 23.5 34, 32 20 C 40.5 6, 49.5 6, 58 20" stroke="currentColor" stroke-opacity="0.45" stroke-width="5.2" stroke-linecap="round"/>
             <path d="M 6 20 C 14.5 6, 23.5 6, 32 20 C 40.5 34, 49.5 34, 58 20" stroke="currentColor" stroke-width="5.2" stroke-linecap="round"/>
           </svg>
-          <h2 id="obTitle">Welcome to Freewill</h2>
+          <h2 id="obTitle">Welcome to freewill</h2>
         </span>
         <button id="obCloseBtn" class="icon-btn" type="button" aria-label="Close setup">
           <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
@@ -907,6 +938,7 @@
   <script>
     const params = new URLSearchParams(location.search);
     const isHudMode = params.get('hud') === '1';
+    const initialHudCid = params.get('cid') || '';
     if (isHudMode) document.body.classList.add('hud-mode');
     const isChatView = !isHudMode;
     if (window.marked) marked.setOptions({ breaks: true, gfm: true });
@@ -1119,9 +1151,15 @@
         } catch (_) {}
       }
       playingAudio = false;
+      playbackEndedAt = performance.now() + 280;
+      preRoll = [];
       targetBands = [0, 0, 0, 0];
-      if (liveMode && !capturing && !streamAbort) setWaveState('listening', 'Listening...');
-      else if (!liveMode) setWaveState('idle', '');
+      if (liveMode && !capturing && !streamAbort && !turnBusy) {
+        if (activeVoiceApproval) setWaveState('listening', 'Allow ' + activeVoiceApproval.action + '? Say yes or no');
+        else setWaveState('listening', 'Listening…');
+      } else if (!liveMode) {
+        setWaveState('idle', '');
+      }
     }
 
     async function interruptEverything() {
@@ -1167,7 +1205,7 @@
 
       const w = activeCanvas.width;
       const h = activeCanvas.height;
-      const midY = h * 0.46;
+      const midY = isHudMode ? h * 0.5 : h * 0.46;
       ctx.clearRect(0, 0, w, h);
 
       const isActive = isHudMode || liveMode || playingAudio;
@@ -1176,21 +1214,22 @@
         return;
       }
       if (!reducedMotion.matches) {
-        tPhase += 0.022 + avg * 0.085 + (mode === 'thinking' ? 0.038 : 0);
+        tPhase += 0.024 + avg * 0.09 + (mode === 'thinking' ? 0.04 : 0);
       }
 
-      const padX = w * 0.14;
+      // Inside the circular floating orb, draw waves edge-to-edge so they clip cleanly at the circular border.
+      const padX = isHudMode ? -4 : w * 0.14;
       const span = w - padX * 2;
-      const maxAmp = isHudMode ? h * 0.29 : h * 0.34;
-      const breathe = 0.24 + Math.sin(tPhase * 0.7) * 0.04;
+      const maxAmp = isHudMode ? h * 0.34 : h * 0.34;
+      const breathe = 0.25 + Math.sin(tPhase * 0.7) * 0.045;
 
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       LOGO_RIBBONS.forEach((rb) => {
         const energy = mode === 'thinking' && !playingAudio
-          ? 0.42
-          : Math.min(1, breathe + bandLevels[rb.band] * 0.92);
+          ? 0.44
+          : Math.min(1, breathe + bandLevels[rb.band] * 0.94);
         const amp = maxAmp * energy * rb.scale;
         const steps = 96;
 
@@ -1198,14 +1237,14 @@
         for (let i = 0; i <= steps; i++) {
           const u = i / steps;
           const x = padX + u * span;
-          const env = Math.sin(Math.PI * u);
+          const env = isHudMode ? 1.0 : Math.sin(Math.PI * u);
           const primary = Math.sin(u * Math.PI * 2 * rb.freq + tPhase * rb.speed + rb.phase);
-          const harmonic = Math.sin(u * Math.PI * 4 - tPhase * 1.1 + rb.phase) * 0.18 * avg;
+          const harmonic = Math.sin(u * Math.PI * 4 - tPhase * 1.1 + rb.phase) * 0.20 * avg;
           const y = midY + (primary + harmonic) * amp * env;
           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
         ctx.strokeStyle = `rgba(255, 255, 255, ${rb.alpha})`;
-        ctx.lineWidth = isHudMode ? rb.width * 1.15 : rb.width;
+        ctx.lineWidth = isHudMode ? rb.width * 1.35 : rb.width;
         ctx.stroke();
       });
       ctx.restore();
@@ -1213,11 +1252,20 @@
     }
     requestAnimationFrame(drawWaves);
 
+    function cleanTickerText(t) {
+      return String(t || '')
+        .replace(/\s?\[(laugh|chuckle|sigh|gasp|cough|groan|sniff|shush|clear throat|smile)\]/gi, '')
+        .replace(/[`*_#]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
     function setWaveState(next, caption) {
       mode = next;
       if (caption !== undefined) {
-        if (waveCaption) waveCaption.textContent = caption;
-        if (hudLabel) hudLabel.textContent = caption;
+        const flat = cleanTickerText(caption);
+        if (waveCaption) waveCaption.textContent = flat;
+        if (hudLabel) hudLabel.textContent = flat;
       }
     }
 
@@ -1237,6 +1285,10 @@
     async function sendPrompt(text, speakReply) {
       const clean = text.trim();
       if (!clean) return;
+      turnBusy = true;
+      preRoll = [];
+      chunks = [];
+      speechMs = 0;
       await interruptEverything();
       if (speakReply) ensurePlaybackContext();
 
@@ -1254,7 +1306,7 @@
       if (promptInput) promptInput.value = '';
       const outEl = addTurn('assistant', '');
       let rawAccum = '';
-      setWaveState('thinking', 'Thinking...');
+      setWaveState('thinking', isHudMode ? clean : 'Thinking…');
 
       const ac = new AbortController();
       streamAbort = ac;
@@ -1290,6 +1342,9 @@
               const ev = JSON.parse(payload);
               if (ev.type === 'delta') {
                 rawAccum += ev.delta;
+                if (isHudMode && !activeVoiceApproval) {
+                  setWaveState(playingAudio ? 'speaking' : 'thinking', rawAccum);
+                }
                 if (outEl) {
                   outEl.innerHTML = renderMarkdown(rawAccum);
                   transcript.scrollTop = transcript.scrollHeight;
@@ -1297,7 +1352,7 @@
               } else if (ev.type === 'audio' && ev.url) {
                 enqueueAudioUrl(ev.url);
               } else if (ev.type === 'tool') {
-                setWaveState('thinking', 'Running ' + ev.name + '...');
+                setWaveState('thinking', 'Running ' + ev.name + '…');
               } else if (ev.type === 'done' && ev.title && !isHudMode) {
                 activeConvTitleEl.textContent = ev.title;
                 const found = conversations.find(c => c.id === currentConvId);
@@ -1305,6 +1360,7 @@
                 else refreshConversations(currentConvId);
               } else if (ev.type === 'error') {
                 rawAccum = rawAccum || ('**Error:** ' + ev.error);
+                if (isHudMode) setWaveState('idle', ev.error);
                 if (outEl) outEl.innerHTML = renderMarkdown(rawAccum);
               }
             } catch (_) {}
@@ -1318,10 +1374,11 @@
         if (outEl) outEl.innerHTML = renderMarkdown('**Connection error:** ' + err.message);
       } finally {
         if (streamAbort === ac) streamAbort = null;
+        turnBusy = false;
       }
 
       if (!playingAudio) {
-        if (liveMode) setWaveState('listening', 'Listening...');
+        if (liveMode) setWaveState('listening', isHudMode && rawAccum ? rawAccum : 'Listening…');
         else setWaveState('idle', '');
       }
     }
@@ -1339,23 +1396,30 @@
     /* ---------------- Hands-Free Voice (Clean Recording + Sidechain Bandpass VAD + Single-Owner Handoff) ---------------- */
     const voiceBus = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('freewill-voice') : null;
     function notifyVoiceStart() {
-      const msg = isHudMode ? 'hud-start' : 'main-start';
+      const msg = isHudMode ? 'hud-start' : ('main-start:' + (currentConvId || ''));
       try { window.webkit?.messageHandlers?.freewillVoice?.postMessage(msg); } catch (_) {}
-      try { voiceBus?.postMessage(msg); } catch (_) {}
+      try { voiceBus?.postMessage(isHudMode ? 'hud-start' : 'main-start'); } catch (_) {}
+    }
+    function notifyVoiceStop(fromHandoff) {
+      if (fromHandoff) return;
+      const msg = isHudMode ? 'hud-stop' : 'main-stop';
+      try { window.webkit?.messageHandlers?.freewillVoice?.postMessage(msg); } catch (_) {}
     }
     if (voiceBus) {
       voiceBus.onmessage = (e) => {
-        if (e.data === 'main-start' && isHudMode && liveMode) stopLive();
+        if (e.data === 'main-start' && isHudMode && liveMode) stopLive(true);
         if (e.data === 'hud-start' && !isHudMode && (liveMode || wakeStandby)) {
           wakeStandby = false;
           if (wakeBtn) wakeBtn.setAttribute('aria-pressed', 'false');
-          stopLive();
+          stopLive(true);
         }
       };
     }
 
     let audioCtx = null, micStream = null, micAnalyser = null, micFreqData = null, processor = null;
-    let noiseFloor = 0.014, micWarmupUntil = 0, capturing = false, speechMs = 0, silenceMs = 0, capturePeak = 0, preRoll = [], chunks = [], transcribing = false;
+    let noiseFloor = 0.014, micWarmupUntil = 0, playbackEndedAt = 0, capturing = false, speechMs = 0, silenceMs = 0, capturePeak = 0, preRoll = [], chunks = [], transcribing = false, turnBusy = false;
+    let activeVoiceApproval = null;
+    const spokenApprovalIds = new Set();
 
     async function ensureMicPipeline() {
       if (audioCtx) {
@@ -1417,8 +1481,9 @@
 
       processor.onaudioprocess = (ev) => {
         if (!liveMode && !wakeStandby) return;
-        // Skip initial CoreAudio AGC gain pop right after opening the microphone
-        if (performance.now() < micWarmupUntil) return;
+        // Skip initial CoreAudio AGC gain pop and post-playback echo tail
+        const nowTs = performance.now();
+        if (nowTs < micWarmupUntil || nowTs < playbackEndedAt) return;
 
         const cleanData = ev.inputBuffer.getChannelData(0);
         const vadData = ev.inputBuffer.getChannelData(1);
@@ -1426,8 +1491,9 @@
         for (let i = 0; i < vadData.length; i++) sq += vadData[i] * vadData[i];
         const rms = Math.sqrt(sq / vadData.length);
 
-        // Never let background noise abort a request while transcribing or waiting for the LLM!
-        const waitingOnLlm = streamAbort !== null && !playingAudio;
+        // Never let background noise or a second quick phrase collide with an in-flight turn,
+        // EXCEPT when a voice permission prompt is actively waiting for your spoken "yes" / "no".
+        const waitingOnLlm = (turnBusy || streamAbort !== null) && !playingAudio && !activeVoiceApproval;
         if (transcribing || waitingOnLlm) {
           speechMs = 0;
           return;
@@ -1526,11 +1592,40 @@
         const r = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
         const d = await r.json();
         const text = (d.text || '').trim();
-        transcribing = false;
         if (text.length < 2) {
-          if (liveMode) setWaveState('listening', 'Listening...');
+          transcribing = false;
+          if (liveMode) {
+            if (activeVoiceApproval) setWaveState('listening', 'Allow ' + activeVoiceApproval.action + '? Say yes or no');
+            else setWaveState('listening', 'Listening…');
+          }
           return;
         }
+        // If a permission request is waiting in voice mode, resolve it vocally without aborting the turn!
+        if (activeVoiceApproval && liveMode) {
+          const pending = activeVoiceApproval;
+          const yesRe = /\b(yes|yeah|yep|yup|sure|ok|okay|allow|approve|go ahead|do it|proceed|haan|ha|kar do|theek hai|fine)\b/i;
+          const noRe = /\b(no|nope|nah|deny|stop|cancel|don't|dont|mat|nahi|nahin)\b/i;
+          if (yesRe.test(text) && !noRe.test(text)) {
+            activeVoiceApproval = null;
+            transcribing = false;
+            setWaveState('thinking', 'Allowed — continuing…');
+            await resolveGate(pending.id, true);
+            return;
+          }
+          if (noRe.test(text)) {
+            activeVoiceApproval = null;
+            transcribing = false;
+            setWaveState('thinking', 'Denied — ' + pending.action);
+            await resolveGate(pending.id, false);
+            return;
+          }
+          transcribing = false;
+          setWaveState('listening', 'Say "yes" to allow or "no" to deny');
+          return;
+        }
+        // Lock turnBusy BEFORE releasing transcribing so a second phrase cannot collide with this turn.
+        turnBusy = true;
+        transcribing = false;
         if (!liveMode && wakeStandby) {
           const lower = text.toLowerCase();
           const monLow = monitorName().toLowerCase();
@@ -1538,8 +1633,9 @@
           const escMon = monLow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const escPhrase = customPhrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const wordRe = new RegExp(`\\b(${escPhrase}|hey\\s+${escMon}|${escMon}|freewill)\\b`, 'i');
-          if (!wordRe.test(lower)) return;
+          if (!wordRe.test(lower)) { turnBusy = false; return; }
           if (!runtime.voice_ready) {
+            turnBusy = false;
             openSettingsTab('voice');
             return;
           }
@@ -1551,7 +1647,8 @@
         await sendPrompt(text, true);
       } catch (_) {
         transcribing = false;
-        if (liveMode) setWaveState('listening', 'Listening...');
+        turnBusy = false;
+        if (liveMode) setWaveState('listening', 'Listening…');
       }
     }
 
@@ -1583,8 +1680,13 @@
       return new Blob([buf], { type: 'audio/wav' });
     }
 
-    async function startLive() {
+    async function startLive(resumeCid) {
       await loadRuntime();
+      if (isHudMode && typeof resumeCid === 'string' && resumeCid.trim()) {
+        currentConvId = resumeCid.trim();
+      } else if (isHudMode && initialHudCid && !currentConvId) {
+        currentConvId = initialHudCid;
+      }
       if (!isHudMode && !runtime.voice_ready) {
         // No voice model installed/selected yet -> open Settings -> Voice tab directly!
         openSettingsTab('voice');
@@ -1598,32 +1700,36 @@
       liveMode = true;
       if (liveBtn) liveBtn.classList.add('active');
       if (inlineWaveWrap) inlineWaveWrap.classList.add('visible');
-      setWaveState('listening', 'Listening — speak naturally, pause when done');
+      setWaveState('listening', isHudMode ? 'Listening…' : 'Listening — speak naturally, pause when done');
     }
 
-    async function stopLive() {
+    async function stopLive(fromHandoff) {
       liveMode = false;
+      turnBusy = false;
+      activeVoiceApproval = null;
       if (isHudMode) currentConvId = null;
       if (liveBtn) liveBtn.classList.remove('active');
       if (inlineWaveWrap) inlineWaveWrap.classList.remove('visible');
       await interruptEverything();
       await stopMicIfIdle();
       setWaveState('idle', '');
+      notifyVoiceStop(!!fromHandoff);
     }
 
-    window.startHudVoice = startLive;
-    window.stopHudVoice = stopLive;
-    window.stopMainVoice = () => {
+    window.startHudVoice = (cid) => startLive(cid);
+    window.stopHudVoice = () => stopLive(true);
+    window.stopMainVoice = (fromHandoff) => {
       if (!isHudMode && (liveMode || wakeStandby)) {
         wakeStandby = false;
         if (wakeBtn) wakeBtn.setAttribute('aria-pressed', 'false');
-        stopLive();
+        stopLive(!!fromHandoff);
       }
     };
 
-    if (liveBtn) liveBtn.onclick = () => { liveMode ? stopLive() : startLive(); };
-    document.getElementById('hudRoot').onclick = () => { liveMode ? stopLive() : startLive(); };
-    if (isHudMode) startLive();
+    if (liveBtn) liveBtn.onclick = () => { liveMode ? stopLive(false) : startLive(); };
+    const hudOrbEl = document.getElementById('hudOrb');
+    if (hudOrbEl) hudOrbEl.onclick = () => { liveMode ? stopLive(false) : startLive(); };
+    if (isHudMode) startLive(initialHudCid);
 
     if (wakeBtn) {
       wakeBtn.onclick = async () => {
@@ -2643,23 +2749,50 @@
     }
 
     /* ---------------- Settings: Permissions ---------------- */
-    function renderPermissionsTab() {
+    async function renderPermissionsTab() {
       const autoOn = !!runtime.auto_allow;
+      const macPerms = await fetch('/api/permissions/mac').then((r) => r.json()).catch(() => ({ accessibility: false, screen_recording: false }));
+      const axOk = !!macPerms.accessibility;
+      const srOk = !!macPerms.screen_recording;
       stBody.innerHTML = `
         <div class="panel-block">
           <div class="setting-row">
             <span style="display:flex;align-items:center;gap:10px">
               <button id="permAutoDot" type="button" class="status-dot check-btn ${autoOn ? 'ok' : ''}" aria-pressed="${autoOn ? 'true' : 'false'}" title="Toggle allow actions without asking">${autoOn ? CHECK_SVG : GHOST_CHECK_SVG}</button>
               <div class="setting-text">Allow actions without asking
-                <small>Shell commands, file edits and screen clicks run straight away. Passwords, 2FA and CAPTCHAs always wait for you.</small>
+                <small>Shell commands, file edits, cursor moves and clicks run straight away. Passwords, 2FA and CAPTCHAs always wait for you.</small>
               </div>
             </span>
             <input id="permAuto" class="toggle" type="checkbox" role="switch" aria-label="Allow actions without asking" ${autoOn ? 'checked' : ''} />
           </div>
         </div>
         <div class="panel-block">
-          <div class="setting-text">Hands-free voice
-            <small>Press Option + Space anywhere (or say "Hey ${escapeHtml(monitorName())}" / "${escapeHtml(monitorName())}") to talk. The floating Monitor wave appears at the bottom left and fades when your pointer goes near it.</small>
+          <div class="setting-row">
+            <span style="display:flex;align-items:center;gap:10px">
+              <span class="status-dot ${axOk ? 'ok' : ''}">${axOk ? CHECK_SVG : ''}</span>
+              <div class="setting-text">macOS Accessibility (Cursor, Click, Scroll &amp; Typing)
+                <small>Required so Monitor can move the cursor, reveal your hidden Dock, click, drag, scroll, and live-type in any app.</small>
+              </div>
+            </span>
+            ${axOk
+              ? `<span class="status-pill ok">Granted</span>`
+              : `<button id="grantAxBtn" class="flat-btn light" type="button">Grant</button>`}
+          </div>
+          <div class="setting-row" style="margin-top:12px">
+            <span style="display:flex;align-items:center;gap:10px">
+              <span class="status-dot ${srOk ? 'ok' : ''}">${srOk ? CHECK_SVG : ''}</span>
+              <div class="setting-text">macOS Screen Recording (Live Screen Vision)
+                <small>Lets Monitor read visible text, links, and coordinates on your screen.</small>
+              </div>
+            </span>
+            ${srOk
+              ? `<span class="status-pill ok">Granted</span>`
+              : `<button id="grantSrBtn" class="flat-btn light" type="button">Grant</button>`}
+          </div>
+        </div>
+        <div class="panel-block">
+          <div class="setting-text">Hands-free voice &amp; vocal permissions
+            <small>Press Option + Space anywhere (or click outside while voice is active) to float Monitor into the bottom-right circle. When an action needs approval during voice mode, Monitor asks you out loud—just say "yes" or "no".</small>
           </div>
         </div>`;
       const setPerm = async (enabled) => {
@@ -2672,6 +2805,16 @@
       };
       document.getElementById('permAuto').onchange = (e) => setPerm(e.target.checked);
       document.getElementById('permAutoDot').onclick = () => setPerm(!autoOn);
+      const axBtn = document.getElementById('grantAxBtn');
+      if (axBtn) axBtn.onclick = async () => {
+        await fetch('/api/permissions/mac/grant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'accessibility' }) });
+        setTimeout(() => renderPermissionsTab(), 1500);
+      };
+      const srBtn = document.getElementById('grantSrBtn');
+      if (srBtn) srBtn.onclick = async () => {
+        await fetch('/api/permissions/mac/grant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'screen_recording' }) });
+        setTimeout(() => renderPermissionsTab(), 1500);
+      };
     }
 
     /* ---------------- Settings: Advanced (Keep Mac Awake, System Prompt & Lazy Tool Directory) ---------------- */
@@ -2801,33 +2944,58 @@
           agentCountTag.style.display = n > 0 ? 'inline-block' : 'none';
           agentCountTag.textContent = String(n);
         }
-        if (appRes.ok && autopilotBtn && approvalsEl) {
+        if (appRes.ok) {
           const data = await appRes.json();
-          autopilotBtn.setAttribute('aria-pressed', data.autopilot ? 'true' : 'false');
+          if (autopilotBtn) autopilotBtn.setAttribute('aria-pressed', data.autopilot ? 'true' : 'false');
           const list = data.pending || [];
-          if (!list.length) {
-            approvalsEl.style.display = 'none';
-            approvalsEl.innerHTML = '';
-          } else {
-            approvalsEl.style.display = 'flex';
-            approvalsEl.innerHTML = '';
-            for (const item of list) {
-              const row = document.createElement('div');
-              row.className = 'approval-row';
-              const cmd = document.createElement('span');
-              cmd.className = 'approval-cmd';
-              cmd.textContent = item.action;
-              const btns = document.createElement('div');
-              btns.style.display = 'flex'; btns.style.gap = '6px';
-              const bYes = document.createElement('button');
-              bYes.className = 'flat-btn light'; bYes.textContent = 'Allow';
-              bYes.onclick = () => resolveGate(item.id, true);
-              const bNo = document.createElement('button');
-              bNo.className = 'flat-btn'; bNo.textContent = 'Deny';
-              bNo.onclick = () => resolveGate(item.id, false);
-              btns.append(bYes, bNo);
-              row.append(cmd, btns);
-              approvalsEl.appendChild(row);
+
+          // Voice-mode vocal permission handling (works in both floating orb and chat voice!)
+          if (liveMode) {
+            if (list.length > 0) {
+              const first = list[0];
+              activeVoiceApproval = first;
+              setWaveState('listening', 'Allow: ' + first.action + ' — say yes or no');
+              if (!spokenApprovalIds.has(first.id) && runtime.voice_ready) {
+                spokenApprovalIds.add(first.id);
+                fetch('/api/voice/speak-prompt', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ text: 'Should I ' + first.action + '? Say yes to allow or no to deny.' })
+                })
+                  .then((r) => r.json())
+                  .then((d) => { if (d && d.ok && d.url) enqueueAudioUrl(d.url); })
+                  .catch(() => {});
+              }
+            } else if (activeVoiceApproval) {
+              activeVoiceApproval = null;
+            }
+          }
+
+          if (approvalsEl) {
+            if (!list.length) {
+              approvalsEl.style.display = 'none';
+              approvalsEl.innerHTML = '';
+            } else {
+              approvalsEl.style.display = 'flex';
+              approvalsEl.innerHTML = '';
+              for (const item of list) {
+                const row = document.createElement('div');
+                row.className = 'approval-row';
+                const cmd = document.createElement('span');
+                cmd.className = 'approval-cmd';
+                cmd.textContent = item.action;
+                const btns = document.createElement('div');
+                btns.style.display = 'flex'; btns.style.gap = '6px';
+                const bYes = document.createElement('button');
+                bYes.className = 'flat-btn light'; bYes.textContent = 'Allow';
+                bYes.onclick = () => resolveGate(item.id, true);
+                const bNo = document.createElement('button');
+                bNo.className = 'flat-btn'; bNo.textContent = 'Deny';
+                bNo.onclick = () => resolveGate(item.id, false);
+                btns.append(bYes, bNo);
+                row.append(cmd, btns);
+                approvalsEl.appendChild(row);
+              }
             }
           }
         }
@@ -2843,7 +3011,10 @@
       pollLoop();
     }
 
-    if (isChatView) setInterval(pollLoop, 500);
+    // Poll approvals in BOTH chat window and floating orb so voice permissions always work!
+    setInterval(() => {
+      if (isChatView || liveMode) pollLoop();
+    }, 500);
 
     if (autopilotBtn) {
       autopilotBtn.onclick = async () => {

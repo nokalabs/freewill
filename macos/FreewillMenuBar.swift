@@ -32,6 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var hotKeyRef: EventHotKeyRef?
     private var mouseTimer: Timer?
     private var hudFadedByHover = false
+    private var mainVoiceActive = false
+    private var mainVoiceConvId = ""
+    private var hudAutoFloatedFromMain = false
 
     private let baseURL = "http://127.0.0.1:3777"
 
@@ -90,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = statusItem.button {
             btn.image = Self.makeStatusImage()
-            btn.toolTip = "Freewill — Click for conversations, Option+Space for hands-free voice"
+            btn.toolTip = "freewill — Click for conversations, Option+Space for hands-free voice"
             btn.action = #selector(handleStatusBarClick(_:))
             btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
             btn.target = self
@@ -104,10 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
         if event.type == .rightMouseUp {
             let menu = NSMenu()
-            menu.addItem(NSMenuItem(title: "Open Freewill", action: #selector(openMainWindow), keyEquivalent: "o"))
+            menu.addItem(NSMenuItem(title: "Open freewill", action: #selector(openMainWindow), keyEquivalent: "o"))
             menu.addItem(NSMenuItem(title: "Settings...", action: #selector(openSettingsWindow), keyEquivalent: ","))
             menu.addItem(NSMenuItem.separator())
-            menu.addItem(NSMenuItem(title: "Quit Freewill", action: #selector(quitApp), keyEquivalent: "q"))
+            menu.addItem(NSMenuItem(title: "Quit freewill", action: #selector(quitApp), keyEquivalent: "q"))
             statusItem.menu = menu
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
@@ -124,9 +127,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         return true
     }
 
+    /// If voice mode is active in the conversation window and the user clicks outside,
+    /// minimizes, or closes it, seamlessly hand the active session off to the bottom-right circle!
+    private func handoffMainVoiceToFloatingOrb() {
+        guard mainVoiceActive, !hudPanel.isVisible else { return }
+        let cid = mainVoiceConvId
+        mainVoiceActive = false
+        hudAutoFloatedFromMain = true
+        mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice(true);", completionHandler: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            self?.showFloatingWave(resumeConvId: cid)
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        if (notification.object as? NSWindow) === mainWindow {
+            handoffMainVoiceToFloatingOrb()
+        }
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        if (notification.object as? NSWindow) === mainWindow {
+            handoffMainVoiceToFloatingOrb()
+        }
+    }
+
     /// Closing the window hides the Dock icon; Freewill keeps running in the menu bar.
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === mainWindow {
+            handoffMainVoiceToFloatingOrb()
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -137,9 +166,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         let appItem = NSMenuItem()
         main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(NSMenuItem(title: "Hide Freewill", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
+        appMenu.addItem(NSMenuItem(title: "Hide freewill", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(NSMenuItem(title: "Quit Freewill", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenu.addItem(NSMenuItem(title: "Quit freewill", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appItem.submenu = appMenu
 
         let editItem = NSMenuItem()
@@ -211,25 +240,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }.resume()
     }
 
-    private func showFloatingWave() {
+    private func showFloatingWave(resumeConvId: String = "") {
         // Hand off microphone cleanly: stop conversation-window voice before HUD takes the mic.
-        mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice();", completionHandler: nil)
+        mainVoiceActive = false
+        mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice(true);", completionHandler: nil)
         if let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
-            hudPanel.setFrameOrigin(NSPoint(x: screenFrame.minX + 20, y: screenFrame.minY + 20))
+            let panelW = hudPanel.frame.width
+            hudPanel.setFrameOrigin(NSPoint(x: screenFrame.maxX - panelW - 20, y: screenFrame.minY + 20))
         }
-        hudPanel.alphaValue = 0.80
+        hudPanel.alphaValue = 0.94
         hudPanel.orderFrontRegardless()
-        let target = URL(string: "\(baseURL)/?hud=1")!
+        let query = resumeConvId.isEmpty ? "hud=1" : "hud=1&cid=\(resumeConvId)"
+        let target = URL(string: "\(baseURL)/?\(query)")!
         if hudWebView.url == nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                 self?.hudWebView.load(URLRequest(url: target))
             }
         } else {
-            hudWebView.evaluateJavaScript("window.startHudVoice && window.startHudVoice();", completionHandler: nil)
+            let jsArg = String(reflecting: resumeConvId)
+            hudWebView.evaluateJavaScript("window.startHudVoice && window.startHudVoice(\(jsArg));", completionHandler: nil)
         }
     }
 
     private func hideFloatingWave() {
+        hudAutoFloatedFromMain = false
         if hudPanel != nil && hudPanel.isVisible {
             hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice();", completionHandler: nil)
             hudPanel.orderOut(nil)
@@ -243,10 +277,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         guard message.name == "freewillVoice", let action = message.body as? String else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            if action == "main-start" {
+            if action.hasPrefix("main-start") {
+                let parts = action.split(separator: ":", maxSplits: 1)
+                self.mainVoiceConvId = parts.count > 1 ? String(parts[1]) : ""
+                self.mainVoiceActive = true
                 self.hideFloatingWave()
+            } else if action == "main-stop" {
+                self.mainVoiceActive = false
             } else if action == "hud-start" {
-                self.mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice();", completionHandler: nil)
+                self.mainVoiceActive = false
+                self.mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice(true);", completionHandler: nil)
+            } else if action == "hud-stop" {
+                self.hideFloatingWave()
             }
         }
     }
@@ -264,10 +306,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     private func setupFloatingWaveHUD() {
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width: CGFloat = 248
-        let height: CGFloat = 68
+        // Transparent bottom-right container holding the wider fading single-row ticker above the 64px circle.
+        let width: CGFloat = 276
+        let height: CGFloat = 110
         let rect = NSRect(
-            x: screenFrame.minX + 20,
+            x: screenFrame.maxX - width - 20,
             y: screenFrame.minY + 20,
             width: width,
             height: height
@@ -284,15 +327,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         hudPanel.isOpaque = false
         hudPanel.backgroundColor = .clear
         hudPanel.hasShadow = false
-        hudPanel.alphaValue = 0.80
+        hudPanel.alphaValue = 0.94
 
         let cfg = makeWebConfig()
         hudWebView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: cfg)
         hudWebView.uiDelegate = self
         hudWebView.setValue(false, forKey: "drawsBackground")
-        hudWebView.wantsLayer = true
-        hudWebView.layer?.cornerRadius = 22
-        hudWebView.layer?.masksToBounds = true
         hudPanel.contentView = hudWebView
 
         mouseTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
@@ -303,7 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private func updateHoverFade() {
         guard hudPanel != nil, hudPanel.isVisible else { return }
         let mouseLoc = NSEvent.mouseLocation
-        let inside = hudPanel.frame.insetBy(dx: -6, dy: -6).contains(mouseLoc)
+        let inside = hudPanel.frame.insetBy(dx: -4, dy: -4).contains(mouseLoc)
         if inside && !hudFadedByHover {
             hudFadedByHover = true
             hudPanel.ignoresMouseEvents = true
@@ -316,7 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             hudPanel.ignoresMouseEvents = false
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.22
-                hudPanel.animator().alphaValue = 0.80
+                hudPanel.animator().alphaValue = 0.94
             }
         }
     }
@@ -330,7 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 backing: .buffered,
                 defer: false
             )
-            win.title = "Freewill"
+            win.title = "freewill"
             win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
             win.backgroundColor = NSColor(calibratedRed: 0.039, green: 0.039, blue: 0.047, alpha: 1.0)
