@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub agent_name: String,
+    pub coordinator_name: String,
+    pub wake_words: Vec<String>,
     pub aiplug_url: String,
     pub aiplug_entry: Option<String>,
     pub auto_start_aiplug: bool,
@@ -18,7 +19,9 @@ pub struct Config {
     pub rebirth_threshold_pct: usize,
     pub pulse_interval_secs: u64,
     pub auto_speak_macos: bool,
+    pub tts_engine: String,
     pub tts_voice: String,
+    pub tts_speed: f32,
     pub whisper_port: u16,
     pub whisper_server_bin: Option<String>,
     pub whisper_model_path: Option<String>,
@@ -55,7 +58,8 @@ impl Default for Config {
             .map(|p| p.to_string_lossy().to_string());
 
         Self {
-            agent_name: "Freewill".to_string(),
+            coordinator_name: "Cortex".to_string(),
+            wake_words: vec!["cortex".to_string(), "freewill".to_string()],
             aiplug_url: "http://127.0.0.1:3711".to_string(),
             aiplug_entry: default_aiplug,
             auto_start_aiplug: true,
@@ -66,7 +70,9 @@ impl Default for Config {
             rebirth_threshold_pct: 80,
             pulse_interval_secs: 30,
             auto_speak_macos: false,
-            tts_voice: "Samantha".to_string(),
+            tts_engine: "kokoro".to_string(),
+            tts_voice: "af_heart".to_string(),
+            tts_speed: 1.0,
             whisper_port: 3712,
             whisper_server_bin: None,
             whisper_model_path: None,
@@ -85,6 +91,8 @@ pub fn ensure_layout() -> Result<PathBuf> {
     let root = home_dir()?;
     fs::create_dir_all(&root)?;
     fs::create_dir_all(root.join("memory"))?;
+    fs::create_dir_all(root.join("agents"))?;
+    fs::create_dir_all(root.join("models"))?;
     fs::create_dir_all(root.join("logs"))?;
 
     let cfg_path = root.join("config.toml");
@@ -128,11 +136,27 @@ pub fn load_config() -> Result<Config> {
     if cfg.planner_dir.is_none() {
         cfg.planner_dir = Config::default().planner_dir;
     }
+    // Upgrade legacy default macOS `Samantha` voice to open-source Kokoro `af_heart` if Kokoro is present
+    if cfg.tts_voice == "Samantha" && kokoro_installed(&root) {
+        cfg.tts_voice = "af_heart".to_string();
+        cfg.tts_engine = "kokoro".to_string();
+    }
     Ok(cfg)
 }
 
-/// Copies markdown files from a private planning folder (e.g. ~/Documents/Planner)
-/// into ~/.freewill/memory/planner/ so private life/business context stays strictly local.
+pub fn save_config(cfg: &Config) -> Result<()> {
+    let root = ensure_layout()?;
+    let toml_str = toml::to_string_pretty(cfg)?;
+    fs::write(root.join("config.toml"), toml_str)?;
+    Ok(())
+}
+
+pub fn kokoro_installed(root: &Path) -> bool {
+    root.join("tts-venv/bin/python").exists()
+        && root.join("models/kokoro-v1.0.int8.onnx").exists()
+        && root.join("models/voices-v1.0.bin").exists()
+}
+
 pub fn import_markdown_dir(src_dir: &Path, namespace: &str) -> Result<usize> {
     let root = ensure_layout()?;
     let dest = root.join("memory").join(namespace);
@@ -151,7 +175,6 @@ pub fn import_markdown_dir(src_dir: &Path, namespace: &str) -> Result<usize> {
     Ok(count)
 }
 
-/// Reads founder.md, memory.md, and all private markdown notes under ~/.freewill/memory/.
 pub fn load_memory_bundle() -> Result<String> {
     let root = ensure_layout()?;
     let mut out = String::new();

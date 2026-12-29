@@ -1,16 +1,18 @@
-use crate::config::{load_memory_bundle, TelegramConfig};
+use crate::agents::AgentRegistry;
+use crate::config::{load_config, load_memory_bundle, save_config, Config, TelegramConfig};
 use crate::engine::{AgentSession, GatePolicy, StreamEvent};
 use crate::gatekeeper::ApprovalHub;
 use crate::pulse;
-use crate::voice::VoiceEngine;
+use crate::voice::{VoiceEngine, KOKORO_VOICES};
 use anyhow::Result;
 use axum::{
     extract::{Multipart, Path, State},
+    http::{header, HeaderMap},
     response::{
         sse::{Event, KeepAlive, Sse},
-        Html,
+        Html, IntoResponse,
     },
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
@@ -22,12 +24,15 @@ use tokio::time::{sleep, Duration};
 use tokio_stream::wrappers::ReceiverStream;
 
 const UI_HTML: &str = include_str!("ui.html");
+const MARKED_JS: &str = include_str!("vendor_marked.js");
 
 pub type SharedAgent = Arc<Mutex<AgentSession>>;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub cfg: Config,
     pub agent: SharedAgent,
+    pub agents: AgentRegistry,
     pub approvals: ApprovalHub,
     pub voice: VoiceEngine,
 }
@@ -56,10 +61,87 @@ struct AutopilotReq {
     enabled: bool,
 }
 
+#[derive(Deserialize)]
+struct VoiceUpdateReq {
+    voice: String,
+    speed: f32,
+    #[serde(default)]
+    preview: bool,
+}
+
+#[derive(Deserialize)]
+struct SpawnAgentReq {
+    name: String,
+    role: String,
+    task: String,
+}
+
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(|| async { Html(UI_HTML) }))
+        .route(
+            "/vendor/marked.min.js",
+            get(|| async {
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    "application/javascript; charset=utf-8".parse().unwrap(),
+                );
+                (headers, MARKED_JS).into_response()
+            }),
+        )
         .route("/healthz", get(|| async { Json(json!({ "ok": true })) }))
+        .route(
+            "/api/runtime",
+            get(|State(st): State<AppState>| async move {
+                let client = {
+                    let g = st.agent.lock().await;
+                    g.client().clone()
+                };
+                let aiplug_info = client.runtime_info().await;
+                let vst = st.voice.current_settings().await;
+                Json(json!({
+                    "coordinator": st.cfg.coordinator_name,
+                    "wake_words": st.cfg.wake_words,
+                    "aiplug": aiplug_info,
+                    "stt": st.voice.local_model_label(),
+                    "tts_engine": vst.engine,
+                    "tts_voice": vst.voice,
+                    "tts_speed": vst.speed,
+                    "kokoro_ready": st.voice.has_kokoro(),
+                    "voices": KOKORO_VOICES,
+                }))
+            }),
+        )
+        .route(
+            "/api/agents",
+            get(|State(st): State<AppState>| async move {
+                let list = st.agents.list().await;
+                let active = st.agents.active_count().await;
+                Json(json!({
+                    "coordinator": st.cfg.coordinator_name,
+                    "active_count": active,
+                    "agents": list,
+                }))
+            }),
+        )
+        .route(
+            "/api/agents",
+            post(|State(st): State<AppState>, Json(req): Json<SpawnAgentReq>| async move {
+                let rec = st
+                    .agents
+                    .spawn_worker(st.cfg.clone(), req.name, req.role, req.task)
+                    .await;
+                Json(rec)
+            }),
+        )
+        .route(
+            "/api/agents/{id}/stop",
+            post(|State(st): State<AppState>, Path(id): Path<String>| async move {
+                let stopped = st.agents.stop(&id).await;
+                Json(json!({ "stopped": stopped }))
+            }),
+        )
         .route(
             "/api/memory",
             get(|| async { load_memory_bundle().unwrap_or_default() }),
@@ -72,13 +154,43 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .route(
+            "/api/pulse/{id}",
+            delete(|Path(id): Path<String>| async move {
+                let ok = pulse::remove_job(&id).unwrap_or(false);
+                Json(json!({ "removed": ok }))
+            }),
+        )
+        .route(
             "/api/voice/state",
             get(|State(st): State<AppState>| async move {
+                let active_agents = st.agents.active_count().await;
+                let vst = st.voice.current_settings().await;
                 Json(json!({
                     "speaking": st.voice.is_speaking(),
                     "local_whisper": st.voice.has_local_whisper(),
-                    "stt_engine": st.voice.local_model_label(),
+                    "voice": vst.voice,
+                    "speed": vst.speed,
+                    "active_agents": active_agents,
                 }))
+            }),
+        )
+        .route(
+            "/api/voice/settings",
+            post(|State(st): State<AppState>, Json(req): Json<VoiceUpdateReq>| async move {
+                st.voice.update_settings(req.voice.clone(), req.speed).await;
+                if let Ok(mut disk_cfg) = load_config() {
+                    disk_cfg.tts_voice = req.voice.clone();
+                    disk_cfg.tts_speed = req.speed;
+                    let _ = save_config(&disk_cfg);
+                }
+                if req.preview {
+                    st.voice.interrupt().await;
+                    st.voice.reset_turn();
+                    st.voice
+                        .enqueue_sentence("Hi Ghazi, Cortex is online and ready whenever you want to talk.")
+                        .await;
+                }
+                Json(json!({ "ok": true }))
             }),
         )
         .route(
@@ -206,7 +318,6 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Lightweight Telegram Bot long-polling loop supporting text, voice notes (via local Whisper!), and `/approve` `/deny`.
 pub async fn run_telegram_loop(
     tg: TelegramConfig,
     agent: SharedAgent,

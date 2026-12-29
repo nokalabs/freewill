@@ -75,6 +75,17 @@ impl AiplugClient {
         }
     }
 
+    pub async fn runtime_info(&self) -> Value {
+        let _ = self.ensure_online().await;
+        let url = format!("{}/healthz", self.base_url);
+        if let Ok(resp) = self.http.get(&url).send().await {
+            if let Ok(val) = resp.json::<Value>().await {
+                return val;
+            }
+        }
+        serde_json::json!({ "ok": false })
+    }
+
     /// Ensures `aiplug serve` is reachable on `base_url`, spawning it automatically if offline.
     pub async fn ensure_online(&self) -> Result<()> {
         if self.health().await.unwrap_or(false) {

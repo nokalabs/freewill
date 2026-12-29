@@ -54,6 +54,17 @@ pub fn add_job(job: PulseJob) -> Result<()> {
     save_state(&state)
 }
 
+pub fn remove_job(id: &str) -> Result<bool> {
+    let mut state = load_state()?;
+    let before = state.jobs.len();
+    state.jobs.retain(|j| j.id != id);
+    let removed = state.jobs.len() < before;
+    if removed {
+        save_state(&state)?;
+    }
+    Ok(removed)
+}
+
 pub async fn run_loop(tick_secs: u64, alert_tx: Arc<Sender<String>>) {
     let mut ticker = interval(Duration::from_secs(tick_secs.max(10)));
     let mut last_cron_minute: i64 = -1;

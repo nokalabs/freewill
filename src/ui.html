@@ -4,93 +4,55 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Freewill</title>
+  <script src="/vendor/marked.min.js"></script>
   <style>
     :root {
       color-scheme: dark;
-      --obsidian: #090a0f;
-      --surface: rgba(20, 21, 29, 0.72);
-      --surface-elevated: rgba(29, 31, 42, 0.78);
-      --hairline: rgba(255, 255, 255, 0.085);
-      --hairline-strong: rgba(255, 255, 255, 0.16);
-      --pearl: #f4f5f9;
-      --mist: #a3a9bc;
-      --dim: #6e7488;
-      --rose: #f07c9b;
-      --peach: #f3a683;
-      --violet: #b388f9;
-      --sky: #7ba4f7;
-      --amber: #f5b971;
-      --danger: #f28b82;
-      --aura-intensity: 0.12;
+      --bg: #0a0a0c;
+      --panel: #121215;
+      --surface: #17171b;
+      --surface-hover: #1f1f25;
+      --fg: #ededf0;
+      --muted: #8e8e96;
+      --subtle: #5c5c66;
+      --divider: rgba(255, 255, 255, 0.06);
       --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", sans-serif;
+      --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
     }
 
     * { box-sizing: border-box; }
 
     ::selection {
-      background: rgba(179, 136, 249, 0.28);
-      color: var(--pearl);
+      background: rgba(255, 255, 255, 0.16);
+      color: var(--fg);
     }
 
     html, body {
       margin: 0;
       height: 100%;
-      background: var(--obsidian);
-      color: var(--pearl);
+      background: var(--bg);
+      color: var(--fg);
       font-family: var(--font-sans);
       -webkit-font-smoothing: antialiased;
-      caret-color: var(--violet);
+      caret-color: var(--fg);
       overflow: hidden;
     }
 
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
     ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb {
-      background: rgba(255, 255, 255, 0.12);
-      border-radius: 999px;
-    }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.11); border-radius: 999px; }
     ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.22); }
 
     :focus-visible {
-      outline: 2px solid rgba(179, 136, 249, 0.65);
+      outline: 1.5px solid rgba(255, 255, 255, 0.35);
       outline-offset: 2px;
     }
 
-    /* Apple Intelligence / Siri subtle perimeter optical halo */
-    .siri-frame {
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: 20;
-      border-radius: 12px;
-      box-shadow:
-        inset 0 0 26px rgba(179, 136, 249, calc(var(--aura-intensity) * 0.55)),
-        inset 0 0 54px rgba(240, 124, 155, calc(var(--aura-intensity) * 0.38)),
-        inset 0 0 80px rgba(123, 164, 247, calc(var(--aura-intensity) * 0.30));
-      transition: box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    .ambient-wash {
-      position: fixed;
-      inset: -25%;
-      pointer-events: none;
-      z-index: 0;
-      opacity: calc(0.18 + var(--aura-intensity) * 0.42);
-      background:
-        radial-gradient(42% 36% at 50% 18%, rgba(179, 136, 249, 0.22), transparent 72%),
-        radial-gradient(36% 32% at 34% 24%, rgba(240, 124, 155, 0.18), transparent 70%),
-        radial-gradient(38% 34% at 66% 22%, rgba(123, 164, 247, 0.18), transparent 72%);
-      filter: blur(36px);
-      transition: opacity 320ms ease-out;
-    }
-
     .shell {
-      position: relative;
-      z-index: 2;
       height: 100dvh;
       display: flex;
       flex-direction: column;
-      max-width: 820px;
+      max-width: 780px;
       margin: 0 auto;
     }
 
@@ -98,252 +60,287 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 12px 18px 8px;
-      gap: 12px;
+      padding: 12px 18px 6px;
+      gap: 10px;
     }
 
     .identity {
       display: flex;
-      align-items: center;
-      gap: 10px;
+      align-items: baseline;
+      gap: 9px;
+      min-width: 0;
     }
 
-    .title {
+    .brand {
       font-size: 14px;
-      font-weight: 590;
-      letter-spacing: -0.018em;
-      color: var(--pearl);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--fg);
     }
 
-    .state-pill {
+    .meta-status {
       font-size: 12px;
-      color: var(--mist);
-      padding: 3px 9px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.045);
-      border: 1px solid var(--hairline);
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       font-variant-numeric: tabular-nums;
     }
 
-    .top-actions {
+    .icon-bar {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       flex-shrink: 0;
     }
 
-    @media (max-width: 440px) {
-      header { padding: 10px 12px 6px; gap: 6px; }
-      .ghost-btn { padding: 0 8px; font-size: 11.5px; gap: 4px; }
-    }
-
-    .ghost-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 30px;
-      padding: 0 11px;
-      border-radius: 999px;
-      border: 1px solid var(--hairline);
-      background: rgba(255, 255, 255, 0.04);
-      color: var(--mist);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 500;
+    .icon-btn {
+      position: relative;
+      width: 32px;
+      height: 32px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      display: grid;
+      place-items: center;
       cursor: pointer;
-      transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+      transition: background-color 140ms ease, color 140ms ease;
     }
 
-    .ghost-btn:hover {
-      background: rgba(255, 255, 255, 0.08);
-      color: var(--pearl);
-      border-color: var(--hairline-strong);
+    .icon-btn:hover {
+      background: var(--surface);
+      color: var(--fg);
     }
 
-    .ghost-btn[aria-pressed="true"] {
-      background: rgba(179, 136, 249, 0.16);
-      border-color: rgba(179, 136, 249, 0.38);
-      color: var(--pearl);
+    .icon-btn[aria-pressed="true"] {
+      background: rgba(255, 255, 255, 0.10);
+      color: var(--fg);
     }
 
-    .ghost-btn svg, .icon-svg {
-      width: 14px;
-      height: 14px;
+    .icon-btn svg, .svg-icon {
+      width: 16px;
+      height: 16px;
       stroke: currentColor;
-      stroke-width: 1.6;
+      stroke-width: 1.65;
       fill: none;
       stroke-linecap: round;
       stroke-linejoin: round;
-      flex-shrink: 0;
     }
 
-    /* Gatekeeper approval banner */
+    .count-dot {
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      min-width: 14px;
+      height: 14px;
+      padding: 0 3.5px;
+      border-radius: 999px;
+      background: var(--fg);
+      color: var(--bg);
+      font-size: 9.5px;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Gatekeeper approval bar (flat, no heavy shadow) */
     #approvals {
       margin: 4px 18px 0;
       display: none;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
     }
 
-    .approval-card {
+    .approval-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 10px 14px;
-      border-radius: 14px;
-      background: rgba(38, 29, 18, 0.78);
-      backdrop-filter: blur(24px);
-      border: 1px solid rgba(245, 185, 113, 0.28);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      padding: 9px 13px;
+      border-radius: 10px;
+      background: #191714;
       font-size: 12.5px;
     }
 
-    .approval-action {
-      color: var(--pearl);
-      font-family: "SF Mono", ui-monospace, Menlo, monospace;
+    .approval-cmd {
+      font-family: var(--font-mono);
       font-size: 12px;
+      color: #e8d5b5;
       word-break: break-all;
     }
 
-    .approval-btns {
+    .approval-actions {
       display: flex;
       gap: 6px;
       flex-shrink: 0;
     }
 
-    .btn-allow, .btn-deny {
-      height: 28px;
-      padding: 0 12px;
-      border-radius: 999px;
+    .flat-btn {
+      height: 27px;
+      padding: 0 11px;
+      border: 0;
+      border-radius: 7px;
+      background: var(--surface-hover);
+      color: var(--fg);
       font-family: inherit;
       font-size: 12px;
-      font-weight: 560;
+      font-weight: 540;
       cursor: pointer;
-      border: 1px solid transparent;
     }
 
-    .btn-allow {
-      background: rgba(255, 255, 255, 0.92);
-      color: #0b0c10;
+    .flat-btn.light {
+      background: var(--fg);
+      color: var(--bg);
     }
 
-    .btn-deny {
-      background: rgba(242, 139, 130, 0.14);
-      border-color: rgba(242, 139, 130, 0.32);
-      color: #fad2cf;
-    }
-
-    /* Conversational stage */
+    /* Main stage + Apple AI Wave Ribbon (borderless, zero outline) */
     .stage {
       flex: 1;
       min-height: 0;
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      position: relative;
     }
 
-    .orb-hero {
+    .wave-strip {
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
-      padding: 10px 18px 6px;
-      transition: padding 260ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    .orb-button {
-      position: relative;
-      width: 96px;
-      height: 96px;
-      padding: 0;
-      border: 0;
-      border-radius: 50%;
-      background: transparent;
+      padding: 4px 0 2px;
       cursor: pointer;
-      display: grid;
-      place-items: center;
+      user-select: none;
     }
 
-    #orbCanvas {
-      width: 96px;
-      height: 96px;
+    #waveCanvas {
+      width: 100%;
+      max-width: 520px;
+      height: 58px;
       display: block;
     }
 
-    .orb-caption {
-      margin-top: 4px;
-      font-size: 12.5px;
-      color: var(--mist);
+    .wave-caption {
+      font-size: 12px;
+      color: var(--muted);
       letter-spacing: -0.01em;
-      text-align: center;
-      min-height: 18px;
+      min-height: 17px;
+      margin-top: -2px;
     }
 
     #transcript {
       flex: 1;
       overflow-y: auto;
-      padding: 8px 22px 18px;
+      padding: 10px 20px 18px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
-      mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 100%);
+      gap: 16px;
     }
 
-    .empty-hint {
+    .empty-view {
       margin: auto;
       text-align: center;
-      max-width: 42ch;
-      color: var(--mist);
-      font-size: 14px;
+      max-width: 40ch;
+      color: var(--muted);
+      font-size: 13.5px;
       line-height: 1.55;
     }
 
-    .empty-hint strong {
+    .empty-view strong {
       display: block;
-      color: var(--pearl);
-      font-size: 17px;
+      color: var(--fg);
+      font-size: 16px;
       font-weight: 590;
-      letter-spacing: -0.022em;
-      margin-bottom: 6px;
+      letter-spacing: -0.02em;
+      margin-bottom: 5px;
     }
 
     .turn {
-      max-width: 64ch;
+      max-width: 66ch;
       font-size: 14px;
-      line-height: 1.56;
-      letter-spacing: -0.008em;
-      white-space: pre-wrap;
+      line-height: 1.58;
+      letter-spacing: -0.006em;
       word-wrap: break-word;
     }
 
     .turn.user {
       align-self: flex-end;
-      padding: 10px 15px;
-      border-radius: 18px 18px 5px 18px;
-      background: var(--surface-elevated);
-      border: 1px solid var(--hairline);
-      color: var(--pearl);
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+      padding: 9px 14px;
+      border-radius: 16px 16px 4px 16px;
+      background: var(--surface);
+      color: var(--fg);
     }
 
     .turn.assistant {
       align-self: flex-start;
-      padding: 4px 2px;
-      color: var(--pearl);
+      color: var(--fg);
+      width: 100%;
     }
 
     .turn.note {
       align-self: center;
       font-size: 12px;
-      color: var(--mist);
-      padding: 3px 10px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.035);
+      color: var(--muted);
     }
 
-    /* Floating glass composer pill */
+    /* Markdown Typography (Chat, Memory, Agent Outputs) */
+    .md > :first-child { margin-top: 0; }
+    .md > :last-child { margin-bottom: 0; }
+    .md p { margin: 0 0 10px; }
+    .md h1, .md h2, .md h3, .md h4 {
+      color: var(--fg);
+      font-weight: 600;
+      letter-spacing: -0.018em;
+      margin: 16px 0 6px;
+      line-height: 1.3;
+    }
+    .md h1 { font-size: 17px; }
+    .md h2 { font-size: 15px; }
+    .md h3 { font-size: 14px; }
+    .md ul, .md ol { margin: 0 0 10px; padding-left: 20px; }
+    .md li { margin-bottom: 4px; }
+    .md code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: rgba(255, 255, 255, 0.07);
+      padding: 1.5px 5px;
+      border-radius: 5px;
+    }
+    .md pre {
+      background: #121216;
+      padding: 11px 13px;
+      border-radius: 9px;
+      overflow-x: auto;
+      margin: 8px 0 12px;
+    }
+    .md pre code {
+      background: transparent;
+      padding: 0;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .md blockquote {
+      margin: 8px 0;
+      padding: 2px 0 2px 12px;
+      border-left: 2px solid rgba(255, 255, 255, 0.18);
+      color: var(--muted);
+    }
+    .md table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0;
+      font-size: 12.5px;
+    }
+    .md th, .md td {
+      text-align: left;
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--divider);
+    }
+    .md th { color: var(--fg); font-weight: 600; }
+    .md a { color: #c7d2fe; text-underline-offset: 2px; }
+
+    /* Minimal dark composer (no outlines, no shadows) */
     footer {
       padding: 8px 18px 16px;
     }
@@ -353,196 +350,230 @@
       align-items: center;
       gap: 8px;
       padding: 6px 7px 6px 10px;
-      border-radius: 999px;
-      background: var(--surface);
-      backdrop-filter: blur(32px) saturate(165%);
-      -webkit-backdrop-filter: blur(32px) saturate(165%);
-      border: 1px solid var(--hairline-strong);
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
-      transition: border-color 200ms ease, box-shadow 200ms ease;
+      border-radius: 16px;
+      background: var(--panel);
     }
 
-    .composer:focus-within {
-      border-color: rgba(179, 136, 249, 0.48);
-      box-shadow:
-        0 14px 38px rgba(0, 0, 0, 0.48),
-        0 0 0 3px rgba(179, 136, 249, 0.12);
-    }
-
-    .live-pill {
+    .voice-toggle {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      height: 34px;
-      padding: 0 13px;
-      border-radius: 999px;
-      border: 1px solid var(--hairline);
-      background: rgba(255, 255, 255, 0.055);
-      color: var(--pearl);
+      height: 32px;
+      padding: 0 12px;
+      border: 0;
+      border-radius: 11px;
+      background: var(--surface);
+      color: var(--fg);
       font-family: inherit;
       font-size: 12.5px;
-      font-weight: 560;
+      font-weight: 550;
       cursor: pointer;
-      transition: background-color 180ms ease, border-color 180ms ease;
+      transition: background-color 150ms ease;
     }
 
-    .live-pill:hover {
-      background: rgba(255, 255, 255, 0.10);
-    }
+    .voice-toggle:hover { background: var(--surface-hover); }
 
-    .live-pill.is-live {
-      background: linear-gradient(135deg, rgba(240, 124, 155, 0.24), rgba(179, 136, 249, 0.26), rgba(123, 164, 247, 0.24));
-      border-color: rgba(240, 124, 155, 0.48);
-      color: var(--pearl);
+    .voice-toggle.active {
+      background: var(--fg);
+      color: var(--bg);
     }
 
     #promptInput {
       flex: 1;
       background: transparent;
       border: 0;
-      color: var(--pearl);
+      color: var(--fg);
       font-family: inherit;
       font-size: 14px;
-      padding: 6px 6px;
+      padding: 6px 4px;
       outline: none;
     }
 
-    #promptInput::placeholder {
-      color: var(--mist);
-      opacity: 0.72;
-    }
+    #promptInput::placeholder { color: var(--muted); }
 
-    .send-circle {
-      width: 34px;
-      height: 34px;
-      border-radius: 50%;
+    .send-btn {
+      width: 32px;
+      height: 32px;
       border: 0;
-      background: rgba(255, 255, 255, 0.92);
-      color: #090a0f;
+      border-radius: 10px;
+      background: var(--surface);
+      color: var(--fg);
       display: grid;
       place-items: center;
       cursor: pointer;
-      transition: opacity 150ms ease, background-color 150ms ease;
+      transition: background-color 140ms ease;
     }
 
-    .send-circle:disabled {
-      opacity: 0.35;
-      cursor: default;
-    }
+    .send-btn:hover { background: var(--surface-hover); }
 
-    /* Top-layer slide-over drawer (<dialog>) */
+    /* Slide-over Cortex System Drawer (<dialog>) */
     dialog.drawer {
       inset: 0 0 0 auto;
-      width: min(380px, 88vw);
+      width: min(430px, 92vw);
       height: 100%;
       max-width: none;
       max-height: none;
       margin: 0;
       padding: 16px;
       border: 0;
-      border-left: 1px solid var(--hairline-strong);
-      background: rgba(14, 15, 22, 0.92);
-      backdrop-filter: blur(36px) saturate(165%);
-      -webkit-backdrop-filter: blur(36px) saturate(165%);
-      color: var(--pearl);
+      background: #0f0f12;
+      color: var(--fg);
     }
 
     dialog.drawer::backdrop {
-      background: rgba(4, 5, 8, 0.55);
-      backdrop-filter: blur(4px);
+      background: rgba(0, 0, 0, 0.58);
     }
 
-    @media (prefers-reduced-motion: no-preference) {
-      dialog.drawer {
-        transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out, display 220ms allow-discrete, overlay 220ms allow-discrete;
-      }
-      @starting-style {
-        dialog.drawer[open] {
-          transform: translateX(24px);
-          opacity: 0;
-        }
-      }
-    }
-
-    .drawer-inner {
+    .drawer-layout {
       height: 100%;
-      display: grid;
-      grid-template-rows: auto auto 1fr;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
     }
 
-    .drawer-head {
+    .drawer-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 16px 18px 12px;
-      border-bottom: 1px solid var(--hairline);
     }
 
-    .drawer-head h2 {
+    .drawer-top h2 {
       margin: 0;
       font-size: 15px;
       font-weight: 600;
       letter-spacing: -0.018em;
     }
 
-    .seg-tabs {
+    .nav-tabs {
       display: flex;
-      gap: 6px;
-      padding: 10px 18px;
-      border-bottom: 1px solid var(--hairline);
+      gap: 4px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--surface);
     }
 
-    .seg-tabs button {
+    .nav-tabs button {
       flex: 1;
-      height: 30px;
-      border-radius: 8px;
-      border: 1px solid transparent;
+      height: 28px;
+      border: 0;
+      border-radius: 7px;
       background: transparent;
-      color: var(--mist);
+      color: var(--muted);
       font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 530;
+      font-size: 12px;
+      font-weight: 540;
       cursor: pointer;
     }
 
-    .seg-tabs button.active {
-      background: rgba(255, 255, 255, 0.08);
-      border-color: var(--hairline);
-      color: var(--pearl);
+    .nav-tabs button.active {
+      background: #26262e;
+      color: var(--fg);
     }
 
-    .drawer-body {
-      padding: 14px 18px 20px;
+    .drawer-pane {
+      flex: 1;
       overflow-y: auto;
+      padding-right: 2px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .panel-block {
+      padding: 12px 13px;
+      border-radius: 11px;
+      background: var(--surface);
+      margin-bottom: 10px;
+    }
+
+    .panel-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .panel-title {
+      color: var(--fg);
+      font-weight: 590;
+      font-size: 13.5px;
+    }
+
+    .tag {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--fg);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .field-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 10px;
+    }
+
+    .dark-input, .dark-select {
+      width: 100%;
+      background: var(--bg);
+      border: 0;
+      border-radius: 8px;
+      color: var(--fg);
+      font-family: inherit;
       font-size: 12.5px;
-      line-height: 1.55;
-      color: var(--mist);
-      white-space: pre-wrap;
+      padding: 8px 10px;
+      outline: none;
+    }
+
+    .voice-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .voice-item {
+      text-align: left;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: 9px;
+      background: var(--surface);
+      color: var(--fg);
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    .voice-item:hover { background: var(--surface-hover); }
+    .voice-item.selected { background: var(--fg); color: var(--bg); }
+    .voice-item small {
+      display: block;
+      font-size: 11px;
+      opacity: 0.72;
+      margin-top: 2px;
     }
   </style>
 </head>
 <body>
-  <div class="ambient-wash" aria-hidden="true"></div>
-  <div class="siri-frame" aria-hidden="true"></div>
-
   <div class="shell">
     <header>
       <div class="identity">
-        <span class="title">Freewill</span>
-        <span id="stateBadge" class="state-pill">Ready</span>
+        <span id="coordName" class="brand">Cortex</span>
+        <span id="runtimeMeta" class="meta-status">Ready</span>
       </div>
-      <div class="top-actions">
-        <button id="autopilotBtn" class="ghost-btn" type="button" aria-pressed="false" title="Allow shell and macOS actions without asking first">
+      <div class="icon-bar">
+        <button id="wakeBtn" class="icon-btn" type="button" aria-pressed="false" title="Wake-word standby ('Cortex' / 'Freewill')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+        </button>
+        <button id="autopilotBtn" class="icon-btn" type="button" aria-pressed="false" title="Toggle Autopilot (skip Gatekeeper prompts)">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
-          <span>Autopilot</span>
         </button>
-        <button id="syncBtn" class="ghost-btn" type="button" title="Sync Planner memory">
+        <button id="syncBtn" class="icon-btn" type="button" title="Sync Planner memory">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 0 0-15.3-6.4L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 15.3 6.4L21 16"/><path d="M21 21v-5h-5"/></svg>
-          <span>Sync</span>
         </button>
-        <button id="drawerOpenBtn" class="ghost-btn" type="button" aria-haspopup="dialog" aria-controls="contextDrawer" aria-expanded="false">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>
-          <span>Memory</span>
+        <button id="panelBtn" class="icon-btn" type="button" aria-label="Open Agents, Voice, Memory, and Pulse" title="Agents, Voice, Memory & Pulse">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span id="agentBadge" class="count-dot">0</span>
         </button>
       </div>
     </header>
@@ -550,176 +581,234 @@
     <section id="approvals" aria-live="polite"></section>
 
     <main class="stage">
-      <div class="orb-hero">
-        <button id="orbTrigger" class="orb-button" type="button" aria-label="Toggle live voice conversation">
-          <canvas id="orbCanvas" width="192" height="192"></canvas>
-        </button>
-        <div id="orbCaption" class="orb-caption">Tap the orb or Live to talk naturally</div>
+      <div id="waveStrip" class="wave-strip" title="Click to start or stop Live Voice">
+        <canvas id="waveCanvas" width="1040" height="116"></canvas>
+        <div id="waveCaption" class="wave-caption">Tap wave or Live to talk with Cortex</div>
       </div>
 
       <div id="transcript" role="log" aria-live="polite">
-        <div id="emptyState" class="empty-hint">
-          <strong>Speak naturally, interrupt anytime</strong>
-          Start Live Voice for hands-free conversation—pause when you finish a thought, or speak mid-reply to redirect Freewill instantly.
+        <div id="emptyState" class="empty-view">
+          <strong>Cortex is ready</strong>
+          Talk naturally with Live Voice (Kokoro local human neural voice + Whisper GPU hearing), interrupt mid-sentence anytime, or ask Cortex to spawn background agents.
         </div>
       </div>
     </main>
 
     <footer>
       <div class="composer">
-        <button id="liveBtn" class="live-pill" type="button">
-          <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 3v18"/><path d="M8 7v10"/><path d="M16 7v10"/><path d="M4 10v4"/><path d="M20 10v4"/>
+        <button id="liveBtn" class="voice-toggle" type="button">
+          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 4v16"/><path d="M8 8v8"/><path d="M16 8v8"/><path d="M4 11v2"/><path d="M20 11v2"/>
           </svg>
           <span id="liveLabel">Live</span>
         </button>
-        <input id="promptInput" type="text" placeholder="Ask Freewill..." autocomplete="off" autofocus />
-        <button id="sendBtn" class="send-circle" type="button" aria-label="Send message">
-          <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+        <input id="promptInput" type="text" placeholder="Message Cortex..." autocomplete="off" autofocus />
+        <button id="sendBtn" class="send-btn" type="button" aria-label="Send message">
+          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
         </button>
       </div>
     </footer>
   </div>
 
-  <dialog id="contextDrawer" class="drawer" aria-labelledby="drawerHeading">
-    <div class="drawer-inner">
-      <div class="drawer-head">
-        <h2 id="drawerHeading">Workspace Context</h2>
-        <button id="drawerCloseBtn" class="ghost-btn" type="button" aria-label="Close workspace context">
+  <dialog id="systemDrawer" class="drawer" aria-labelledby="drawerTitle">
+    <div class="drawer-layout">
+      <div class="drawer-top">
+        <h2 id="drawerTitle">Cortex Control</h2>
+        <button id="drawerCloseBtn" class="icon-btn" type="button" aria-label="Close panel">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
-          <span>Close</span>
         </button>
       </div>
-      <div class="seg-tabs" role="tablist">
-        <button id="tabMem" class="active" type="button" role="tab" aria-selected="true">Memory Vault</button>
-        <button id="tabPulse" type="button" role="tab" aria-selected="false">Scheduled Pulse</button>
+      <div class="nav-tabs" role="tablist">
+        <button data-tab="agents" class="active" type="button">Agents</button>
+        <button data-tab="voice" type="button">Voice</button>
+        <button data-tab="memory" type="button">Memory</button>
+        <button data-tab="pulse" type="button">Pulse</button>
       </div>
-      <div id="drawerContent" class="drawer-body">Loading...</div>
+      <div id="drawerBody" class="drawer-pane"></div>
     </div>
   </dialog>
 
   <script>
-    const rootStyle = document.documentElement.style;
+    if (window.marked) {
+      marked.setOptions({ breaks: true, gfm: true });
+    }
+
+    function renderMarkdown(mdText) {
+      const src = String(mdText || '');
+      if (!window.marked) return escapeHtml(src).replace(/\n/g, '<br>');
+      // Strip raw script/iframe tags while rendering clean GFM markdown
+      const html = marked.parse(src);
+      return html.replace(/<(script|iframe|object|embed)[^>]*>[\s\S]*?<\/\1>/gi, '');
+    }
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
     const transcript = document.getElementById('transcript');
     const emptyState = document.getElementById('emptyState');
     const promptInput = document.getElementById('promptInput');
     const sendBtn = document.getElementById('sendBtn');
     const liveBtn = document.getElementById('liveBtn');
     const liveLabel = document.getElementById('liveLabel');
-    const orbTrigger = document.getElementById('orbTrigger');
-    const orbCaption = document.getElementById('orbCaption');
-    const stateBadge = document.getElementById('stateBadge');
+    const waveStrip = document.getElementById('waveStrip');
+    const waveCaption = document.getElementById('waveCaption');
+    const coordNameEl = document.getElementById('coordName');
+    const runtimeMeta = document.getElementById('runtimeMeta');
+    const wakeBtn = document.getElementById('wakeBtn');
     const autopilotBtn = document.getElementById('autopilotBtn');
     const syncBtn = document.getElementById('syncBtn');
+    const panelBtn = document.getElementById('panelBtn');
+    const agentBadge = document.getElementById('agentBadge');
     const approvalsEl = document.getElementById('approvals');
-    const drawer = document.getElementById('contextDrawer');
-    const drawerOpenBtn = document.getElementById('drawerOpenBtn');
+    const drawer = document.getElementById('systemDrawer');
     const drawerCloseBtn = document.getElementById('drawerCloseBtn');
-    const drawerContent = document.getElementById('drawerContent');
-    const tabMem = document.getElementById('tabMem');
-    const tabPulse = document.getElementById('tabPulse');
-    const canvas = document.getElementById('orbCanvas');
+    const drawerBody = document.getElementById('drawerBody');
+    const canvas = document.getElementById('waveCanvas');
     const ctx = canvas.getContext('2d');
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-    let activeTab = 'mem';
+    let runtimeInfo = {
+      coordinator: 'Cortex',
+      wake_words: ['cortex', 'freewill'],
+      aiplug: {},
+      tts_voice: 'af_heart',
+      tts_speed: 1.05,
+      voices: []
+    };
+    let activeTab = 'agents';
     let liveMode = false;
-    let mode = 'idle'; // 'idle' | 'listening' | 'capturing' | 'thinking' | 'speaking'
+    let wakeStandby = false;
+    let mode = 'idle';
     let aiSpeakingServer = false;
     let streamAbort = null;
-    let currentEnergy = 0;
+    let smoothEnergy = 0;
     let targetEnergy = 0;
 
-    /* ---------------- Fluid Siri Optical Orb (60fps Canvas) ---------------- */
-    let phase = 0;
-    function drawOrb() {
-      currentEnergy += (targetEnergy - currentEnergy) * 0.18;
+    /* ---------------- Apple AI Flowing Silk Waves (Zero Outline) ---------------- */
+    let tPhase = 0;
+    const RIBBONS = [
+      { r: 244, g: 114, b: 148, freq: 1.7, speed: 1.05, amp: 1.00, offset: 0.0 },
+      { r: 167, g: 139, b: 250, freq: 2.2, speed: -0.88, amp: 0.86, offset: 1.4 },
+      { r: 96,  g: 165, b: 250, freq: 2.7, speed: 1.24, amp: 0.78, offset: 2.9 },
+      { r: 251, g: 176, b: 116, freq: 1.4, speed: -0.68, amp: 0.64, offset: 4.3 }
+    ];
+
+    function drawWaves() {
+      smoothEnergy += (targetEnergy - smoothEnergy) * 0.16;
       const w = canvas.width;
       const h = canvas.height;
-      const cx = w / 2;
-      const cy = h / 2;
+      const midY = h * 0.5;
       ctx.clearRect(0, 0, w, h);
 
-      const activeBoost = mode === 'idle' ? 0.12 : (mode === 'thinking' ? 0.45 : 0.35 + currentEnergy * 1.4);
-      rootStyle.setProperty('--aura-intensity', Math.min(1, activeBoost).toFixed(3));
-
-      if (!reducedMotion.matches && (liveMode || mode !== 'idle')) {
-        phase += 0.022 + currentEnergy * 0.06 + (mode === 'thinking' ? 0.035 : 0);
+      const isActive = liveMode || wakeStandby || mode !== 'idle';
+      if (!reducedMotion.matches && isActive) {
+        tPhase += 0.028 + smoothEnergy * 0.075 + (mode === 'thinking' ? 0.03 : 0);
       }
 
-      const baseR = 46 + currentEnergy * 18;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-
-      const layers = [
-        { color: 'rgba(240, 124, 155, 0.58)', dx: Math.cos(phase) * 9, dy: Math.sin(phase * 1.2) * 8, r: baseR * 0.96 },
-        { color: 'rgba(179, 136, 249, 0.62)', dx: Math.sin(phase * 0.9) * -10, dy: Math.cos(phase * 1.1) * 9, r: baseR * 1.02 },
-        { color: 'rgba(123, 164, 247, 0.56)', dx: Math.cos(phase * 1.3 + 2) * 8, dy: Math.sin(phase * 0.8 + 1) * -9, r: baseR * 0.94 },
-        { color: 'rgba(243, 166, 131, 0.42)', dx: Math.sin(phase * 1.4 + 4) * 7, dy: Math.cos(phase * 1.3 + 2) * 6, r: baseR * 0.82 }
-      ];
-
-      for (const l of layers) {
-        const g = ctx.createRadialGradient(cx + l.dx, cy + l.dy, 2, cx + l.dx, cy + l.dy, l.r);
-        g.addColorStop(0, l.color);
-        g.addColorStop(0.62, l.color.replace(/[\d.]+\)$/, '0.18)'));
-        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = g;
+      // Resting state: whisper-thin neutral line; Active state: fluid multi-ribbon Apple AI waves
+      if (!isActive && smoothEnergy < 0.01) {
+        const grad = ctx.createLinearGradient(0, midY, w, midY);
+        grad.addColorStop(0, 'rgba(255,255,255,0)');
+        grad.addColorStop(0.5, 'rgba(255,255,255,0.16)');
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(cx + l.dx, cy + l.dy, l.r, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(w * 0.15, midY);
+        ctx.lineTo(w * 0.85, midY);
+        ctx.stroke();
+        requestAnimationFrame(drawWaves);
+        return;
       }
 
-      // Inner pearlescent core highlight
-      const core = ctx.createRadialGradient(cx, cy, 1, cx, cy, baseR * 0.55);
-      core.addColorStop(0, mode === 'idle' ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.72)');
-      core.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = core;
-      ctx.beginPath();
-      ctx.arc(cx, cy, baseR * 0.55, 0, Math.PI * 2);
-      ctx.fill();
+      const baseAmp = mode === 'thinking'
+        ? 11
+        : (wakeStandby && !liveMode && mode === 'idle' ? 3.5 : 5 + smoothEnergy * 34);
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+
+      for (const rb of RIBBONS) {
+        const fillGrad = ctx.createLinearGradient(0, midY - 40, 0, midY + 40);
+        fillGrad.addColorStop(0, `rgba(${rb.r},${rb.g},${rb.b},0.0)`);
+        fillGrad.addColorStop(0.5, `rgba(${rb.r},${rb.g},${rb.b},0.34)`);
+        fillGrad.addColorStop(1, `rgba(${rb.r},${rb.g},${rb.b},0.0)`);
+
+        ctx.beginPath();
+        const steps = 96;
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const x = u * w;
+          const envelope = Math.pow(Math.sin(Math.PI * u), 2.1);
+          const y = midY
+            + Math.sin(u * Math.PI * 2 * rb.freq + tPhase * rb.speed + rb.offset) * baseAmp * rb.amp * envelope
+            + Math.cos(u * Math.PI * 3.3 - tPhase * 0.7 + rb.offset) * (baseAmp * 0.32) * envelope;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        for (let i = steps; i >= 0; i--) {
+          const u = i / steps;
+          const x = u * w;
+          const envelope = Math.pow(Math.sin(Math.PI * u), 2.1);
+          const y = midY
+            - Math.sin(u * Math.PI * 2 * rb.freq + tPhase * rb.speed + rb.offset) * (baseAmp * 0.48 * rb.amp) * envelope;
+          ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.fillStyle = fillGrad;
+        ctx.fill();
+
+        // Crisp luminous filament spine
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const x = u * w;
+          const envelope = Math.pow(Math.sin(Math.PI * u), 2.1);
+          const y = midY
+            + Math.sin(u * Math.PI * 2 * rb.freq + tPhase * rb.speed + rb.offset) * baseAmp * rb.amp * envelope
+            + Math.cos(u * Math.PI * 3.3 - tPhase * 0.7 + rb.offset) * (baseAmp * 0.32) * envelope;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = `rgba(${rb.r},${rb.g},${rb.b},0.72)`;
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
       ctx.restore();
 
-      // Subtle glass specular ring
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 44 + currentEnergy * 6, 0, Math.PI * 2);
-      ctx.stroke();
-
-      requestAnimationFrame(drawOrb);
+      requestAnimationFrame(drawWaves);
     }
-    requestAnimationFrame(drawOrb);
+    requestAnimationFrame(drawWaves);
 
-    function setMode(next, captionText) {
+    function setWaveState(next, caption) {
       mode = next;
-      const labels = {
-        idle: 'Ready',
-        listening: 'Listening',
-        capturing: 'Hearing you',
-        thinking: 'Thinking',
-        speaking: 'Speaking'
-      };
-      stateBadge.textContent = labels[next] || 'Ready';
-      if (captionText !== undefined) orbCaption.textContent = captionText;
+      if (caption !== undefined) waveCaption.textContent = caption;
     }
 
-    function addTurn(role, text) {
+    function addTurn(role, rawText) {
       if (emptyState && emptyState.parentNode) emptyState.remove();
       const el = document.createElement('div');
-      el.className = 'turn ' + role;
-      el.textContent = text;
+      el.className = 'turn ' + role + (role === 'assistant' ? ' md' : '');
+      if (role === 'assistant') {
+        el.innerHTML = renderMarkdown(rawText);
+      } else {
+        el.textContent = rawText;
+      }
       transcript.appendChild(el);
       transcript.scrollTop = transcript.scrollHeight;
       return el;
     }
 
-    /* ---------------- Streaming Chat + Barge-In Abort ---------------- */
-    async function interruptActiveOutput() {
+    /* ---------------- Streaming Chat + Instant Barge-In ---------------- */
+    async function interruptSpeech() {
       if (streamAbort) {
         streamAbort.abort();
         streamAbort = null;
       }
-      if (window.speechSynthesis) speechSynthesis.cancel();
       await fetch('/api/voice/interrupt', { method: 'POST' }).catch(() => {});
       aiSpeakingServer = false;
     }
@@ -727,12 +816,13 @@
     async function sendPrompt(text, speakReply) {
       const clean = text.trim();
       if (!clean) return;
-      await interruptActiveOutput();
+      await interruptSpeech();
 
       addTurn('user', clean);
       promptInput.value = '';
       const outEl = addTurn('assistant', '');
-      setMode('thinking', 'Thinking...');
+      let rawAccum = '';
+      setWaveState('thinking', 'Thinking...');
 
       const ac = new AbortController();
       streamAbort = ac;
@@ -748,7 +838,7 @@
         const reader = resp.body.getReader();
         const decoder = new TextDecoder();
         let buf = '';
-        let startedText = false;
+        let started = false;
 
         while (true) {
           const { value, done } = await reader.read();
@@ -759,41 +849,45 @@
             const line = buf.slice(0, idx).trim();
             buf = buf.slice(idx + 1);
             if (!line.startsWith('data:')) continue;
-            const raw = line.slice(5).trim();
-            if (!raw) continue;
+            const payload = line.slice(5).trim();
+            if (!payload) continue;
             try {
-              const ev = JSON.parse(raw);
+              const ev = JSON.parse(payload);
               if (ev.type === 'delta') {
-                if (!startedText) {
-                  startedText = true;
-                  setMode(speakReply ? 'speaking' : 'thinking', speakReply ? 'Speaking — talk anytime to interrupt' : 'Responding...');
+                if (!started) {
+                  started = true;
+                  setWaveState(speakReply ? 'speaking' : 'thinking', speakReply ? 'Speaking — talk anytime to interrupt' : 'Responding...');
                 }
-                outEl.textContent += ev.delta;
+                rawAccum += ev.delta;
+                outEl.innerHTML = renderMarkdown(rawAccum);
                 transcript.scrollTop = transcript.scrollHeight;
               } else if (ev.type === 'tool') {
-                setMode('thinking', 'Running ' + ev.name + '...');
+                setWaveState('thinking', 'Using ' + ev.name + '...');
               } else if (ev.type === 'error') {
-                outEl.textContent = outEl.textContent || ('Could not complete turn: ' + ev.error);
+                rawAccum = rawAccum || ('**Error:** ' + ev.error);
+                outEl.innerHTML = renderMarkdown(rawAccum);
               }
             } catch (_) {}
           }
         }
       } catch (err) {
         if (err.name === 'AbortError') {
-          if (!outEl.textContent) outEl.remove();
+          if (!rawAccum) outEl.remove();
           return;
         }
-        outEl.textContent = 'Connection error: ' + err.message;
+        outEl.innerHTML = renderMarkdown('**Connection error:** ' + err.message);
       } finally {
         if (streamAbort === ac) streamAbort = null;
       }
 
-      if (!liveMode) {
-        setMode('idle', 'Tap the orb or Live to talk naturally');
-      } else if (!aiSpeakingServer) {
-        setMode('listening', 'Listening — pause when you finish a thought');
+      if (liveMode) {
+        if (!aiSpeakingServer) setWaveState('listening', 'Listening — pause when you finish a thought');
+      } else if (wakeStandby) {
+        setWaveState('idle', `Say "${runtimeInfo.coordinator}" anytime to wake`);
+      } else {
+        setWaveState('idle', `Tap wave or Live to talk with ${runtimeInfo.coordinator}`);
       }
-      if (drawer.open) refreshDrawer();
+      if (drawer.open) renderDrawerTab();
     }
 
     sendBtn.onclick = () => sendPrompt(promptInput.value, liveMode);
@@ -804,96 +898,90 @@
       }
     });
 
-    /* ---------------- Full-Duplex Live Voice (VAD + Midway Barge-In + 16kHz WAV) ---------------- */
+    /* ---------------- Full-Duplex VAD + Wake Word ("Cortex") + Midway Barge-In ---------------- */
     let audioCtx = null;
     let micStream = null;
     let processor = null;
     let noiseFloor = 0.008;
-    let isCapturingUtterance = false;
-    let speechAboveMs = 0;
+    let capturing = false;
+    let speechMs = 0;
     let silenceMs = 0;
-    let preRollChunks = [];
-    let utteranceChunks = [];
+    let preRoll = [];
+    let chunks = [];
     let transcribing = false;
 
-    async function startLiveVoice() {
+    async function ensureAudioPipeline() {
+      if (audioCtx) return true;
       try {
         micStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
-          }
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
         });
       } catch (err) {
-        addTurn('note', 'Microphone permission is required for Live Voice (' + err.message + ').');
-        return;
+        addTurn('note', 'Microphone permission needed: ' + err.message);
+        return false;
       }
 
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       const source = audioCtx.createMediaStreamSource(micStream);
       processor = audioCtx.createScriptProcessor(2048, 1, 1);
 
-      const sampleRate = audioCtx.sampleRate;
-      const frameDurationMs = (2048 / sampleRate) * 1000;
-      const maxPreRollFrames = Math.ceil(260 / frameDurationMs);
+      const sr = audioCtx.sampleRate;
+      const frameMs = (2048 / sr) * 1000;
+      const maxPreRoll = Math.ceil(260 / frameMs);
 
       processor.onaudioprocess = (ev) => {
-        if (!liveMode) return;
-        const input = ev.inputBuffer.getChannelData(0);
-        let sumSq = 0;
-        for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
-        const rms = Math.sqrt(sumSq / input.length);
+        if (!liveMode && !wakeStandby) return;
+        const data = ev.inputBuffer.getChannelData(0);
+        let sq = 0;
+        for (let i = 0; i < data.length; i++) sq += data[i] * data[i];
+        const rms = Math.sqrt(sq / data.length);
 
         const aiBusy = aiSpeakingServer || streamAbort !== null;
-        if (!isCapturingUtterance && !aiBusy) {
+        if (!capturing && !aiBusy) {
           noiseFloor = noiseFloor * 0.96 + Math.min(rms, 0.03) * 0.04;
         }
 
-        targetEnergy = aiSpeakingServer && !isCapturingUtterance
-          ? 0.28 + Math.abs(Math.sin(performance.now() / 170)) * 0.22
+        targetEnergy = aiSpeakingServer && !capturing
+          ? 0.30 + Math.abs(Math.sin(performance.now() / 155)) * 0.24
           : Math.min(1, rms * 14);
 
-        const copy = new Float32Array(input);
-        const startThreshold = aiBusy
-          ? Math.max(0.030, noiseFloor * 3.6) // slightly higher threshold while AI speaks to avoid speaker bleed
-          : Math.max(0.015, noiseFloor * 2.7);
-        const holdThreshold = Math.max(0.011, noiseFloor * 1.9);
+        const copy = new Float32Array(data);
+        const startThresh = aiBusy
+          ? Math.max(0.030, noiseFloor * 3.5)
+          : Math.max(0.015, noiseFloor * 2.6);
+        const holdThresh = Math.max(0.011, noiseFloor * 1.85);
 
-        if (!isCapturingUtterance) {
-          preRollChunks.push(copy);
-          if (preRollChunks.length > maxPreRollFrames) preRollChunks.shift();
+        if (!capturing) {
+          preRoll.push(copy);
+          if (preRoll.length > maxPreRoll) preRoll.shift();
 
-          if (rms > startThreshold && !transcribing) {
-            speechAboveMs += frameDurationMs;
-            const triggerMs = aiBusy ? 140 : 85;
-            if (speechAboveMs >= triggerMs) {
-              // Human started speaking! If Freewill was speaking or streaming, barge in immediately.
-              if (aiBusy) {
-                interruptActiveOutput();
+          if (rms > startThresh && !transcribing) {
+            speechMs += frameMs;
+            if (speechMs >= (aiBusy ? 140 : 85)) {
+              if (aiBusy && liveMode) {
+                interruptSpeech();
               }
-              isCapturingUtterance = true;
+              capturing = true;
               silenceMs = 0;
-              utteranceChunks = preRollChunks.slice();
-              utteranceChunks.push(copy);
-              preRollChunks = [];
-              setMode('capturing', 'Hearing you...');
+              chunks = preRoll.slice();
+              chunks.push(copy);
+              preRoll = [];
+              if (liveMode) setWaveState('capturing', 'Hearing you...');
             }
           } else {
-            speechAboveMs = 0;
+            speechMs = 0;
           }
         } else {
-          utteranceChunks.push(copy);
-          if (rms < holdThreshold) {
-            silenceMs += frameDurationMs;
-            // 640ms of natural pause ends the user's turn cleanly
+          chunks.push(copy);
+          if (rms < holdThresh) {
+            silenceMs += frameMs;
             if (silenceMs >= 640) {
-              const captured = utteranceChunks;
-              utteranceChunks = [];
-              isCapturingUtterance = false;
-              speechAboveMs = 0;
+              const captured = chunks;
+              chunks = [];
+              capturing = false;
+              speechMs = 0;
               silenceMs = 0;
-              dispatchCapturedAudio(captured, sampleRate);
+              processUtterance(captured, sr);
             }
           } else {
             silenceMs = 0;
@@ -903,83 +991,81 @@
 
       source.connect(processor);
       processor.connect(audioCtx.destination);
-
-      liveMode = true;
-      liveBtn.classList.add('is-live');
-      liveLabel.textContent = 'End Live';
-      setMode('listening', 'Listening — speak anytime, pause when done');
+      return true;
     }
 
-    async function stopLiveVoice() {
-      liveMode = false;
-      isCapturingUtterance = false;
-      utteranceChunks = [];
-      preRollChunks = [];
+    async function teardownAudioIfIdle() {
+      if (liveMode || wakeStandby) return;
+      capturing = false;
+      chunks = [];
+      preRoll = [];
       targetEnergy = 0;
-      liveBtn.classList.remove('is-live');
-      liveLabel.textContent = 'Live';
-      await interruptActiveOutput();
       if (processor) { processor.disconnect(); processor = null; }
       if (audioCtx) { await audioCtx.close().catch(() => {}); audioCtx = null; }
       if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
-      setMode('idle', 'Tap the orb or Live to talk naturally');
     }
 
-    async function dispatchCapturedAudio(chunks, srcRate) {
-      const totalSamples = chunks.reduce((acc, c) => acc + c.length, 0);
-      const durationSec = totalSamples / srcRate;
-      if (durationSec < 0.35) {
-        if (liveMode) setMode('listening', 'Listening...');
+    async function processUtterance(pcmChunks, srcRate) {
+      const total = pcmChunks.reduce((a, c) => a + c.length, 0);
+      if (total / srcRate < 0.35) {
+        if (liveMode) setWaveState('listening', 'Listening...');
         return;
       }
 
       transcribing = true;
-      setMode('thinking', 'Transcribing...');
+      if (liveMode) setWaveState('thinking', 'Transcribing...');
       try {
-        const wavBlob = encodeWav16k(chunks, srcRate);
+        const wav = encodeWav16k(pcmChunks, srcRate);
         const fd = new FormData();
-        fd.append('file', wavBlob, 'speech.wav');
+        fd.append('file', wav, 'speech.wav');
         const r = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
-        const data = await r.json();
-        const text = (data.text || '').trim();
+        const d = await r.json();
+        const text = (d.text || '').trim();
         transcribing = false;
-        if (text.length >= 2) {
-          await sendPrompt(text, true);
-        } else if (liveMode) {
-          setMode('listening', 'Listening...');
+        if (text.length < 2) {
+          if (liveMode) setWaveState('listening', 'Listening...');
+          return;
         }
+
+        // If only in Wake-Word Standby, activate only when wake word ("Cortex" / "Freewill") is spoken
+        if (!liveMode && wakeStandby) {
+          const lower = text.toLowerCase();
+          const wakes = (runtimeInfo.wake_words || ['cortex', 'freewill']).map(w => w.toLowerCase());
+          const matched = wakes.find(w => lower.includes(w));
+          if (!matched) return;
+          liveMode = true;
+          liveBtn.classList.add('active');
+          liveLabel.textContent = 'End';
+          const cleaned = text.replace(new RegExp('^.*?' + matched + '[,:\\s]*', 'i'), '').trim();
+          await sendPrompt(cleaned || 'I am here—what is on our radar?', true);
+          return;
+        }
+
+        await sendPrompt(text, true);
       } catch (_) {
         transcribing = false;
-        if (liveMode) setMode('listening', 'Listening...');
+        if (liveMode) setWaveState('listening', 'Listening...');
       }
     }
 
-    function encodeWav16k(chunks, srcRate) {
-      const total = chunks.reduce((a, c) => a + c.length, 0);
+    function encodeWav16k(pcmChunks, srcRate) {
+      const total = pcmChunks.reduce((a, c) => a + c.length, 0);
       const merged = new Float32Array(total);
       let off = 0;
-      for (const c of chunks) { merged.set(c, off); off += c.length; }
+      for (const c of pcmChunks) { merged.set(c, off); off += c.length; }
 
       const dstRate = 16000;
       const ratio = srcRate / dstRate;
       const outLen = Math.floor(merged.length / ratio);
       const buf = new ArrayBuffer(44 + outLen * 2);
       const view = new DataView(buf);
-      const writeStr = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+      const ws = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
 
-      writeStr(0, 'RIFF');
-      view.setUint32(4, 36 + outLen * 2, true);
-      writeStr(8, 'WAVE');
-      writeStr(12, 'fmt ');
-      view.setUint32(16, 16, true);
-      view.setUint16(20, 1, true);
-      view.setUint16(22, 1, true);
-      view.setUint32(24, dstRate, true);
-      view.setUint32(28, dstRate * 2, true);
-      view.setUint16(32, 2, true);
-      view.setUint16(34, 16, true);
-      writeStr(36, 'data');
-      view.setUint32(40, outLen * 2, true);
+      ws(0, 'RIFF'); view.setUint32(4, 36 + outLen * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+      view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+      view.setUint32(24, dstRate, true); view.setUint32(28, dstRate * 2, true);
+      view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+      ws(36, 'data'); view.setUint32(40, outLen * 2, true);
 
       for (let i = 0; i < outLen; i++) {
         const idx = Math.min(merged.length - 1, Math.floor(i * ratio));
@@ -989,12 +1075,56 @@
       return new Blob([buf], { type: 'audio/wav' });
     }
 
-    const toggleLive = () => { liveMode ? stopLiveVoice() : startLiveVoice(); };
-    liveBtn.onclick = toggleLive;
-    orbTrigger.onclick = toggleLive;
+    async function toggleLiveMode() {
+      if (liveMode) {
+        liveMode = false;
+        liveBtn.classList.remove('active');
+        liveLabel.textContent = 'Live';
+        await interruptSpeech();
+        await teardownAudioIfIdle();
+        setWaveState('idle', wakeStandby
+          ? `Say "${runtimeInfo.coordinator}" anytime to wake`
+          : `Tap wave or Live to talk with ${runtimeInfo.coordinator}`);
+      } else {
+        if (!(await ensureAudioPipeline())) return;
+        liveMode = true;
+        liveBtn.classList.add('active');
+        liveLabel.textContent = 'End';
+        setWaveState('listening', 'Listening — speak naturally, pause when done');
+      }
+    }
 
-    /* ---------------- Poll Voice & Gatekeeper State ---------------- */
-    async function pollDaemonState() {
+    liveBtn.onclick = toggleLiveMode;
+    waveStrip.onclick = toggleLiveMode;
+
+    wakeBtn.onclick = async () => {
+      if (wakeStandby) {
+        wakeStandby = false;
+        wakeBtn.setAttribute('aria-pressed', 'false');
+        await teardownAudioIfIdle();
+        if (!liveMode) setWaveState('idle', `Tap wave or Live to talk with ${runtimeInfo.coordinator}`);
+      } else {
+        if (!(await ensureAudioPipeline())) return;
+        wakeStandby = true;
+        wakeBtn.setAttribute('aria-pressed', 'true');
+        if (!liveMode) setWaveState('idle', `Standby — say "${runtimeInfo.coordinator}" to wake`);
+      }
+    };
+
+    /* ---------------- Runtime Status, Gatekeeper & Unified Drawer ---------------- */
+    async function loadRuntime() {
+      try {
+        const r = await fetch('/api/runtime');
+        if (!r.ok) return;
+        runtimeInfo = await r.json();
+        coordNameEl.textContent = runtimeInfo.coordinator || 'Cortex';
+        const tr = runtimeInfo.aiplug?.transport || 'aiplug';
+        const mdl = runtimeInfo.aiplug?.model || '';
+        runtimeMeta.textContent = mdl ? `${tr} · ${mdl}` : tr;
+      } catch (_) {}
+    }
+
+    async function pollLoop() {
       try {
         const [appRes, voiceRes] = await Promise.all([
           fetch('/api/approvals'),
@@ -1003,12 +1133,19 @@
         if (voiceRes.ok) {
           const vs = await voiceRes.json();
           aiSpeakingServer = !!vs.speaking;
-          if (liveMode && !isCapturingUtterance && !streamAbort && !transcribing) {
+          const activeCount = vs.active_agents || 0;
+          if (activeCount > 0) {
+            agentBadge.style.display = 'flex';
+            agentBadge.textContent = String(activeCount);
+          } else {
+            agentBadge.style.display = 'none';
+          }
+          if (liveMode && !capturing && !streamAbort && !transcribing) {
             if (aiSpeakingServer && mode !== 'speaking') {
-              setMode('speaking', 'Speaking — talk anytime to interrupt');
+              setWaveState('speaking', 'Speaking — talk anytime to interrupt');
             } else if (!aiSpeakingServer && mode === 'speaking') {
               targetEnergy = 0;
-              setMode('listening', 'Listening — pause when you finish a thought');
+              setWaveState('listening', 'Listening — pause when you finish a thought');
             }
           }
         }
@@ -1023,38 +1160,38 @@
             approvalsEl.style.display = 'flex';
             approvalsEl.innerHTML = '';
             for (const item of list) {
-              const card = document.createElement('div');
-              card.className = 'approval-card';
-              const code = document.createElement('span');
-              code.className = 'approval-action';
-              code.textContent = item.action;
+              const row = document.createElement('div');
+              row.className = 'approval-row';
+              const cmd = document.createElement('span');
+              cmd.className = 'approval-cmd';
+              cmd.textContent = item.action;
               const btns = document.createElement('div');
-              btns.className = 'approval-btns';
-              const allow = document.createElement('button');
-              allow.className = 'btn-allow'; allow.textContent = 'Allow';
-              allow.onclick = () => resolveApproval(item.id, true);
-              const deny = document.createElement('button');
-              deny.className = 'btn-deny'; deny.textContent = 'Deny';
-              deny.onclick = () => resolveApproval(item.id, false);
-              btns.append(allow, deny);
-              card.append(code, btns);
-              approvalsEl.appendChild(card);
+              btns.className = 'approval-actions';
+              const bYes = document.createElement('button');
+              bYes.className = 'flat-btn light'; bYes.textContent = 'Allow';
+              bYes.onclick = () => resolveGate(item.id, true);
+              const bNo = document.createElement('button');
+              bNo.className = 'flat-btn'; bNo.textContent = 'Deny';
+              bNo.onclick = () => resolveGate(item.id, false);
+              btns.append(bYes, bNo);
+              row.append(cmd, btns);
+              approvalsEl.appendChild(row);
             }
           }
         }
       } catch (_) {}
     }
 
-    async function resolveApproval(id, approved) {
+    async function resolveGate(id, approved) {
       await fetch('/api/approvals/' + id, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ approved })
       });
-      pollDaemonState();
+      pollLoop();
     }
 
-    setInterval(pollDaemonState, 450);
+    setInterval(pollLoop, 450);
 
     autopilotBtn.onclick = async () => {
       const next = autopilotBtn.getAttribute('aria-pressed') !== 'true';
@@ -1068,59 +1205,180 @@
 
     syncBtn.onclick = async () => {
       await fetch('/api/reset', { method: 'POST' });
-      addTurn('note', 'Synced Planner memory.');
-      if (drawer.open) refreshDrawer();
+      addTurn('note', 'Synced Planner memory');
+      if (drawer.open) renderDrawerTab();
     };
 
-    /* ---------------- Top-Layer Drawer (<dialog>) ---------------- */
-    async function refreshDrawer() {
-      if (activeTab === 'mem') {
+    panelBtn.onclick = () => {
+      drawer.showModal();
+      renderDrawerTab();
+    };
+    drawerCloseBtn.onclick = () => drawer.close();
+    drawer.addEventListener('click', (e) => { if (e.target === drawer) drawer.close(); });
+
+    document.querySelectorAll('.nav-tabs button').forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll('.nav-tabs button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        activeTab = btn.dataset.tab;
+        renderDrawerTab();
+      };
+    });
+
+    async function renderDrawerTab() {
+      if (activeTab === 'agents') {
+        const r = await fetch('/api/agents');
+        const data = await r.json();
+        const list = data.agents || [];
+        const tr = runtimeInfo.aiplug?.transport || 'aiplug';
+        const mdl = runtimeInfo.aiplug?.model || 'active';
+
+        let html = `
+          <div class="panel-block">
+            <div class="panel-row">
+              <span class="panel-title">${escapeHtml(data.coordinator || 'Cortex')} (Executive)</span>
+              <span class="tag">${escapeHtml(tr)} · ${escapeHtml(mdl)}</span>
+            </div>
+            <div style="margin-top:6px;font-size:12px;">Active background agents: <strong style="color:var(--fg)">${data.active_count || 0}</strong></div>
+            <div class="field-stack">
+              <input id="spName" class="dark-input" placeholder="Agent name (e.g. Repo Scout)" />
+              <input id="spRole" class="dark-input" placeholder="Role (e.g. GitHub Researcher)" />
+              <input id="spTask" class="dark-input" placeholder="Task instructions..." />
+              <button id="spBtn" class="flat-btn light" type="button">Spawn Background Agent</button>
+            </div>
+          </div>
+        `;
+
+        if (!list.length) {
+          html += `<div style="padding:12px 4px;font-size:12.5px;">No sub-agents spawned yet. Ask Cortex in chat or spawn one above.</div>`;
+        } else {
+          for (const ag of list) {
+            html += `
+              <div class="panel-block">
+                <div class="panel-row">
+                  <span class="panel-title">${escapeHtml(ag.name)} <small style="color:var(--muted);font-weight:400">(${escapeHtml(ag.role)})</small></span>
+                  <span class="tag">${escapeHtml(ag.status)}</span>
+                </div>
+                <div style="font-size:12px;margin:5px 0 8px;color:var(--muted)">${escapeHtml(ag.current_step)} — ${escapeHtml(ag.task)}</div>
+                ${ag.status === 'active' ? `<button class="flat-btn" data-stop="${escapeHtml(ag.id)}">Stop</button>` : ''}
+                ${ag.output ? `<div class="md" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--divider);color:var(--fg)">${renderMarkdown(ag.output)}</div>` : ''}
+              </div>
+            `;
+          }
+        }
+        drawerBody.innerHTML = html;
+        const spBtn = document.getElementById('spBtn');
+        if (spBtn) {
+          spBtn.onclick = async () => {
+            const name = document.getElementById('spName').value.trim() || 'Worker';
+            const role = document.getElementById('spRole').value.trim() || 'Researcher';
+            const task = document.getElementById('spTask').value.trim();
+            if (!task) return;
+            await fetch('/api/agents', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name, role, task })
+            });
+            renderDrawerTab();
+          };
+        }
+        drawerBody.querySelectorAll('[data-stop]').forEach((b) => {
+          b.onclick = async () => {
+            await fetch('/api/agents/' + b.dataset.stop + '/stop', { method: 'POST' });
+            renderDrawerTab();
+          };
+        });
+      } else if (activeTab === 'voice') {
+        await loadRuntime();
+        const voices = runtimeInfo.voices || [];
+        const curVoice = runtimeInfo.tts_voice || 'af_heart';
+        const curSpeed = runtimeInfo.tts_speed || 1.0;
+
+        let html = `
+          <div class="panel-block">
+            <div class="panel-row">
+              <span class="panel-title">Natural Voice</span>
+              <span class="tag">${runtimeInfo.kokoro_ready ? 'Kokoro Local' : 'Fallback'}</span>
+            </div>
+            <div style="margin-top:6px;font-size:12px;">Hearing: <strong style="color:var(--fg)">${escapeHtml(runtimeInfo.stt || 'whisper.cpp')}</strong></div>
+            <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <label style="font-size:12px;color:var(--fg)">Pace: <span id="spdVal">${Number(curSpeed).toFixed(2)}x</span></label>
+              <input id="spdRange" type="range" min="0.85" max="1.20" step="0.05" value="${curSpeed}" style="flex:1" />
+              <button id="previewVoiceBtn" class="flat-btn light" type="button">Test</button>
+            </div>
+          </div>
+          <div class="voice-grid">
+            ${voices.map(v => `
+              <button type="button" class="voice-item ${v.id === curVoice ? 'selected' : ''}" data-voice="${v.id}">
+                <strong>${escapeHtml(v.label)}</strong>
+                <small>${escapeHtml(v.accent)}</small>
+              </button>
+            `).join('')}
+          </div>
+        `;
+        drawerBody.innerHTML = html;
+        const spdRange = document.getElementById('spdRange');
+        const spdVal = document.getElementById('spdVal');
+        let selectedVoice = curVoice;
+
+        spdRange.oninput = () => { spdVal.textContent = Number(spdRange.value).toFixed(2) + 'x'; };
+        spdRange.onchange = () => saveVoice(selectedVoice, Number(spdRange.value), false);
+
+        document.getElementById('previewVoiceBtn').onclick = () => saveVoice(selectedVoice, Number(spdRange.value), true);
+
+        drawerBody.querySelectorAll('[data-voice]').forEach((btn) => {
+          btn.onclick = () => {
+            selectedVoice = btn.dataset.voice;
+            saveVoice(selectedVoice, Number(spdRange.value), true);
+          };
+        });
+      } else if (activeTab === 'memory') {
         const r = await fetch('/api/memory');
-        if (r.ok) drawerContent.textContent = (await r.text()) || 'No memory notes yet.';
-      } else {
+        const md = r.ok ? await r.text() : '';
+        drawerBody.innerHTML = `<div class="panel-block md" style="color:var(--fg)">${renderMarkdown(md || '*No memory notes yet.*')}</div>`;
+      } else if (activeTab === 'pulse') {
         const r = await fetch('/api/pulse');
-        if (r.ok) {
-          const data = await r.json();
-          const jobs = data.jobs || [];
-          drawerContent.textContent = jobs.length
-            ? jobs.map(j => `${j.id} — ${j.prompt || j.command || 'scheduled task'}`).join('\n\n')
-            : 'No background Pulse schedules configured yet.';
+        const data = r.ok ? await r.json() : { jobs: [] };
+        const jobs = data.jobs || [];
+        if (!jobs.length) {
+          drawerBody.innerHTML = `<div class="panel-block">No background Pulse schedules yet. Ask Cortex to schedule a recurring reminder or repo check.</div>`;
+        } else {
+          drawerBody.innerHTML = jobs.map(j => {
+            const sched = j.schedule?.kind === 'cron'
+              ? `Cron \`${j.schedule.expr}\``
+              : `Every ${j.schedule?.seconds || 0}s`;
+            return `
+              <div class="panel-block">
+                <div class="panel-row">
+                  <span class="panel-title">${escapeHtml(j.id)}</span>
+                  <button class="flat-btn" data-delpulse="${escapeHtml(j.id)}">Remove</button>
+                </div>
+                <div class="md" style="margin-top:6px;color:var(--fg)">${renderMarkdown(`${sched}\n\n${j.prompt || j.command || ''}`)}</div>
+              </div>
+            `;
+          }).join('');
+          drawerBody.querySelectorAll('[data-delpulse]').forEach((b) => {
+            b.onclick = async () => {
+              await fetch('/api/pulse/' + encodeURIComponent(b.dataset.delpulse), { method: 'DELETE' });
+              renderDrawerTab();
+            };
+          });
         }
       }
     }
 
-    drawerOpenBtn.onclick = () => {
-      drawer.showModal();
-      drawerOpenBtn.setAttribute('aria-expanded', 'true');
-      refreshDrawer();
-    };
-
-    function closeDrawer() {
-      drawer.close();
-      drawerOpenBtn.setAttribute('aria-expanded', 'false');
+    async function saveVoice(voice, speed, preview) {
+      await fetch('/api/voice/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice, speed, preview })
+      });
+      await loadRuntime();
+      if (activeTab === 'voice') renderDrawerTab();
     }
 
-    drawerCloseBtn.onclick = closeDrawer;
-    drawer.addEventListener('close', () => drawerOpenBtn.setAttribute('aria-expanded', 'false'));
-    drawer.addEventListener('click', (e) => {
-      if (e.target === drawer) closeDrawer();
-    });
-
-    tabMem.onclick = () => {
-      activeTab = 'mem';
-      tabMem.classList.add('active'); tabMem.setAttribute('aria-selected', 'true');
-      tabPulse.classList.remove('active'); tabPulse.setAttribute('aria-selected', 'false');
-      refreshDrawer();
-    };
-
-    tabPulse.onclick = () => {
-      activeTab = 'pulse';
-      tabPulse.classList.add('active'); tabPulse.setAttribute('aria-selected', 'true');
-      tabMem.classList.remove('active'); tabMem.setAttribute('aria-selected', 'false');
-      refreshDrawer();
-    };
-
-    pollDaemonState();
+    loadRuntime();
+    pollLoop();
   </script>
 </body>
 </html>

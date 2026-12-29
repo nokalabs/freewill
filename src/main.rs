@@ -1,3 +1,4 @@
+mod agents;
 mod aiplug;
 mod channels;
 mod config;
@@ -5,24 +6,26 @@ mod engine;
 mod gatekeeper;
 mod mcp;
 mod pulse;
+mod tools;
 mod voice;
 
+use agents::AgentRegistry;
 use anyhow::Result;
 use channels::AppState;
 use clap::{Parser, Subcommand};
 use engine::{AgentSession, GatePolicy};
 use gatekeeper::ApprovalHub;
-use voice::VoiceEngine;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
+use voice::VoiceEngine;
 
 #[derive(Parser)]
 #[command(
     name = "freewill",
     version,
-    about = "Minimal local-first personal AI autopilot and voice daemon powered by aiplug"
+    about = "Minimal local-first personal AI autopilot and multi-agent daemon powered by aiplug"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -33,43 +36,34 @@ struct Cli {
 enum Commands {
     /// Initialize ~/.freewill/ config and optionally import private markdown notes
     Init {
-        /// Path to private markdown folder (e.g. ~/Documents/Planner)
         #[arg(long)]
         import_planner: Option<PathBuf>,
     },
     /// Sync private Planner markdown files into ~/.freewill/memory/planner/
     SyncPlanner {
-        /// Optional path override (defaults to planner_dir in ~/.freewill/config.toml)
         path: Option<PathBuf>,
     },
-    /// Check ~/.freewill/ layout, pulse jobs, MCP servers, and aiplug gateway health
+    /// Check ~/.freewill/ layout, active aiplug model, local voice engines, and pulse jobs
     Status,
     /// Run a fast single-turn instruction from the terminal
     Ask {
-        /// Prompt or instruction to execute
         prompt: Vec<String>,
-        /// Allow non-safe commands without Gatekeeper confirmation
         #[arg(long)]
         trusted: bool,
-        /// Speak the reply aloud via macOS voice
         #[arg(long)]
         speak: bool,
     },
     /// Start an interactive multi-turn terminal session
     Chat {
-        /// Allow non-safe commands without Gatekeeper confirmation
         #[arg(long)]
         trusted: bool,
-        /// Speak replies aloud via macOS voice
         #[arg(long)]
         speak: bool,
     },
-    /// Run the local daemon (Web UI + Voice API + Pulse heartbeat + MCP + optional Telegram bot)
+    /// Run the local daemon (Web UI + Live Voice + Cortex Multi-Agent + Pulse + MCP + Telegram)
     Serve {
-        /// Override bind address (default from ~/.freewill/config.toml, 127.0.0.1:3777)
         #[arg(long)]
         bind: Option<String>,
-        /// Start with Autopilot mode enabled (bypass Gatekeeper queue)
         #[arg(long)]
         trusted: bool,
     },
@@ -104,17 +98,22 @@ async fn main() -> Result<()> {
             let cfg = config::load_config()?;
             let client = aiplug::AiplugClient::from_config(&cfg);
             let voice = VoiceEngine::from_config(&cfg);
-            let healthy = client.health().await.unwrap_or(false);
+            let info = client.runtime_info().await;
+            let transport = info
+                .get("transport")
+                .and_then(|v| v.as_str())
+                .unwrap_or("offline");
+            let model = info
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("default");
             let pulse_state = pulse::load_state()?;
+            println!("Coordinator: {}", cfg.coordinator_name);
+            println!("Wake words:  {}", cfg.wake_words.join(", "));
             println!("Home:        {}", root.display());
-            println!(
-                "AIPlug:      {} ({}, auto_start={})",
-                cfg.aiplug_url,
-                if healthy { "ONLINE" } else { "STANDBY - will auto-start on first turn" },
-                cfg.auto_start_aiplug
-            );
+            println!("AIPlug:      {} -> {} / {}", cfg.aiplug_url, transport, model);
             println!("Voice STT:   {}", voice.local_model_label());
-            println!("Voice TTS:   macOS `{}` (interruptible streaming)", cfg.tts_voice);
+            println!("Voice TTS:   {}", voice.tts_label().await);
             println!("Web/Daemon:  http://{}", cfg.bind_addr);
             println!("Planner dir: {}", cfg.planner_dir.as_deref().unwrap_or("none"));
             println!("MCP servers: {}", cfg.mcp_servers.len());
@@ -135,7 +134,8 @@ async fn main() -> Result<()> {
         } => {
             let cfg = config::load_config()?;
             let voice = VoiceEngine::from_config(&cfg);
-            let mut session = AgentSession::new(cfg, voice)?;
+            let agents = AgentRegistry::new();
+            let mut session = AgentSession::new(cfg, voice, agents)?;
             let gate = if trusted {
                 GatePolicy::TrustedAutopilot
             } else {
@@ -148,7 +148,8 @@ async fn main() -> Result<()> {
         Commands::Chat { trusted, speak } => {
             let cfg = config::load_config()?;
             let voice = VoiceEngine::from_config(&cfg);
-            let mut session = AgentSession::new(cfg, voice)?;
+            let agents = AgentRegistry::new();
+            let mut session = AgentSession::new(cfg, voice, agents)?;
             let gate = if trusted {
                 GatePolicy::TrustedAutopilot
             } else {
@@ -185,15 +186,21 @@ async fn main() -> Result<()> {
             let tick_secs = cfg.pulse_interval_secs;
 
             let voice = VoiceEngine::from_config(&cfg);
-            if voice.has_local_whisper() {
+            {
                 let v_warm = voice.clone();
                 tokio::spawn(async move {
                     let _ = v_warm.ensure_whisper_server().await;
+                    v_warm.warm_up_kokoro().await;
                 });
             }
 
+            let agents = AgentRegistry::new();
             let approvals = ApprovalHub::new(trusted);
-            let shared = Arc::new(Mutex::new(AgentSession::new(cfg, voice.clone())?));
+            let shared = Arc::new(Mutex::new(AgentSession::new(
+                cfg.clone(),
+                voice.clone(),
+                agents.clone(),
+            )?));
 
             let (alert_tx, mut alert_rx) = mpsc::channel::<String>(32);
             tokio::spawn(pulse::run_loop(tick_secs, Arc::new(alert_tx)));
@@ -215,12 +222,15 @@ async fn main() -> Result<()> {
                 let tg_approvals = approvals.clone();
                 let tg_voice = voice.clone();
                 tokio::spawn(async move {
-                    let _ = channels::run_telegram_loop(tg_cfg, tg_agent, tg_approvals, tg_voice).await;
+                    let _ =
+                        channels::run_telegram_loop(tg_cfg, tg_agent, tg_approvals, tg_voice).await;
                 });
             }
 
             let app = channels::build_router(AppState {
+                cfg,
                 agent: shared,
+                agents,
                 approvals,
                 voice,
             });
