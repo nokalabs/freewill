@@ -1,4 +1,4 @@
-use crate::aiplug::{AiplugClient, ChatMessage};
+use crate::aiplug::{AiplugClient, AiplugToolCall, ChatMessage};
 use crate::config::{home_dir, import_markdown_dir, load_memory_bundle, Config};
 use crate::gatekeeper::ApprovalHub;
 use crate::mcp::McpManager;
@@ -101,9 +101,10 @@ impl AgentSession {
         );
         self.messages = vec![ChatMessage {
             role: "system".to_string(),
-            content: Some(sys),
-            tool_calls: None,
+            content: sys,
+            tool_calls_req: None,
             tool_call_id: None,
+            _unused: None,
         }];
         self.accumulated_tokens = 0;
         Ok(())
@@ -112,9 +113,10 @@ impl AgentSession {
     pub async fn turn(&mut self, user_input: &str, gate: &GatePolicy, speak_override: bool) -> Result<String> {
         self.messages.push(ChatMessage {
             role: "user".to_string(),
-            content: Some(user_input.to_string()),
-            tool_calls: None,
+            content: user_input.to_string(),
+            tool_calls_req: None,
             tool_call_id: None,
+            _unused: None,
         });
 
         let tools = self.combined_tool_definitions();
@@ -122,17 +124,40 @@ impl AgentSession {
             let (assistant_msg, tokens) = self.client.chat(&self.messages, Some(&tools)).await?;
             self.accumulated_tokens += tokens;
             let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
-            self.messages.push(assistant_msg.clone());
+            let content_str = assistant_msg.content.clone().unwrap_or_default();
+
+            let req_calls: Option<Vec<AiplugToolCall>> = if tool_calls.is_empty() {
+                None
+            } else {
+                Some(
+                    tool_calls
+                        .iter()
+                        .map(|tc| AiplugToolCall {
+                            id: tc.id.clone(),
+                            name: tc.function.name.clone(),
+                            arguments: serde_json::from_str(&tc.function.arguments)
+                                .unwrap_or_else(|_| json!({})),
+                        })
+                        .collect(),
+                )
+            };
+
+            self.messages.push(ChatMessage {
+                role: assistant_msg.role,
+                content: content_str.clone(),
+                tool_calls_req: req_calls,
+                tool_call_id: None,
+                _unused: None,
+            });
 
             if tool_calls.is_empty() {
-                let reply = assistant_msg.content.unwrap_or_default();
-                if (self.cfg.auto_speak_macos || speak_override) && !reply.is_empty() {
-                    speak_macos(&reply);
+                if (self.cfg.auto_speak_macos || speak_override) && !content_str.is_empty() {
+                    speak_macos(&content_str);
                 }
                 if self.should_rebirth() {
                     let _ = self.rebirth_memory().await;
                 }
-                return Ok(reply);
+                return Ok(content_str);
             }
 
             for tc in tool_calls {
@@ -140,9 +165,10 @@ impl AgentSession {
                 let output = self.execute_tool(&tc.function.name, &args, gate).await;
                 self.messages.push(ChatMessage {
                     role: "tool".to_string(),
-                    content: Some(output),
-                    tool_calls: None,
+                    content: output,
+                    tool_calls_req: None,
                     tool_call_id: Some(tc.id),
+                    _unused: None,
                 });
             }
         }
@@ -152,7 +178,7 @@ impl AgentSession {
 
     fn combined_tool_definitions(&self) -> Value {
         let mut arr = builtin_tool_definitions();
-        arr.extend(self.mcp.openai_tool_defs());
+        arr.extend(self.mcp.aiplug_tool_defs());
         Value::Array(arr)
     }
 
@@ -372,30 +398,26 @@ impl AgentSession {
             .messages
             .iter()
             .skip(1)
-            .filter_map(|m| {
-                m.content
-                    .as_ref()
-                    .map(|c| format!("[{}]: {}", m.role, truncate(c, 400)))
-            })
+            .map(|m| format!("[{}]: {}", m.role, truncate(&m.content, 400)))
             .collect::<Vec<_>>()
             .join("\n");
 
         let prompt = vec![
             ChatMessage {
                 role: "system".to_string(),
-                content: Some(
-                    "Distill this session into concise markdown working memory (<800 words): \
+                content: "Distill this session into concise markdown working memory (<800 words): \
                      locked decisions, current goals, progress, and immediate next actions."
-                        .to_string(),
-                ),
-                tool_calls: None,
+                    .to_string(),
+                tool_calls_req: None,
                 tool_call_id: None,
+                _unused: None,
             },
             ChatMessage {
                 role: "user".to_string(),
-                content: Some(transcript),
-                tool_calls: None,
+                content: transcript,
+                tool_calls_req: None,
                 tool_call_id: None,
+                _unused: None,
             },
         ];
 
@@ -485,114 +507,93 @@ fn truncate(s: &str, max_chars: usize) -> String {
 fn builtin_tool_definitions() -> Vec<Value> {
     vec![
         json!({
-            "type": "function",
-            "function": {
-                "name": "run_shell",
-                "description": "Execute a local shell command on macOS (read-only commands auto-run; mutating commands go through Gatekeeper).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "command": { "type": "string" }
-                    },
-                    "required": ["command"]
-                }
+            "name": "run_shell",
+            "description": "Execute a local shell command on macOS (read-only commands auto-run; mutating commands go through Gatekeeper).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string" }
+                },
+                "required": ["command"]
             }
         }),
         json!({
-            "type": "function",
-            "function": {
-                "name": "read_file",
-                "description": "Read a local UTF-8 file from disk (`~/` is supported).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" }
-                    },
-                    "required": ["path"]
-                }
+            "name": "read_file",
+            "description": "Read a local UTF-8 file from disk (`~/` is supported).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" }
+                },
+                "required": ["path"]
             }
         }),
         json!({
-            "type": "function",
-            "function": {
-                "name": "write_file",
-                "description": "Create or overwrite a UTF-8 file on disk.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "content": { "type": "string" }
-                    },
-                    "required": ["path", "content"]
-                }
+            "name": "write_file",
+            "description": "Create or overwrite a UTF-8 file on disk.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "content": { "type": "string" }
+                },
+                "required": ["path", "content"]
             }
         }),
         json!({
-            "type": "function",
-            "function": {
-                "name": "edit_file",
-                "description": "Replace an exact target snippet inside an existing file.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "target": { "type": "string" },
-                        "replacement": { "type": "string" }
-                    },
-                    "required": ["path", "target", "replacement"]
-                }
+            "name": "edit_file",
+            "description": "Replace an exact target snippet inside an existing file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "target": { "type": "string" },
+                    "replacement": { "type": "string" }
+                },
+                "required": ["path", "target", "replacement"]
             }
         }),
         json!({
-            "type": "function",
-            "function": {
-                "name": "update_memory",
-                "description": "Save persistent markdown memory into ~/.freewill/memory.md (or ~/.freewill/memory/<topic>.md when `topic` is given).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "markdown": { "type": "string" },
-                        "topic": { "type": "string", "description": "Optional note slug, e.g. 'goals' or 'today'" }
-                    },
-                    "required": ["markdown"]
-                }
+            "name": "update_memory",
+            "description": "Save persistent markdown memory into ~/.freewill/memory.md (or ~/.freewill/memory/<topic>.md when `topic` is given).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "markdown": { "type": "string" },
+                    "topic": { "type": "string", "description": "Optional note slug, e.g. 'goals' or 'today'" }
+                },
+                "required": ["markdown"]
             }
         }),
         json!({
-            "type": "function",
-            "function": {
-                "name": "schedule_pulse",
-                "description": "Schedule a recurring background reminder, shell check, or briefing in PulseEngine (cron or interval_secs).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                        "prompt": { "type": "string" },
-                        "command": { "type": "string", "description": "Optional lightweight shell command whose output feeds the alert" },
-                        "cron": { "type": "string", "description": "5-field UTC cron expression, e.g. '30 3 * * *'" },
-                        "interval_secs": { "type": "integer" }
-                    },
-                    "required": ["id", "prompt"]
-                }
+            "name": "schedule_pulse",
+            "description": "Schedule a recurring background reminder, shell check, or briefing in PulseEngine (cron or interval_secs).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "command": { "type": "string", "description": "Optional lightweight shell command whose output feeds the alert" },
+                    "cron": { "type": "string", "description": "5-field UTC cron expression, e.g. '30 3 * * *'" },
+                    "interval_secs": { "type": "integer" }
+                },
+                "required": ["id", "prompt"]
             }
         }),
         json!({
-            "type": "function",
-            "function": {
-                "name": "mac_control",
-                "description": "Native macOS device control: speak text aloud, send desktop notifications, read/write clipboard, open apps/URLs, run Shortcuts, or execute AppleScript.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "action": {
-                            "type": "string",
-                            "enum": ["speak", "notify", "clipboard_get", "clipboard_set", "open", "shortcut", "osascript"]
-                        },
-                        "value": { "type": "string", "description": "Text, app/URL, Shortcut name, or AppleScript source" },
-                        "title": { "type": "string", "description": "Optional notification title" }
+            "name": "mac_control",
+            "description": "Native macOS device control: speak text aloud, send desktop notifications, read/write clipboard, open apps/URLs, run Shortcuts, or execute AppleScript.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["speak", "notify", "clipboard_get", "clipboard_set", "open", "shortcut", "osascript"]
                     },
-                    "required": ["action"]
-                }
+                    "value": { "type": "string", "description": "Text, app/URL, Shortcut name, or AppleScript source" },
+                    "title": { "type": "string", "description": "Optional notification title" }
+                },
+                "required": ["action"]
             }
         }),
     ]

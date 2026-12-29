@@ -52,17 +52,14 @@ impl McpManager {
         self.tools.len()
     }
 
-    pub fn openai_tool_defs(&self) -> Vec<Value> {
+    pub fn aiplug_tool_defs(&self) -> Vec<Value> {
         self.tools
             .iter()
             .map(|t| {
                 json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.exposed_name,
-                        "description": format!("[MCP:{}] {}", t.server_name, t.description),
-                        "parameters": t.parameters,
-                    }
+                    "name": t.exposed_name,
+                    "description": format!("[MCP:{}] {}", t.server_name, t.description),
+                    "parameters": t.parameters,
                 })
             })
             .collect()

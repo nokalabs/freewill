@@ -10,12 +10,27 @@ use tokio::time::{sleep, Duration};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_calls: Option<Vec<ToolCall>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: String,
+    #[serde(rename = "toolCalls", skip_serializing_if = "Option::is_none")]
+    pub tool_calls_req: Option<Vec<AiplugToolCall>>,
+    #[serde(rename = "toolCallId", skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    #[serde(rename = "tool_calls", skip_deserializing, skip_serializing)]
+    pub _unused: Option<()>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiplugToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WireResponseMessage {
+    pub role: String,
+    pub content: Option<String>,
+    pub tool_calls: Option<Vec<ToolCall>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +49,7 @@ pub struct FunctionCall {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Usage {
+    #[serde(alias = "totalTokens")]
     pub total_tokens: Option<usize>,
 }
 
@@ -45,7 +61,7 @@ struct ChatCompletionResponse {
 
 #[derive(Debug, Clone, Deserialize)]
 struct Choice {
-    message: ChatMessage,
+    message: WireResponseMessage,
 }
 
 #[derive(Clone)]
@@ -150,7 +166,7 @@ impl AiplugClient {
         &self,
         messages: &[ChatMessage],
         tools: Option<&Value>,
-    ) -> Result<(ChatMessage, usize)> {
+    ) -> Result<(WireResponseMessage, usize)> {
         self.ensure_online().await?;
         let url = format!("{}/v1/chat/completions", self.base_url);
         let mut body = serde_json::json!({
@@ -214,8 +230,5 @@ impl AiplugClient {
 }
 
 fn estimate_tokens(messages: &[ChatMessage]) -> usize {
-    messages
-        .iter()
-        .map(|m| m.content.as_deref().unwrap_or("").len() / 4)
-        .sum()
+    messages.iter().map(|m| m.content.len() / 4).sum()
 }
