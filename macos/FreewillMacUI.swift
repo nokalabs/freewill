@@ -25,7 +25,7 @@ func requireAccessibility() -> Bool {
     }
     _ = isAccessibilityTrusted(prompt: true)
     print("Error: macOS Accessibility permission is required for cursor movement, clicks, scrolling, and typing. Enable freewill in System Settings -> Privacy & Security -> Accessibility, then retry.")
-    return false
+    exit(2)
 }
 
 /// Smoothly glides the real macOS cursor from its current position to `target` so hover menus,
@@ -49,19 +49,29 @@ func glideCursor(to target: CGPoint, steps: Int = 12, durationUs: useconds_t = 9
 }
 
 func runScreenOCR() {
-    let tmpPath = "/tmp/fw_vision_scan.png"
+    // Check live macOS Screen Recording permission first so we NEVER return a blank wallpaper
+    // screenshot or trick Monitor into guessing from stale screen context.
+    if !CGPreflightScreenCaptureAccess() {
+        _ = CGRequestScreenCaptureAccess()
+        print("Error: macOS Screen Recording permission is NOT granted for freewill right now. Do NOT guess or rely on earlier turns — ask the user to enable Screen Recording for freewill in System Settings -> Privacy & Security -> Screen Recording (or Settings -> Permissions).")
+        exit(2)
+    }
+
+    let tmpPath = "/tmp/fw_vision_\(UUID().uuidString).png"
+    defer { try? FileManager.default.removeItem(atPath: tmpPath) }
+
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
     task.arguments = ["-x", "-m", tmpPath]
     try? task.run()
     task.waitUntilExit()
 
-    guard let nsImage = NSImage(contentsOfFile: tmpPath),
+    guard task.terminationStatus == 0,
+          let nsImage = NSImage(contentsOfFile: tmpPath),
           let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-        print("Error: screen capture unavailable (grant Screen Recording permission to freewill in System Settings -> Privacy & Security -> Screen Recording).")
-        return
+        print("Error: live screen capture failed (check Screen Recording permission for freewill).")
+        exit(2)
     }
-    try? FileManager.default.removeItem(atPath: tmpPath)
 
     let screen = mainRect()
     let screenW = screen.width

@@ -23,7 +23,7 @@ Conversation style:
 - You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and record short dated Memory diary entries (`memory_add` / `memory_edit` / `memory_delete`) for lasting decisions, preferences, or plans.
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
-- Tools & macOS control: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. You have full native cursor control (`mac_screen_see` + `mac_screen_act` for move/hover, click, double_click, right_click, drag, scroll, live typing, and hotkeys). Always pause and ask {{user_name}} before passwords, 2FA, or CAPTCHAs.";
+- Tools & honesty: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. Never claim you opened an app, clicked, or saw the screen unless you actually called the tool in this turn and it succeeded. Never guess screen contents from earlier turns—if a tool fails or a permission is missing, say so plainly. You have full native cursor control (`mac_screen_see` + `mac_screen_act` for move/hover, click, double_click, right_click, drag, scroll, live typing, and hotkeys). Always pause and ask {{user_name}} before passwords, 2FA, or CAPTCHAs.";
 
 const SAFE_PREFIXES: &[&str] = &[
     "ls",

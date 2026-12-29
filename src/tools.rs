@@ -936,12 +936,48 @@ async fn tool_mac_system(args: &Value, gate: &GatePolicy) -> String {
             value, title
         )),
         "open" => {
-            if !check_gate(&format!("open {value}"), false, gate).await {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return "Error: provide an app name, URL, or file path in `value`".to_string();
+            }
+            if !check_gate(&format!("open {trimmed}"), false, gate).await {
                 return "Denied by permission check".to_string();
             }
-            match Command::new("open").arg(value).status() {
-                Ok(_) => format!("Opened `{value}`"),
-                Err(e) => format!("open error: {e}"),
+            let is_url_or_path = trimmed.contains("://")
+                || trimmed.starts_with('/')
+                || trimmed.starts_with('~')
+                || Path::new(trimmed).exists();
+            let out = if is_url_or_path {
+                let target = if trimmed.starts_with('~') {
+                    expand_tilde(trimmed)
+                } else {
+                    trimmed.to_string()
+                };
+                Command::new("open").arg(target).output()
+            } else {
+                // App name (e.g. "Google Chrome", "Safari", "browser"): must pass `-a` on macOS!
+                let app_name = if trimmed.eq_ignore_ascii_case("browser") {
+                    if Path::new("/Applications/Google Chrome.app").exists() {
+                        "Google Chrome"
+                    } else if Path::new("/Applications/Arc.app").exists() {
+                        "Arc"
+                    } else if Path::new("/Applications/Brave Browser.app").exists() {
+                        "Brave Browser"
+                    } else {
+                        "Safari"
+                    }
+                } else {
+                    trimmed
+                };
+                Command::new("open").args(["-a", app_name]).output()
+            };
+            match out {
+                Ok(o) if o.status.success() => format!("Opened `{trimmed}` (exit 0, now active)"),
+                Ok(o) => {
+                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    format!("Error: failed to open `{trimmed}`: {err}")
+                }
+                Err(e) => format!("Error: failed to run `open`: {e}"),
             }
         }
         _ => format!("Unknown mac_system action `{action}`"),
@@ -1094,8 +1130,16 @@ async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy) -> String {
     };
     match out {
         Ok(o) => {
-            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if s.is_empty() { "Done".to_string() } else { s }
+            let stdout = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            if !o.status.success() {
+                let detail = if !stdout.is_empty() { stdout } else { stderr };
+                format!("Error: screen action `{action}` failed: {detail}")
+            } else if stdout.is_empty() {
+                "Done".to_string()
+            } else {
+                stdout
+            }
         }
         Err(e) => format!("Screen action failed: {e}"),
     }
