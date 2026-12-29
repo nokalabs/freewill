@@ -905,11 +905,12 @@ pub fn build_router(state: AppState) -> Router {
                 }
                 match guard.turn(&req.message, &policy, req.speak).await {
                     Ok(reply) => {
+                        let clean_reply = strip_emotion_tags_display(&reply);
                         if let Some(ref cid) = req.conversation_id {
-                            let _ = conversations::append_exchange(cid, &req.message, &reply);
+                            let _ = conversations::append_exchange(cid, &req.message, &clean_reply);
                         }
                         Json(ChatResp {
-                            reply: Some(reply),
+                            reply: Some(clean_reply),
                             transcript: None,
                             error: None,
                         })
@@ -955,13 +956,14 @@ pub fn build_router(state: AppState) -> Router {
 
                     match result {
                         Ok(full) => {
+                            let clean_full = strip_emotion_tags_display(&full);
                             let mut title = None;
                             if let Some(ref cid) = conv_id {
-                                if let Ok(updated) = conversations::append_exchange(cid, &user_msg, &full) {
+                                if let Ok(updated) = conversations::append_exchange(cid, &user_msg, &clean_full) {
                                     title = Some(updated.title);
                                 }
                             }
-                            let done = json!({ "type": "done", "reply": full, "title": title });
+                            let done = json!({ "type": "done", "reply": clean_full, "title": title });
                             let _ = tx.send(Ok(Event::default().data(done.to_string()))).await;
                         }
                         Err(e) => {
@@ -975,6 +977,42 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .with_state(state)
+}
+
+/// Strips inline vocal/emotion cues like `[chuckle]`, `[laugh]`, `[sigh]`, `[smile]` from
+/// displayed/saved text while leaving them intact in the live TTS speech script.
+fn strip_emotion_tags_display(text: &str) -> String {
+    const CUE_WORDS: &[&str] = &[
+        "laugh", "laughs", "laughing", "chuckle", "chuckles", "chuckling", "giggle", "giggles",
+        "sigh", "sighs", "sighing", "gasp", "gasps", "cough", "coughs", "groan", "sniff",
+        "shush", "clear throat", "clears throat", "smile", "smiles", "smiling", "exhale",
+        "inhale", "pause", "warmly", "softly",
+    ];
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|c| *c == ']') {
+                let inner: String = chars[i + 1..i + 1 + rel_end].iter().collect();
+                let low = inner.trim().to_lowercase();
+                let is_cue = CUE_WORDS
+                    .iter()
+                    .any(|w| low == *w || low.ends_with(&format!(" {w}")) || low.starts_with(&format!("{w} ")));
+                if is_cue {
+                    i += rel_end + 2;
+                    // Collapse extra space left behind after removing the cue
+                    if out.ends_with(' ') && i < chars.len() && chars[i] == ' ' {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out.trim().to_string()
 }
 
 fn run_aiplug_cli(cfg: &Config, args: &[&str]) -> (bool, String) {

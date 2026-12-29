@@ -35,7 +35,7 @@
       overflow: hidden;
     }
 
-    /* Bottom-right Hands-Free Circular Floating Monitor (?hud=1) + Single-Row Fading Live Ticker */
+    /* Bottom-right Circular Floating Monitor (?hud=1): thin solid pill (left-fade text only) centered above 56px orb */
     html:has(body.hud-mode), body.hud-mode {
       background: transparent !important;
     }
@@ -45,43 +45,48 @@
       width: 100vw;
       height: 100vh;
       flex-direction: column;
-      align-items: flex-end;
+      align-items: center;
       justify-content: flex-end;
-      gap: 8px;
-      padding: 4px 6px 4px 6px;
+      gap: 7px;
+      padding: 4px 6px;
       pointer-events: none;
     }
     body.hud-mode #hudRoot { display: flex; }
-    #hudTicker {
-      width: 262px;
-      min-height: 30px;
+    .orb-pill {
+      width: 196px;
+      height: 24px;
       border-radius: 999px;
-      background: rgba(12, 12, 16, 0.72);
+      background: rgba(16, 16, 21, 0.92);
       backdrop-filter: blur(18px);
       -webkit-backdrop-filter: blur(18px);
+      display: flex;
+      align-items: center;
+      padding: 4px 12px 4px 8px;
+      pointer-events: none;
+    }
+    .orb-pill-inner {
+      width: 100%;
       overflow: hidden;
       display: flex;
       align-items: center;
       justify-content: flex-end;
-      padding: 6px 18px;
-      -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 88%, transparent 100%);
-      mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 88%, transparent 100%);
-      pointer-events: none;
+      -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22%, #000 100%);
+      mask-image: linear-gradient(to right, transparent 0%, #000 22%, #000 100%);
     }
-    #hudLabel {
+    .orb-pill-text {
       white-space: nowrap;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 500;
       letter-spacing: -0.01em;
-      color: rgba(244, 244, 248, 0.92);
+      color: rgba(242, 242, 246, 0.92);
       pointer-events: none;
     }
-    #hudOrb {
-      width: 64px;
-      height: 64px;
+    .orb-circle {
+      width: 56px;
+      height: 56px;
       border-radius: 50%;
       overflow: hidden;
-      background: rgba(12, 12, 16, 0.86);
+      background: rgba(14, 14, 19, 0.90);
       backdrop-filter: blur(22px);
       -webkit-backdrop-filter: blur(22px);
       cursor: pointer;
@@ -91,7 +96,7 @@
       justify-content: center;
       flex-shrink: 0;
     }
-    #hudWaveCanvas { width: 64px; height: 64px; display: block; }
+    .orb-circle canvas { width: 56px; height: 56px; display: block; }
 
     ::-webkit-scrollbar { width: 5px; height: 5px; }
     ::-webkit-scrollbar-track { background: transparent; }
@@ -359,16 +364,19 @@
     .flat-btn.light { background: var(--fg); color: var(--bg); font-weight: 600; }
     .flat-btn:disabled { opacity: 0.35; cursor: default; }
 
-    /* Inline live wave strip (shown only when hands-free voice is active in window) */
+    /* Docked circular voice orb inside conversation window (replaces old rectangle; auto-moves to screen bottom-right on blur) */
     #inlineWaveWrap {
       display: none;
+      position: fixed;
+      right: 22px;
+      bottom: 84px;
+      z-index: 20;
       flex-direction: column;
       align-items: center;
-      padding: 4px 0;
+      gap: 7px;
+      pointer-events: none;
     }
     #inlineWaveWrap.visible { display: flex; }
-    #waveCanvas { width: 100%; max-width: 480px; height: 50px; display: block; }
-    #waveCaption { font-size: 11.5px; color: var(--muted); }
 
     #transcript {
       flex: 1;
@@ -736,11 +744,13 @@
   </style>
 </head>
 <body>
-  <!-- Bottom-right borderless circular floating Monitor (?hud=1) + fading live ticker -->
+  <!-- Bottom-right borderless circular floating Monitor (?hud=1): thin solid pill centered over 56px circle -->
   <div id="hudRoot">
-    <div id="hudTicker"><span id="hudLabel">Listening…</span></div>
-    <div id="hudOrb" title="Click to stop hands-free voice">
-      <canvas id="hudWaveCanvas" width="128" height="128"></canvas>
+    <div id="hudTicker" class="orb-pill">
+      <div class="orb-pill-inner"><span id="hudLabel" class="orb-pill-text">Listening...</span></div>
+    </div>
+    <div id="hudOrb" class="orb-circle" title="Click to stop voice">
+      <canvas id="hudWaveCanvas" width="112" height="112"></canvas>
     </div>
   </div>
 
@@ -805,8 +815,12 @@
       <section id="approvals" aria-live="polite"></section>
 
       <div id="inlineWaveWrap">
-        <canvas id="waveCanvas" width="960" height="100"></canvas>
-        <div id="waveCaption">Listening...</div>
+        <div class="orb-pill">
+          <div class="orb-pill-inner"><span id="waveCaption" class="orb-pill-text">Listening...</span></div>
+        </div>
+        <div id="inlineOrb" class="orb-circle" title="Click to stop voice">
+          <canvas id="waveCanvas" width="112" height="112"></canvas>
+        </div>
       </div>
 
       <div id="transcript" role="log" aria-live="polite">
@@ -943,8 +957,14 @@
     const isChatView = !isHudMode;
     if (window.marked) marked.setOptions({ breaks: true, gfm: true });
 
+    function stripEmotionTags(text) {
+      return String(text || '')
+        .replace(/\s?\[(?:(?:soft|warm|light|gentle|quiet|small|slight)\s+)?(?:laugh|laughs|laughing|chuckle|chuckles|chuckling|giggle|giggles|sigh|sighs|sighing|gasp|gasps|cough|coughs|groan|sniff|shush|clear throat|clears throat|smile|smiles|smiling|exhale|inhale|pause|warmly|softly)\]/gi, '')
+        .replace(/\s{2,}/g, ' ');
+    }
+
     function renderMarkdown(mdText) {
-      const src = String(mdText || '').replace(/\s?\[(laugh|chuckle|sigh|gasp|cough|groan|sniff|shush|clear throat)\]/gi, '');
+      const src = stripEmotionTags(mdText).trim();
       if (!window.marked) return escapeHtml(src).replace(/\n/g, '<br>');
       return marked.parse(src).replace(/<(script|iframe|object|embed)[^>]*>[\s\S]*?<\/\1>/gi, '');
     }
@@ -1136,7 +1156,7 @@
         try {
           const audioBuf = await readyPromise;
           if (!audioBuf) continue;
-          setWaveState('speaking', 'Speaking — talk anytime to interrupt');
+          setWaveState('speaking', isHudMode && lastSpokenText ? lastSpokenText : 'Speaking...');
           await new Promise((resolve) => {
             const src = playbackCtx.createBufferSource();
             src.buffer = audioBuf;
@@ -1151,12 +1171,12 @@
         } catch (_) {}
       }
       playingAudio = false;
-      playbackEndedAt = performance.now() + 280;
+      playbackEndedAt = performance.now() + 260;
       preRoll = [];
       targetBands = [0, 0, 0, 0];
       if (liveMode && !capturing && !streamAbort && !turnBusy) {
-        if (activeVoiceApproval) setWaveState('listening', 'Allow ' + activeVoiceApproval.action + '? Say yes or no');
-        else setWaveState('listening', 'Listening…');
+        if (activeVoiceApproval) setWaveState('listening', 'Allow? Yes / No');
+        else setWaveState('listening', 'Listening...');
       } else if (!liveMode) {
         setWaveState('idle', '');
       }
@@ -1205,7 +1225,7 @@
 
       const w = activeCanvas.width;
       const h = activeCanvas.height;
-      const midY = isHudMode ? h * 0.5 : h * 0.46;
+      const midY = h * 0.5;
       ctx.clearRect(0, 0, w, h);
 
       const isActive = isHudMode || liveMode || playingAudio;
@@ -1217,10 +1237,10 @@
         tPhase += 0.024 + avg * 0.09 + (mode === 'thinking' ? 0.04 : 0);
       }
 
-      // Inside the circular floating orb, draw waves edge-to-edge so they clip cleanly at the circular border.
-      const padX = isHudMode ? -4 : w * 0.14;
+      // Draw edge-to-edge inside both circular orbs so waves crop cleanly against the circular border.
+      const padX = -4;
       const span = w - padX * 2;
-      const maxAmp = isHudMode ? h * 0.34 : h * 0.34;
+      const maxAmp = h * 0.34;
       const breathe = 0.25 + Math.sin(tPhase * 0.7) * 0.045;
 
       ctx.save();
@@ -1237,14 +1257,13 @@
         for (let i = 0; i <= steps; i++) {
           const u = i / steps;
           const x = padX + u * span;
-          const env = isHudMode ? 1.0 : Math.sin(Math.PI * u);
           const primary = Math.sin(u * Math.PI * 2 * rb.freq + tPhase * rb.speed + rb.phase);
           const harmonic = Math.sin(u * Math.PI * 4 - tPhase * 1.1 + rb.phase) * 0.20 * avg;
-          const y = midY + (primary + harmonic) * amp * env;
+          const y = midY + (primary + harmonic) * amp;
           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
         ctx.strokeStyle = `rgba(255, 255, 255, ${rb.alpha})`;
-        ctx.lineWidth = isHudMode ? rb.width * 1.35 : rb.width;
+        ctx.lineWidth = rb.width * 1.25;
         ctx.stroke();
       });
       ctx.restore();
@@ -1252,9 +1271,9 @@
     }
     requestAnimationFrame(drawWaves);
 
+    let lastSpokenText = '';
     function cleanTickerText(t) {
-      return String(t || '')
-        .replace(/\s?\[(laugh|chuckle|sigh|gasp|cough|groan|sniff|shush|clear throat|smile)\]/gi, '')
+      return stripEmotionTags(t)
         .replace(/[`*_#]/g, '')
         .replace(/\s+/g, ' ')
         .trim();
@@ -1306,7 +1325,8 @@
       if (promptInput) promptInput.value = '';
       const outEl = addTurn('assistant', '');
       let rawAccum = '';
-      setWaveState('thinking', isHudMode ? clean : 'Thinking…');
+      lastSpokenText = '';
+      setWaveState('thinking', 'Thinking...');
 
       const ac = new AbortController();
       streamAbort = ac;
@@ -1342,17 +1362,18 @@
               const ev = JSON.parse(payload);
               if (ev.type === 'delta') {
                 rawAccum += ev.delta;
-                if (isHudMode && !activeVoiceApproval) {
-                  setWaveState(playingAudio ? 'speaking' : 'thinking', rawAccum);
+                lastSpokenText = cleanTickerText(rawAccum);
+                if (liveMode && !activeVoiceApproval && lastSpokenText) {
+                  setWaveState(playingAudio ? 'speaking' : 'thinking', lastSpokenText);
                 }
                 if (outEl) {
                   outEl.innerHTML = renderMarkdown(rawAccum);
                   transcript.scrollTop = transcript.scrollHeight;
                 }
               } else if (ev.type === 'audio' && ev.url) {
-                enqueueAudioUrl(ev.url);
+                if (liveMode) enqueueAudioUrl(ev.url);
               } else if (ev.type === 'tool') {
-                setWaveState('thinking', 'Running ' + ev.name + '…');
+                setWaveState('thinking', 'Working...');
               } else if (ev.type === 'done' && ev.title && !isHudMode) {
                 activeConvTitleEl.textContent = ev.title;
                 const found = conversations.find(c => c.id === currentConvId);
@@ -1378,7 +1399,7 @@
       }
 
       if (!playingAudio) {
-        if (liveMode) setWaveState('listening', isHudMode && rawAccum ? rawAccum : 'Listening…');
+        if (liveMode) setWaveState('listening', 'Listening...');
         else setWaveState('idle', '');
       }
     }
@@ -1396,7 +1417,7 @@
     /* ---------------- Hands-Free Voice (Clean Recording + Sidechain Bandpass VAD + Single-Owner Handoff) ---------------- */
     const voiceBus = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('freewill-voice') : null;
     function notifyVoiceStart() {
-      const msg = isHudMode ? 'hud-start' : ('main-start:' + (currentConvId || ''));
+      const msg = (isHudMode ? 'hud-start:' : 'main-start:') + (currentConvId || '');
       try { window.webkit?.messageHandlers?.freewillVoice?.postMessage(msg); } catch (_) {}
       try { voiceBus?.postMessage(isHudMode ? 'hud-start' : 'main-start'); } catch (_) {}
     }
@@ -1507,7 +1528,7 @@
         const copy = new Float32Array(cleanData);
         const startThresh = playingAudio
           ? Math.max(0.065, noiseFloor * 4.6)
-          : Math.max(0.030, noiseFloor * 3.3);
+          : (activeVoiceApproval ? Math.max(0.024, noiseFloor * 2.8) : Math.max(0.030, noiseFloor * 3.3));
         const holdThresh = Math.max(0.018, noiseFloor * 2.0);
 
         if (!capturing) {
@@ -1515,16 +1536,25 @@
           if (preRoll.length > maxPreRoll) preRoll.shift();
           if (rms > startThresh) {
             speechMs += frameMs;
-            const neededMs = playingAudio ? 260 : 160;
+            const neededMs = playingAudio ? 260 : (activeVoiceApproval ? 85 : 160);
             if (speechMs >= neededMs) {
-              if (playingAudio && liveMode) interruptEverything();
+              // If answering a vocal permission while Monitor speaks the question, only stop local prompt audio—NEVER abort the tool stream!
+              if (playingAudio && liveMode) {
+                if (activeVoiceApproval) {
+                  audioQueue = [];
+                  if (currentSource) { try { currentSource.stop(); } catch (_) {} currentSource = null; }
+                  playingAudio = false;
+                } else {
+                  interruptEverything();
+                }
+              }
               capturing = true;
               silenceMs = 0;
               capturePeak = rms;
               chunks = preRoll.slice();
               chunks.push(copy);
               preRoll = [];
-              if (liveMode) setWaveState('capturing', 'Hearing you...');
+              if (liveMode) setWaveState('capturing', 'Hearing...');
             }
           } else {
             speechMs = Math.max(0, speechMs - frameMs * 0.5);
@@ -1537,7 +1567,8 @@
           } else {
             silenceMs = 0;
           }
-          if (silenceMs >= 720 || chunks.length >= maxCaptureFrames) {
+          const stopSilenceMs = activeVoiceApproval ? 460 : 700;
+          if (silenceMs >= stopSilenceMs || chunks.length >= maxCaptureFrames) {
             const captured = chunks;
             const peak = capturePeak;
             chunks = [];
@@ -1545,8 +1576,9 @@
             speechMs = 0;
             silenceMs = 0;
             capturePeak = 0;
-            if (peak < Math.max(0.036, noiseFloor * 3.1)) {
-              if (liveMode) setWaveState('listening', 'Listening...');
+            const minPeak = activeVoiceApproval ? Math.max(0.026, noiseFloor * 2.6) : Math.max(0.036, noiseFloor * 3.1);
+            if (peak < minPeak) {
+              if (liveMode) setWaveState('listening', activeVoiceApproval ? 'Allow? Yes / No' : 'Listening...');
             } else {
               processUtterance(captured, sr);
             }
@@ -1579,8 +1611,10 @@
 
     async function processUtterance(pcmChunks, srcRate) {
       const total = pcmChunks.reduce((a, c) => a + c.length, 0);
-      if (total / srcRate < 0.45) {
-        if (liveMode) setWaveState('listening', 'Listening...');
+      // Allow crisp short words like "Yes" or "No" (~0.2s) when answering a vocal permission!
+      const minDur = activeVoiceApproval ? 0.16 : 0.42;
+      if (total / srcRate < minDur) {
+        if (liveMode) setWaveState('listening', activeVoiceApproval ? 'Allow? Yes / No' : 'Listening...');
         return;
       }
       transcribing = true;
@@ -1595,32 +1629,32 @@
         if (text.length < 2) {
           transcribing = false;
           if (liveMode) {
-            if (activeVoiceApproval) setWaveState('listening', 'Allow ' + activeVoiceApproval.action + '? Say yes or no');
-            else setWaveState('listening', 'Listening…');
+            if (activeVoiceApproval) setWaveState('listening', 'Allow? Yes / No');
+            else setWaveState('listening', 'Listening...');
           }
           return;
         }
         // If a permission request is waiting in voice mode, resolve it vocally without aborting the turn!
         if (activeVoiceApproval && liveMode) {
           const pending = activeVoiceApproval;
-          const yesRe = /\b(yes|yeah|yep|yup|sure|ok|okay|allow|approve|go ahead|do it|proceed|haan|ha|kar do|theek hai|fine)\b/i;
+          const yesRe = /\b(yes|yeah|yep|yup|ya|sure|ok|okay|allow|approve|go ahead|do it|proceed|haan|ha|kar do|theek hai|fine)\b/i;
           const noRe = /\b(no|nope|nah|deny|stop|cancel|don't|dont|mat|nahi|nahin)\b/i;
           if (yesRe.test(text) && !noRe.test(text)) {
             activeVoiceApproval = null;
             transcribing = false;
-            setWaveState('thinking', 'Allowed — continuing…');
+            setWaveState('thinking', 'Allowed');
             await resolveGate(pending.id, true);
             return;
           }
           if (noRe.test(text)) {
             activeVoiceApproval = null;
             transcribing = false;
-            setWaveState('thinking', 'Denied — ' + pending.action);
+            setWaveState('thinking', 'Denied');
             await resolveGate(pending.id, false);
             return;
           }
           transcribing = false;
-          setWaveState('listening', 'Say "yes" to allow or "no" to deny');
+          setWaveState('listening', 'Allow? Yes / No');
           return;
         }
         // Lock turnBusy BEFORE releasing transcribing so a second phrase cannot collide with this turn.
@@ -1682,13 +1716,13 @@
 
     async function startLive(resumeCid) {
       await loadRuntime();
-      if (isHudMode && typeof resumeCid === 'string' && resumeCid.trim()) {
+      if (typeof resumeCid === 'string' && resumeCid.trim()) {
         currentConvId = resumeCid.trim();
+        if (isChatView) openConversation(currentConvId, true);
       } else if (isHudMode && initialHudCid && !currentConvId) {
         currentConvId = initialHudCid;
       }
       if (!isHudMode && !runtime.voice_ready) {
-        // No voice model installed/selected yet -> open Settings -> Voice tab directly!
         openSettingsTab('voice');
         return;
       }
@@ -1700,24 +1734,32 @@
       liveMode = true;
       if (liveBtn) liveBtn.classList.add('active');
       if (inlineWaveWrap) inlineWaveWrap.classList.add('visible');
-      setWaveState('listening', isHudMode ? 'Listening…' : 'Listening — speak naturally, pause when done');
+      setWaveState('listening', 'Listening...');
     }
 
     async function stopLive(fromHandoff) {
       liveMode = false;
       turnBusy = false;
       activeVoiceApproval = null;
-      if (isHudMode) currentConvId = null;
+      if (isHudMode && !fromHandoff) currentConvId = null;
       if (liveBtn) liveBtn.classList.remove('active');
       if (inlineWaveWrap) inlineWaveWrap.classList.remove('visible');
-      await interruptEverything();
+      // Always stop local audio playback immediately so both views can NEVER speak simultaneously!
+      audioQueue = [];
+      if (currentSource) { try { currentSource.stop(); } catch (_) {} currentSource = null; }
+      playingAudio = false;
+      if (!fromHandoff) {
+        await interruptEverything();
+      }
       await stopMicIfIdle();
       setWaveState('idle', '');
       notifyVoiceStop(!!fromHandoff);
     }
 
     window.startHudVoice = (cid) => startLive(cid);
-    window.stopHudVoice = () => stopLive(true);
+    window.stopHudVoice = (fromHandoff) => stopLive(fromHandoff !== false);
+    window.startMainVoice = (cid) => { if (!isHudMode && !liveMode) startLive(cid); };
+    window.toggleMainVoice = () => { if (!isHudMode) { liveMode ? stopLive(false) : startLive(); } };
     window.stopMainVoice = (fromHandoff) => {
       if (!isHudMode && (liveMode || wakeStandby)) {
         wakeStandby = false;
@@ -1729,6 +1771,8 @@
     if (liveBtn) liveBtn.onclick = () => { liveMode ? stopLive(false) : startLive(); };
     const hudOrbEl = document.getElementById('hudOrb');
     if (hudOrbEl) hudOrbEl.onclick = () => { liveMode ? stopLive(false) : startLive(); };
+    const inlineOrbEl = document.getElementById('inlineOrb');
+    if (inlineOrbEl) inlineOrbEl.onclick = () => { liveMode ? stopLive(false) : startLive(); };
     if (isHudMode) startLive(initialHudCid);
 
     if (wakeBtn) {
@@ -2949,22 +2993,27 @@
           if (autopilotBtn) autopilotBtn.setAttribute('aria-pressed', data.autopilot ? 'true' : 'false');
           const list = data.pending || [];
 
-          // Voice-mode vocal permission handling (works in both floating orb and chat voice!)
+          // Voice-mode vocal permission handling (runs ONLY in the single active liveMode view!)
           if (liveMode) {
             if (list.length > 0) {
               const first = list[0];
               activeVoiceApproval = first;
-              setWaveState('listening', 'Allow: ' + first.action + ' — say yes or no');
+              setWaveState('listening', 'Allow? Yes / No');
               if (!spokenApprovalIds.has(first.id) && runtime.voice_ready) {
+                const seenKey = 'fw_spoken_approval_' + first.id;
+                const alreadySpoken = sessionStorage.getItem(seenKey) || localStorage.getItem(seenKey);
                 spokenApprovalIds.add(first.id);
-                fetch('/api/voice/speak-prompt', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ text: 'Should I ' + first.action + '? Say yes to allow or no to deny.' })
-                })
-                  .then((r) => r.json())
-                  .then((d) => { if (d && d.ok && d.url) enqueueAudioUrl(d.url); })
-                  .catch(() => {});
+                if (!alreadySpoken) {
+                  try { localStorage.setItem(seenKey, '1'); } catch (_) {}
+                  fetch('/api/voice/speak-prompt', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text: 'Should I ' + first.action + '? Say yes or no.' })
+                  })
+                    .then((r) => r.json())
+                    .then((d) => { if (liveMode && activeVoiceApproval && d && d.ok && d.url) enqueueAudioUrl(d.url); })
+                    .catch(() => {});
+                }
               }
             } else if (activeVoiceApproval) {
               activeVoiceApproval = null;

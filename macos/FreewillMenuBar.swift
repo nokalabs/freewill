@@ -34,7 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var hudFadedByHover = false
     private var mainVoiceActive = false
     private var mainVoiceConvId = ""
-    private var hudAutoFloatedFromMain = false
+    private var hudVoiceActive = false
+    private var hudVoiceConvId = ""
 
     private let baseURL = "http://127.0.0.1:3777"
 
@@ -127,16 +128,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         return true
     }
 
-    /// If voice mode is active in the conversation window and the user clicks outside,
-    /// minimizes, or closes it, seamlessly hand the active session off to the bottom-right circle!
+    /// When voice is active in the conversation window and the user clicks outside,
+    /// minimizes, or closes it, move voice to the bottom-right floating orb.
     private func handoffMainVoiceToFloatingOrb() {
         guard mainVoiceActive, !hudPanel.isVisible else { return }
         let cid = mainVoiceConvId
         mainVoiceActive = false
-        hudAutoFloatedFromMain = true
         mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice(true);", completionHandler: nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             self?.showFloatingWave(resumeConvId: cid)
+        }
+    }
+
+    /// When the conversation window becomes focused/open while the floating orb is running,
+    /// hide the floating orb and bring voice right back into the conversation window!
+    private func handoffFloatingOrbToMainWindow() {
+        guard hudPanel != nil, (hudPanel.isVisible || hudVoiceActive) else { return }
+        let cid = hudVoiceConvId
+        hideFloatingWave(forHandoff: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            let jsArg = String(reflecting: cid)
+            self?.mainWebView?.evaluateJavaScript("window.startMainVoice && window.startMainVoice(\(jsArg));", completionHandler: nil)
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if (notification.object as? NSWindow) === mainWindow {
+            handoffFloatingOrbToMainWindow()
         }
     }
 
@@ -232,7 +250,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
             DispatchQueue.main.async {
                 if voiceReady {
-                    self.showFloatingWave()
+                    // If the conversation window is currently visible & focused, toggle voice right inside it;
+                    // otherwise show the bottom-right floating orb!
+                    if let win = self.mainWindow, win.isVisible && win.isKeyWindow {
+                        self.mainWebView?.evaluateJavaScript("window.toggleMainVoice && window.toggleMainVoice();", completionHandler: nil)
+                    } else {
+                        self.showFloatingWave()
+                    }
                 } else {
                     self.showFullWindow(hash: "#settings-voice")
                 }
@@ -241,14 +265,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     private func showFloatingWave(resumeConvId: String = "") {
-        // Hand off microphone cleanly: stop conversation-window voice before HUD takes the mic.
+        // Never show floating orb while the conversation window is active & focused.
+        if let win = mainWindow, win.isVisible && win.isKeyWindow {
+            return
+        }
         mainVoiceActive = false
         mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice(true);", completionHandler: nil)
         if let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
             let panelW = hudPanel.frame.width
             hudPanel.setFrameOrigin(NSPoint(x: screenFrame.maxX - panelW - 20, y: screenFrame.minY + 20))
         }
-        hudPanel.alphaValue = 0.94
+        hudVoiceActive = true
+        hudVoiceConvId = resumeConvId
+        hudPanel.alphaValue = 0.96
         hudPanel.orderFrontRegardless()
         let query = resumeConvId.isEmpty ? "hud=1" : "hud=1&cid=\(resumeConvId)"
         let target = URL(string: "\(baseURL)/?\(query)")!
@@ -262,10 +291,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
     }
 
-    private func hideFloatingWave() {
-        hudAutoFloatedFromMain = false
+    private func hideFloatingWave(forHandoff: Bool = false) {
+        hudVoiceActive = false
         if hudPanel != nil && hudPanel.isVisible {
-            hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice();", completionHandler: nil)
+            let arg = forHandoff ? "true" : "false"
+            hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice(\(arg));", completionHandler: nil)
             hudPanel.orderOut(nil)
             hudFadedByHover = false
             hudPanel.ignoresMouseEvents = false
@@ -281,14 +311,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 let parts = action.split(separator: ":", maxSplits: 1)
                 self.mainVoiceConvId = parts.count > 1 ? String(parts[1]) : ""
                 self.mainVoiceActive = true
-                self.hideFloatingWave()
+                self.hideFloatingWave(forHandoff: true)
             } else if action == "main-stop" {
                 self.mainVoiceActive = false
-            } else if action == "hud-start" {
+            } else if action.hasPrefix("hud-start") {
+                let parts = action.split(separator: ":", maxSplits: 1)
+                if parts.count > 1 { self.hudVoiceConvId = String(parts[1]) }
+                self.hudVoiceActive = true
                 self.mainVoiceActive = false
                 self.mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice(true);", completionHandler: nil)
             } else if action == "hud-stop" {
-                self.hideFloatingWave()
+                self.hideFloatingWave(forHandoff: false)
             }
         }
     }
@@ -306,9 +339,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     private func setupFloatingWaveHUD() {
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        // Transparent bottom-right container holding the wider fading single-row ticker above the 64px circle.
-        let width: CGFloat = 276
-        let height: CGFloat = 110
+        // Compact transparent bottom-right container: thin solid pill centered above 56px circular orb.
+        let width: CGFloat = 212
+        let height: CGFloat = 96
         let rect = NSRect(
             x: screenFrame.maxX - width - 20,
             y: screenFrame.minY + 20,
@@ -327,7 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         hudPanel.isOpaque = false
         hudPanel.backgroundColor = .clear
         hudPanel.hasShadow = false
-        hudPanel.alphaValue = 0.94
+        hudPanel.alphaValue = 0.96
 
         let cfg = makeWebConfig()
         hudWebView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: cfg)
@@ -356,7 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             hudPanel.ignoresMouseEvents = false
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.22
-                hudPanel.animator().alphaValue = 0.94
+                hudPanel.animator().alphaValue = 0.96
             }
         }
     }
@@ -400,9 +433,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        handoffFloatingOrbToMainWindow()
         DispatchQueue.main.async { [weak self] in
             self?.mainWindow?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+            self?.handoffFloatingOrbToMainWindow()
         }
     }
 
