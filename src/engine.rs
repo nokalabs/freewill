@@ -1,6 +1,7 @@
 use crate::agents::AgentRegistry;
 use crate::aiplug::{AiplugClient, AiplugToolCall, ChatMessage};
-use crate::config::{home_dir, import_markdown_dir, load_memory_bundle, Config};
+use crate::config::{home_dir, load_memory_bundle, Config};
+use crate::conversations::SavedTurn;
 use crate::gatekeeper::ApprovalHub;
 use crate::mcp::McpManager;
 use crate::tools;
@@ -9,7 +10,6 @@ use anyhow::Result;
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
 
 const SAFE_PREFIXES: &[&str] = &[
     "ls",
@@ -64,6 +64,7 @@ pub struct AgentSession {
     voice: VoiceEngine,
     agents: AgentRegistry,
     mcp: McpManager,
+    active_conversation_id: Option<String>,
     messages: Vec<ChatMessage>,
     accumulated_tokens: usize,
 }
@@ -78,11 +79,33 @@ impl AgentSession {
             voice,
             agents,
             mcp,
+            active_conversation_id: None,
             messages: Vec::new(),
             accumulated_tokens: 0,
         };
         session.reset_with_fresh_memory()?;
         Ok(session)
+    }
+
+    /// Switches the active session context to a specific conversation's saved turns.
+    pub fn bind_conversation(&mut self, conv_id: &str, saved_turns: &[SavedTurn]) -> Result<()> {
+        if self.active_conversation_id.as_deref() == Some(conv_id) && self.messages.len() > 1 {
+            return Ok(());
+        }
+        self.reset_with_fresh_memory()?;
+        self.active_conversation_id = Some(conv_id.to_string());
+        // Hydrate recent turns (last 24 messages) so conversation context resumes seamlessly
+        let start = saved_turns.len().saturating_sub(24);
+        for t in &saved_turns[start..] {
+            self.messages.push(ChatMessage {
+                role: t.role.clone(),
+                content: t.content.clone(),
+                tool_calls_req: None,
+                tool_call_id: None,
+                _unused: None,
+            });
+        }
+        Ok(())
     }
 
     pub fn client(&self) -> &AiplugClient {
@@ -100,12 +123,6 @@ impl AgentSession {
     }
 
     pub fn reset_with_fresh_memory(&mut self) -> Result<()> {
-        if let Some(planner) = &self.cfg.planner_dir {
-            let p = Path::new(planner);
-            if p.exists() {
-                let _ = import_markdown_dir(p, "planner");
-            }
-        }
         let mem_bundle = load_memory_bundle()?;
         let lang_hint = match self.cfg.default_language.as_str() {
             "hi" => "Default language preference: Hindi (हिन्दी). Reply naturally in conversational Hindi unless asked otherwise.",
@@ -129,6 +146,7 @@ impl AgentSession {
             tool_call_id: None,
             _unused: None,
         }];
+        self.active_conversation_id = None;
         self.accumulated_tokens = 0;
         Ok(())
     }

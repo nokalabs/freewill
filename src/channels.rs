@@ -1,5 +1,6 @@
 use crate::agents::AgentRegistry;
 use crate::config::{load_config, load_memory_bundle, save_config, Config, TelegramConfig};
+use crate::conversations;
 use crate::engine::{AgentSession, GatePolicy, StreamEvent};
 use crate::gatekeeper::ApprovalHub;
 use crate::hardware::SystemProfile;
@@ -42,6 +43,8 @@ pub struct AppState {
 
 #[derive(Deserialize)]
 struct ChatReq {
+    #[serde(default)]
+    conversation_id: Option<String>,
     message: String,
     #[serde(default)]
     speak: bool,
@@ -65,15 +68,24 @@ struct AutopilotReq {
 }
 
 #[derive(Deserialize)]
-struct SetupSaveReq {
+struct GeneralSettingsReq {
     user_name: String,
     default_language: String,
-    wake_phrase: String,
+}
+
+#[derive(Deserialize)]
+struct VoiceSettingsReq {
     voice_id: String,
     tts_speed: f32,
-    auto_allow: bool,
+    wake_phrase: String,
     #[serde(default)]
     download_assets: bool,
+}
+
+#[derive(Deserialize)]
+struct TelegramSettingsReq {
+    bot_token: String,
+    allowed_chat_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +120,48 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/healthz", get(|| async { Json(json!({ "ok": true })) }))
         .route(
+            "/api/conversations",
+            get(|| async {
+                let mut list = conversations::list_conversations().unwrap_or_default();
+                if list.is_empty() {
+                    if let Ok(c) = conversations::create_conversation(Some("New conversation")) {
+                        list.push(conversations::ConversationMeta {
+                            id: c.id,
+                            title: c.title,
+                            updated_at: c.updated_at,
+                            turn_count: 0,
+                        });
+                    }
+                }
+                Json(list)
+            }),
+        )
+        .route(
+            "/api/conversations",
+            post(|| async {
+                match conversations::create_conversation(Some("New conversation")) {
+                    Ok(c) => Json(json!(c)),
+                    Err(e) => Json(json!({ "error": e.to_string() })),
+                }
+            }),
+        )
+        .route(
+            "/api/conversations/{id}",
+            get(|Path(id): Path<String>| async move {
+                match conversations::load_conversation(&id) {
+                    Ok(c) => Json(json!(c)),
+                    Err(e) => Json(json!({ "error": e.to_string() })),
+                }
+            }),
+        )
+        .route(
+            "/api/conversations/{id}",
+            delete(|Path(id): Path<String>| async move {
+                let ok = conversations::delete_conversation(&id).unwrap_or(false);
+                Json(json!({ "deleted": ok }))
+            }),
+        )
+        .route(
             "/api/runtime",
             get(|State(st): State<AppState>| async move {
                 let cfg = st.cfg.read().await.clone();
@@ -118,6 +172,7 @@ pub fn build_router(state: AppState) -> Router {
                 let aiplug_info = client.runtime_info().await;
                 let transports = list_aiplug_transports(&cfg);
                 let vst = st.voice.current_settings().await;
+                let voice_ready = !vst.voice_id.trim().is_empty() && is_voice_installed(&vst.voice_id);
 
                 let voices: Vec<Value> = VOICE_CATALOG
                     .iter()
@@ -144,7 +199,6 @@ pub fn build_router(state: AppState) -> Router {
                     .collect();
 
                 Json(json!({
-                    "onboarded": cfg.onboarded,
                     "user_name": cfg.user_name,
                     "default_language": cfg.default_language,
                     "wake_phrase": cfg.wake_phrase,
@@ -154,8 +208,12 @@ pub fn build_router(state: AppState) -> Router {
                     "aiplug_transports": transports,
                     "stt": st.voice.local_model_label(),
                     "voice_id": vst.voice_id,
+                    "voice_ready": voice_ready,
                     "tts_speed": vst.speed,
                     "voices": voices,
+                    "telegram_configured": cfg.telegram.bot_token.is_some(),
+                    "telegram_chat_id": cfg.telegram.allowed_chat_id,
+                    "mcp_count": cfg.mcp_servers.len(),
                 }))
             }),
         )
@@ -164,7 +222,6 @@ pub fn build_router(state: AppState) -> Router {
             post(|State(st): State<AppState>, Json(req): Json<AiplugConnectReq>| async move {
                 let cfg = st.cfg.read().await.clone();
                 let res = configure_aiplug_provider(&cfg, &req.provider, &req.api_key, &req.model);
-                // Restart local aiplug serve so it picks up the newly selected active transport
                 let _ = Command::new("pkill").args(["-f", "aiplug.*serve"]).status();
                 sleep(Duration::from_millis(250)).await;
                 let client = {
@@ -176,35 +233,57 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .route(
-            "/api/onboarding/setup",
-            post(|State(st): State<AppState>, Json(req): Json<SetupSaveReq>| async move {
+            "/api/settings/general",
+            post(|State(st): State<AppState>, Json(req): Json<GeneralSettingsReq>| async move {
                 let mut disk_cfg = load_config().unwrap_or_default();
-                disk_cfg.onboarded = true;
                 disk_cfg.user_name = req.user_name.trim().to_string();
                 disk_cfg.default_language = req.default_language;
-                disk_cfg.wake_phrase = req.wake_phrase.trim().to_lowercase();
-                disk_cfg.voice_id = req.voice_id.clone();
-                disk_cfg.tts_speed = req.tts_speed;
                 let _ = save_config(&disk_cfg);
-
                 {
-                    let mut cfg_guard = st.cfg.write().await;
-                    *cfg_guard = disk_cfg.clone();
+                    let mut g = st.cfg.write().await;
+                    *g = disk_cfg.clone();
                 }
-                st.approvals.set_autopilot(req.auto_allow);
-                st.voice
-                    .update_settings(req.voice_id.clone(), req.tts_speed)
-                    .await;
-
                 {
                     let mut ag = st.agent.lock().await;
                     let _ = ag.update_config(disk_cfg);
                 }
-
-                if req.download_assets {
+                Json(json!({ "ok": true }))
+            }),
+        )
+        .route(
+            "/api/settings/voice",
+            post(|State(st): State<AppState>, Json(req): Json<VoiceSettingsReq>| async move {
+                let mut disk_cfg = load_config().unwrap_or_default();
+                disk_cfg.voice_id = req.voice_id.clone();
+                disk_cfg.tts_speed = req.tts_speed;
+                disk_cfg.wake_phrase = req.wake_phrase.trim().to_lowercase();
+                let _ = save_config(&disk_cfg);
+                {
+                    let mut g = st.cfg.write().await;
+                    *g = disk_cfg;
+                }
+                st.voice
+                    .update_settings(req.voice_id.clone(), req.tts_speed)
+                    .await;
+                if req.download_assets && !req.voice_id.trim().is_empty() {
                     st.voice.start_selective_download(req.voice_id);
                 }
-
+                Json(json!({ "ok": true }))
+            }),
+        )
+        .route(
+            "/api/settings/integrations",
+            post(|State(st): State<AppState>, Json(req): Json<TelegramSettingsReq>| async move {
+                let mut disk_cfg = load_config().unwrap_or_default();
+                if !req.bot_token.trim().is_empty() {
+                    disk_cfg.telegram.bot_token = Some(req.bot_token.trim().to_string());
+                }
+                disk_cfg.telegram.allowed_chat_id = req.allowed_chat_id;
+                let _ = save_config(&disk_cfg);
+                {
+                    let mut g = st.cfg.write().await;
+                    *g = disk_cfg;
+                }
                 Json(json!({ "ok": true }))
             }),
         )
@@ -215,18 +294,15 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .route(
-            "/api/voice/preview",
-            post(|State(st): State<AppState>| async move {
-                let cfg = st.cfg.read().await.clone();
-                let sample = if cfg.default_language == "hi" {
-                    "नमस्ते, मैं फ़्रीविल हूँ। बताइए आज हम किस चीज़ पर काम करें?"
-                } else {
-                    "Hey! Good to connect with you. Tell me what's on your mind."
-                };
-                match st.voice.synthesize_chunk(sample).await {
-                    Ok(Some(id)) => Json(json!({ "ok": true, "url": format!("/api/voice/chunk/{id}") })),
-                    Ok(None) => Json(json!({ "ok": false, "error": "Voice interrupted" })),
-                    Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+            "/api/voice/sample/{voice_id}",
+            get(|State(st): State<AppState>, Path(voice_id): Path<String>| async move {
+                match st.voice.sample_audio_bytes(&voice_id).await {
+                    Ok(bytes) => {
+                        let mut headers = HeaderMap::new();
+                        headers.insert(header::CONTENT_TYPE, "audio/wav".parse().unwrap());
+                        (StatusCode::OK, headers, bytes).into_response()
+                    }
+                    Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
                 }
             }),
         )
@@ -296,6 +372,7 @@ pub fn build_router(state: AppState) -> Router {
                     "speaking": st.voice.is_speaking(),
                     "local_whisper": st.voice.has_local_whisper(),
                     "voice_id": vst.voice_id,
+                    "voice_ready": !vst.voice_id.trim().is_empty() && is_voice_installed(&vst.voice_id),
                     "speed": vst.speed,
                     "active_agents": active_agents,
                 }))
@@ -374,12 +451,22 @@ pub fn build_router(state: AppState) -> Router {
             post(|State(st): State<AppState>, Json(req): Json<ChatReq>| async move {
                 let policy = GatePolicy::AsyncQueue(st.approvals.clone());
                 let mut guard = st.agent.lock().await;
+                if let Some(ref cid) = req.conversation_id {
+                    if let Ok(conv) = conversations::load_conversation(cid) {
+                        let _ = guard.bind_conversation(cid, &conv.turns);
+                    }
+                }
                 match guard.turn(&req.message, &policy, req.speak).await {
-                    Ok(reply) => Json(ChatResp {
-                        reply: Some(reply),
-                        transcript: None,
-                        error: None,
-                    }),
+                    Ok(reply) => {
+                        if let Some(ref cid) = req.conversation_id {
+                            let _ = conversations::append_exchange(cid, &req.message, &reply);
+                        }
+                        Json(ChatResp {
+                            reply: Some(reply),
+                            transcript: None,
+                            error: None,
+                        })
+                    }
                     Err(e) => Json(ChatResp {
                         reply: None,
                         transcript: None,
@@ -394,9 +481,17 @@ pub fn build_router(state: AppState) -> Router {
                 let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(128);
                 let policy = GatePolicy::AsyncQueue(st.approvals.clone());
                 let agent = Arc::clone(&st.agent);
+                let conv_id = req.conversation_id.clone();
+                let user_msg = req.message.clone();
 
                 tokio::spawn(async move {
                     let mut guard = agent.lock().await;
+                    if let Some(ref cid) = conv_id {
+                        if let Ok(conv) = conversations::load_conversation(cid) {
+                            let _ = guard.bind_conversation(cid, &conv.turns);
+                        }
+                    }
+
                     let tx_events = tx.clone();
                     let result = guard
                         .turn_streaming(&req.message, &policy, req.speak, move |ev| {
@@ -413,7 +508,13 @@ pub fn build_router(state: AppState) -> Router {
 
                     match result {
                         Ok(full) => {
-                            let done = json!({ "type": "done", "reply": full });
+                            let mut title = None;
+                            if let Some(ref cid) = conv_id {
+                                if let Ok(updated) = conversations::append_exchange(cid, &user_msg, &full) {
+                                    title = Some(updated.title);
+                                }
+                            }
+                            let done = json!({ "type": "done", "reply": full, "title": title });
                             let _ = tx.send(Ok(Event::default().data(done.to_string()))).await;
                         }
                         Err(e) => {

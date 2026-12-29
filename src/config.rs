@@ -53,13 +53,8 @@ impl Default for Config {
             .filter(|p| p.exists())
             .map(|p| p.to_string_lossy().to_string());
 
-        let default_planner = dirs::home_dir()
-            .map(|h| h.join("Documents/Planner"))
-            .filter(|p| p.exists())
-            .map(|p| p.to_string_lossy().to_string());
-
         Self {
-            onboarded: false,
+            onboarded: true,
             user_name: "Ghazi".to_string(),
             default_language: "hinglish".to_string(),
             wake_phrase: "hey will".to_string(),
@@ -68,12 +63,12 @@ impl Default for Config {
             auto_start_aiplug: true,
             model: None,
             bind_addr: "127.0.0.1:3777".to_string(),
-            planner_dir: default_planner,
+            planner_dir: None,
             max_context_tokens: 32_000,
             rebirth_threshold_pct: 80,
             schedule_interval_secs: 30,
             auto_speak_macos: false,
-            voice_id: "tara_in".to_string(),
+            voice_id: String::new(),
             tts_speed: 1.0,
             whisper_port: 3712,
             whisper_server_bin: None,

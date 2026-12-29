@@ -9,12 +9,13 @@
     :root {
       color-scheme: dark;
       --bg: #0a0a0c;
-      --panel: #121216;
-      --surface: #18181d;
-      --surface-hover: #212128;
+      --sidebar: #0e0e11;
+      --panel: #131317;
+      --surface: #19191f;
+      --surface-hover: #22222a;
       --fg: #ededf0;
       --muted: #8e8e98;
-      --divider: rgba(255, 255, 255, 0.06);
+      --divider: rgba(255, 255, 255, 0.055);
       --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", sans-serif;
       --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
     }
@@ -33,14 +34,13 @@
       overflow: hidden;
     }
 
-    /* Bottom-left Floating Wave HUD mode (?hud=1) */
+    /* Bottom-left Hands-Free Floating Wave (?hud=1, triggered by Option+Space or voice) */
     body.hud-mode {
       background: rgba(12, 12, 16, 0.86);
       backdrop-filter: blur(22px);
       -webkit-backdrop-filter: blur(22px);
     }
-    body.hud-mode .shell,
-    body.hud-mode #onboardingOverlay { display: none !important; }
+    body.hud-mode .app-layout { display: none !important; }
     #hudRoot {
       display: none;
       width: 100vw;
@@ -61,36 +61,47 @@
       font-size: 11px;
       color: rgba(237, 237, 240, 0.58);
       pointer-events: none;
-      letter-spacing: -0.01em;
     }
 
     ::-webkit-scrollbar { width: 5px; height: 5px; }
     ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.11); border-radius: 999px; }
 
     :focus-visible { outline: 1.5px solid rgba(255, 255, 255, 0.35); outline-offset: 2px; }
 
-    .shell {
+    /* Main Two-Column App Layout (Sidebar + Active Conversation) */
+    .app-layout {
       height: 100dvh;
       display: flex;
-      flex-direction: column;
-      max-width: 820px;
-      margin: 0 auto;
     }
 
-    header {
+    .sidebar {
+      width: 236px;
+      flex-shrink: 0;
+      background: var(--sidebar);
+      display: flex;
+      flex-direction: column;
+      padding: 28px 10px 12px;
+      gap: 8px;
+      border-right: 1px solid var(--divider);
+    }
+
+    @media (max-width: 680px) {
+      .sidebar {
+        position: fixed;
+        inset: 0 auto 0 0;
+        z-index: 25;
+        transform: translateX(-100%);
+        transition: transform 180ms ease;
+      }
+      .sidebar.open { transform: translateX(0); }
+    }
+
+    .side-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 12px 18px 6px;
-      gap: 10px;
-    }
-
-    .identity {
-      display: flex;
-      align-items: baseline;
-      gap: 9px;
-      min-width: 0;
+      padding: 0 6px 6px;
     }
 
     .brand {
@@ -100,68 +111,164 @@
       color: var(--fg);
     }
 
-    .meta-status {
+    .new-chat-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 7px;
+      background: var(--surface);
+      color: var(--fg);
+      font-family: inherit;
       font-size: 12px;
-      color: var(--muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      font-variant-numeric: tabular-nums;
+      font-weight: 540;
+      cursor: pointer;
+    }
+    .new-chat-btn:hover { background: var(--surface-hover); }
+
+    #convList {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
     }
 
-    .icon-bar {
+    .conv-tab {
       display: flex;
       align-items: center;
-      gap: 4px;
-      flex-shrink: 0;
-    }
-
-    .icon-btn {
-      position: relative;
-      width: 32px;
-      height: 32px;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+      padding: 8px 10px;
       border: 0;
       border-radius: 8px;
       background: transparent;
       color: var(--muted);
-      display: grid;
-      place-items: center;
+      font-family: inherit;
+      font-size: 12.5px;
+      text-align: left;
       cursor: pointer;
-      transition: background-color 140ms ease, color 140ms ease;
     }
-    .icon-btn:hover { background: var(--surface); color: var(--fg); }
-    .icon-btn[aria-pressed="true"] { background: rgba(255, 255, 255, 0.11); color: var(--fg); }
+    .conv-tab:hover { background: rgba(255, 255, 255, 0.04); color: var(--fg); }
+    .conv-tab.active { background: var(--surface); color: var(--fg); font-weight: 530; }
 
-    .icon-btn svg, .svg-icon {
-      width: 16px;
-      height: 16px;
+    .conv-title {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .conv-del {
+      opacity: 0;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+      padding: 0 3px;
+      cursor: pointer;
+    }
+    .conv-tab:hover .conv-del { opacity: 0.75; }
+    .conv-del:hover { opacity: 1 !important; color: var(--fg); }
+
+    .side-footer {
+      padding-top: 8px;
+      border-top: 1px solid var(--divider);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .nav-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .nav-item:hover { background: rgba(255, 255, 255, 0.045); color: var(--fg); }
+    .nav-left { display: flex; align-items: center; gap: 8px; }
+
+    .svg-icon {
+      width: 15px;
+      height: 15px;
       stroke: currentColor;
       stroke-width: 1.65;
       fill: none;
       stroke-linecap: round;
       stroke-linejoin: round;
+      flex-shrink: 0;
     }
 
-    .count-dot {
-      position: absolute;
-      top: 3px;
-      right: 3px;
-      min-width: 14px;
-      height: 14px;
-      padding: 0 3.5px;
-      border-radius: 999px;
-      background: var(--fg);
-      color: var(--bg);
-      font-size: 9.5px;
-      font-weight: 700;
-      display: none;
-      align-items: center;
-      justify-content: center;
-      font-variant-numeric: tabular-nums;
+    /* Main Conversation Area */
+    .chat-pane {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
     }
+
+    .chat-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px 22px 8px;
+      gap: 12px;
+    }
+
+    .chat-heading {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    #activeConvTitle {
+      font-size: 14px;
+      font-weight: 590;
+      color: var(--fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #runtimeMeta {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .icon-btn {
+      width: 30px;
+      height: 30px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+    .icon-btn:hover { background: var(--surface); color: var(--fg); }
+    .icon-btn[aria-pressed="true"] { background: rgba(255, 255, 255, 0.11); color: var(--fg); }
+
+    .mobile-menu-btn { display: none; }
+    @media (max-width: 680px) { .mobile-menu-btn { display: grid; } }
 
     #approvals {
-      margin: 4px 18px 0;
+      margin: 4px 22px 0;
       display: none;
       flex-direction: column;
       gap: 6px;
@@ -177,56 +284,49 @@
       font-size: 12.5px;
     }
     .approval-cmd { font-family: var(--font-mono); font-size: 12px; color: #e8d5b5; word-break: break-all; }
-    .approval-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
     .flat-btn {
       height: 30px;
-      padding: 0 13px;
+      padding: 0 12px;
       border: 0;
       border-radius: 8px;
       background: var(--surface-hover);
       color: var(--fg);
       font-family: inherit;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 540;
       cursor: pointer;
     }
-    .flat-btn:hover { opacity: 0.92; }
     .flat-btn.light { background: var(--fg); color: var(--bg); font-weight: 600; }
     .flat-btn:disabled { opacity: 0.35; cursor: default; }
 
-    .stage {
-      flex: 1;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    }
-
-    .wave-strip {
-      display: flex;
+    /* Inline live wave strip (shown only when hands-free voice is active in window) */
+    #inlineWaveWrap {
+      display: none;
       flex-direction: column;
       align-items: center;
-      padding: 2px 0 2px;
-      cursor: pointer;
-      user-select: none;
+      padding: 4px 0;
     }
-    #waveCanvas { width: 100%; max-width: 520px; height: 56px; display: block; }
-    .wave-caption { font-size: 12px; color: var(--muted); min-height: 16px; margin-top: -2px; }
+    #inlineWaveWrap.visible { display: flex; }
+    #waveCanvas { width: 100%; max-width: 480px; height: 50px; display: block; }
+    #waveCaption { font-size: 11.5px; color: var(--muted); }
 
     #transcript {
       flex: 1;
       overflow-y: auto;
-      padding: 10px 20px 18px;
+      padding: 12px 24px 18px;
       display: flex;
       flex-direction: column;
       gap: 16px;
+      max-width: 780px;
+      width: 100%;
+      margin: 0 auto;
     }
 
     .empty-view {
       margin: auto;
       text-align: center;
-      max-width: 42ch;
+      max-width: 40ch;
       color: var(--muted);
       font-size: 13.5px;
       line-height: 1.55;
@@ -257,7 +357,7 @@
     .turn.assistant { align-self: flex-start; color: var(--fg); width: 100%; }
     .turn.note { align-self: center; font-size: 12px; color: var(--muted); }
 
-    /* Markdown Formatting */
+    /* Markdown Typography */
     .md > :first-child { margin-top: 0; }
     .md > :last-child { margin-bottom: 0; }
     .md p { margin: 0 0 10px; }
@@ -275,31 +375,22 @@
     .md th, .md td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--divider); }
     .md th { color: var(--fg); font-weight: 600; }
 
-    footer { padding: 8px 18px 16px; }
+    footer {
+      padding: 8px 22px 16px;
+      max-width: 780px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
     .composer {
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 6px 7px 6px 10px;
-      border-radius: 16px;
+      padding: 6px 7px 6px 12px;
+      border-radius: 15px;
       background: var(--panel);
     }
-    .voice-toggle {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 32px;
-      padding: 0 12px;
-      border: 0;
-      border-radius: 11px;
-      background: var(--surface);
-      color: var(--fg);
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 550;
-      cursor: pointer;
-    }
-    .voice-toggle.active { background: var(--fg); color: var(--bg); }
+
     #promptInput {
       flex: 1;
       background: transparent;
@@ -307,11 +398,12 @@
       color: var(--fg);
       font-family: inherit;
       font-size: 14px;
-      padding: 6px 4px;
+      padding: 6px 2px;
       outline: none;
     }
     #promptInput::placeholder { color: var(--muted); }
-    .send-btn {
+
+    .voice-btn, .send-btn {
       width: 32px;
       height: 32px;
       border: 0;
@@ -322,36 +414,39 @@
       place-items: center;
       cursor: pointer;
     }
+    .voice-btn.active { background: var(--fg); color: var(--bg); }
 
-    /* Slide-over Drawer (<dialog>) */
-    dialog.drawer {
-      inset: 0 0 0 auto;
-      width: min(460px, 94vw);
-      height: 100%;
+    /* Modal Dialogs (Workspace Panels & Dedicated Tabbed Settings) */
+    dialog.modal {
+      width: min(640px, 94vw);
+      height: min(560px, 88vh);
       max-width: none;
       max-height: none;
-      margin: 0;
-      padding: 16px;
+      margin: auto;
+      padding: 18px;
       border: 0;
-      background: #0f0f13;
+      border-radius: 14px;
+      background: #101014;
       color: var(--fg);
     }
-    dialog.drawer::backdrop { background: rgba(0, 0, 0, 0.6); }
+    dialog.modal::backdrop { background: rgba(0, 0, 0, 0.64); }
 
-    .drawer-layout { height: 100%; display: flex; flex-direction: column; gap: 12px; }
-    .drawer-top { display: flex; align-items: center; justify-content: space-between; }
-    .drawer-top h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.018em; }
+    .modal-shell { height: 100%; display: flex; flex-direction: column; gap: 12px; }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; }
+    .modal-head h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.018em; }
 
-    .nav-tabs {
+    .tab-strip {
       display: flex;
       gap: 4px;
       padding: 3px;
       border-radius: 10px;
       background: var(--surface);
+      overflow-x: auto;
     }
-    .nav-tabs button {
+    .tab-strip button {
       flex: 1;
-      height: 28px;
+      height: 29px;
+      padding: 0 10px;
       border: 0;
       border-radius: 7px;
       background: transparent;
@@ -359,17 +454,19 @@
       font-family: inherit;
       font-size: 12px;
       font-weight: 540;
+      white-space: nowrap;
       cursor: pointer;
     }
-    .nav-tabs button.active { background: #26262f; color: var(--fg); }
+    .tab-strip button.active { background: #272730; color: var(--fg); }
 
-    .drawer-pane { flex: 1; overflow-y: auto; padding-right: 2px; font-size: 13px; color: var(--muted); }
-    .panel-block { padding: 12px 13px; border-radius: 11px; background: var(--surface); margin-bottom: 10px; }
-    .panel-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .modal-body { flex: 1; overflow-y: auto; padding-right: 2px; font-size: 13px; color: var(--muted); }
+    .panel-block { padding: 13px 14px; border-radius: 11px; background: var(--surface); margin-bottom: 10px; }
+    .panel-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
     .panel-title { color: var(--fg); font-weight: 590; font-size: 13.5px; }
     .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); color: var(--fg); font-variant-numeric: tabular-nums; }
 
     .field-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .field-label { font-size: 12px; color: var(--fg); margin-bottom: -3px; }
     .dark-input, .dark-select {
       width: 100%;
       background: var(--bg);
@@ -383,186 +480,150 @@
     }
 
     .voice-card {
-      width: 100%;
-      text-align: left;
-      padding: 11px 12px;
-      border: 0;
+      padding: 12px 13px;
       border-radius: 10px;
       background: var(--surface);
-      color: var(--fg);
-      font-family: inherit;
-      cursor: pointer;
-      margin-bottom: 7px;
-      display: block;
+      margin-bottom: 8px;
     }
-    .voice-card:hover:not(:disabled) { background: var(--surface-hover); }
-    .voice-card.selected { background: #272732; outline: 1.5px solid rgba(255, 255, 255, 0.45); }
-    .voice-card:disabled { opacity: 0.38; cursor: not-allowed; }
-    .voice-card small { display: block; font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+    .voice-card.selected { background: #23232d; }
+    .voice-card.locked { opacity: 0.42; }
+    .voice-meta { font-size: 12px; color: var(--muted); margin: 4px 0 9px; line-height: 1.45; }
+    .voice-actions { display: flex; align-items: center; gap: 8px; }
 
-    /* First-Run Onboarding Full-Screen Overlay */
-    #onboardingOverlay {
-      position: fixed;
-      inset: 0;
-      z-index: 40;
-      background: var(--bg);
-      display: none;
-      overflow-y: auto;
-      padding: 32px 20px 44px;
-    }
-    .onboard-box {
-      max-width: 560px;
-      margin: 0 auto;
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-    }
-    .onboard-box h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.025em; }
-    .onboard-sub { margin: 4px 0 0; font-size: 13.5px; color: var(--muted); line-height: 1.5; }
-    .progress-track { height: 6px; border-radius: 999px; background: var(--surface); overflow: hidden; margin-top: 8px; }
+    .progress-track { height: 5px; border-radius: 999px; background: var(--bg); overflow: hidden; margin-top: 8px; }
     .progress-fill { height: 100%; width: 0%; background: var(--fg); transition: width 220ms ease; }
   </style>
 </head>
 <body>
-  <!-- Bottom-left translucent floating wave HUD (?hud=1) -->
-  <div id="hudRoot" title="Click to toggle voice">
+  <!-- Bottom-left translucent floating wave (?hud=1, triggered ONLY by Option+Space or wake phrase) -->
+  <div id="hudRoot" title="Click to end hands-free voice">
     <canvas id="hudWaveCanvas" width="496" height="136"></canvas>
     <div id="hudLabel">Listening...</div>
   </div>
 
-  <!-- First-run Onboarding -->
-  <div id="onboardingOverlay">
-    <div class="onboard-box">
-      <div>
-        <h1>Set up Freewill</h1>
-        <p class="onboard-sub">Everything runs locally on your Mac. Only the voice model you choose below will be downloaded.</p>
-      </div>
-
-      <div id="hwBanner" class="panel-block" style="font-size:12.5px;color:var(--muted)">Detecting Mac hardware...</div>
-
-      <div class="panel-block">
-        <div class="panel-title">1. Connect AI Provider (via aiplug)</div>
-        <div class="field-stack">
-          <select id="obProvider" class="dark-select">
-            <option value="minimax">MiniMax</option>
-            <option value="anthropic">Anthropic (Claude)</option>
-            <option value="openai">OpenAI</option>
-            <option value="gemini">Google Gemini</option>
-            <option value="groq">Groq</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="ollama">Ollama (Local)</option>
-          </select>
-          <input id="obApiKey" type="password" class="dark-input" placeholder="API Key (leave blank if already configured in aiplug)" />
-          <input id="obModel" type="text" class="dark-input" placeholder="Optional model override (e.g. MiniMax-M3)" />
-          <div class="panel-row">
-            <span id="obAiStatus" style="font-size:12px;color:var(--muted)">Not tested yet</span>
-            <button id="obTestAiBtn" class="flat-btn" type="button">Connect & Test</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="panel-block">
-        <div class="panel-title">2. Language & Expressive Voice</div>
-        <div class="field-stack">
-          <select id="obLang" class="dark-select">
-            <option value="hinglish">Indian English & Hindi (Hinglish)</option>
-            <option value="hi">Hindi (हिन्दी)</option>
-            <option value="en">English</option>
-          </select>
-          <div id="obVoiceList" style="margin-top:4px"></div>
-        </div>
-      </div>
-
-      <div class="panel-block">
-        <div class="panel-title">3. Preferences & Shortcut</div>
-        <div class="field-stack">
-          <input id="obName" type="text" class="dark-input" placeholder="Your name" value="Ghazi" />
-          <input id="obWake" type="text" class="dark-input" placeholder="Voice wake phrase (e.g. hey will)" value="hey will" />
-          <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted);cursor:pointer">
-            <input id="obAutoAllow" type="checkbox" /> Automatically allow screen clicks & shell commands without asking each time
-          </label>
-          <div style="font-size:12px;color:var(--muted)">Tip: Press <strong style="color:var(--fg)">Option + Space</strong> anytime to summon the bottom-left floating voice wave.</div>
-        </div>
-      </div>
-
-      <div id="obProgressBox" class="panel-block" style="display:none">
-        <div id="obProgressText" style="font-size:12.5px;color:var(--fg)">Preparing download...</div>
-        <div class="progress-track"><div id="obProgressBar" class="progress-fill"></div></div>
-      </div>
-
-      <button id="obFinishBtn" class="flat-btn light" style="height:40px;font-size:14px" type="button">Download Selected Voice & Open Freewill</button>
-    </div>
-  </div>
-
-  <!-- Main Freewill App -->
-  <div class="shell">
-    <header>
-      <div class="identity">
+  <!-- Main Conversation Window -->
+  <div class="app-layout">
+    <aside id="sidebar" class="sidebar">
+      <div class="side-header">
         <span class="brand">Freewill</span>
-        <span id="runtimeMeta" class="meta-status">Ready</span>
+        <button id="newChatBtn" class="new-chat-btn" type="button">+ New Chat</button>
       </div>
-      <div class="icon-bar">
-        <button id="wakeBtn" class="icon-btn" type="button" aria-pressed="false" title="Wake-phrase standby">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+
+      <div id="convList" aria-label="Conversations"></div>
+
+      <div class="side-footer">
+        <button class="nav-item" type="button" data-open-ws="agents">
+          <span class="nav-left">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>Agents</span>
+          </span>
+          <span id="agentCountTag" class="tag" style="display:none">0</span>
         </button>
-        <button id="autopilotBtn" class="icon-btn" type="button" aria-pressed="false" title="Auto-allow actions">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
+        <button class="nav-item" type="button" data-open-ws="memory">
+          <span class="nav-left">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <span>Memory</span>
+          </span>
         </button>
-        <button id="panelBtn" class="icon-btn" type="button" aria-label="Open Agents, Memory, Schedules, and Settings" title="Agents, Memory, Schedules & Settings">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-          <span id="agentBadge" class="count-dot">0</span>
+        <button class="nav-item" type="button" data-open-ws="schedules">
+          <span class="nav-left">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+            <span>Schedules</span>
+          </span>
+        </button>
+        <button id="openSettingsBtn" class="nav-item" type="button">
+          <span class="nav-left">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </span>
         </button>
       </div>
-    </header>
+    </aside>
 
-    <section id="approvals" aria-live="polite"></section>
+    <section class="chat-pane">
+      <div class="chat-topbar">
+        <div class="chat-heading">
+          <button id="mobileMenuBtn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle sidebar">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18"/><path d="M3 6h18"/><path d="M3 18h18"/></svg>
+          </button>
+          <span id="activeConvTitle">New conversation</span>
+          <span id="runtimeMeta">Ready</span>
+        </div>
+        <div style="display:flex;gap:4px">
+          <button id="wakeBtn" class="icon-btn" type="button" aria-pressed="false" title="Wake-phrase standby">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+          </button>
+          <button id="autopilotBtn" class="icon-btn" type="button" aria-pressed="false" title="Auto-allow actions">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
+          </button>
+        </div>
+      </div>
 
-    <main class="stage">
-      <div id="waveStrip" class="wave-strip" title="Click to toggle Live Voice">
-        <canvas id="waveCanvas" width="1040" height="112"></canvas>
-        <div id="waveCaption" class="wave-caption">Tap wave or Live to talk</div>
+      <section id="approvals" aria-live="polite"></section>
+
+      <div id="inlineWaveWrap">
+        <canvas id="waveCanvas" width="960" height="100"></canvas>
+        <div id="waveCaption">Listening...</div>
       </div>
 
       <div id="transcript" role="log" aria-live="polite">
         <div id="emptyState" class="empty-view">
-          <strong>What are we working on?</strong>
-          Speak naturally in English, Hindi, or Hinglish—pause when you finish a thought, interrupt mid-sentence anytime, or ask Freewill to open apps and click controls on screen.
+          <strong>Start a conversation</strong>
+          Type anything right away—files, web search, background agents, GitHub, and screen actions all work out of the box. Press Option + Space anytime for hands-free voice.
         </div>
       </div>
-    </main>
 
-    <footer>
-      <div class="composer">
-        <button id="liveBtn" class="voice-toggle" type="button">
-          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 4v16"/><path d="M8 8v8"/><path d="M16 8v8"/><path d="M4 11v2"/><path d="M20 11v2"/>
-          </svg>
-          <span id="liveLabel">Live</span>
-        </button>
-        <input id="promptInput" type="text" placeholder="Message Freewill..." autocomplete="off" autofocus />
-        <button id="sendBtn" class="send-btn" type="button" aria-label="Send message">
-          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
-        </button>
-      </div>
-    </footer>
+      <footer>
+        <div class="composer">
+          <input id="promptInput" type="text" placeholder="Message Freewill..." autocomplete="off" autofocus />
+          <button id="liveBtn" class="voice-btn" type="button" title="Hands-free voice (opens Voice Settings if no voice model is selected yet)">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 4v16"/><path d="M8 8v8"/><path d="M16 8v8"/><path d="M4 11v2"/><path d="M20 11v2"/>
+            </svg>
+          </button>
+          <button id="sendBtn" class="send-btn" type="button" aria-label="Send message">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+          </button>
+        </div>
+      </footer>
+    </section>
   </div>
 
-  <dialog id="systemDrawer" class="drawer" aria-labelledby="drawerTitle">
-    <div class="drawer-layout">
-      <div class="drawer-top">
-        <h2 id="drawerTitle">Workspace</h2>
-        <button id="drawerCloseBtn" class="icon-btn" type="button" aria-label="Close">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+  <!-- Workspace Modal (Agents · Memory · Schedules) -->
+  <dialog id="workspaceModal" class="modal" aria-labelledby="wsTitle">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <h2 id="wsTitle">Workspace</h2>
+        <button id="wsCloseBtn" class="icon-btn" type="button" aria-label="Close">
+          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="nav-tabs" role="tablist">
-        <button data-tab="agents" class="active" type="button">Agents</button>
-        <button data-tab="memory" type="button">Memory</button>
-        <button data-tab="schedules" type="button">Schedules</button>
-        <button data-tab="settings" type="button">Settings</button>
+      <div class="tab-strip" id="wsTabs">
+        <button data-wstab="agents" class="active" type="button">Agents</button>
+        <button data-wstab="memory" type="button">Memory</button>
+        <button data-wstab="schedules" type="button">Schedules</button>
       </div>
-      <div id="drawerBody" class="drawer-pane"></div>
+      <div id="wsBody" class="modal-body"></div>
+    </div>
+  </dialog>
+
+  <!-- Dedicated Multi-Tab Settings Modal (General · AI Provider · Voice · Permissions · Integrations) -->
+  <dialog id="settingsModal" class="modal" aria-labelledby="stTitle">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <h2 id="stTitle">Settings</h2>
+        <button id="stCloseBtn" class="icon-btn" type="button" aria-label="Close settings">
+          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="tab-strip" id="stTabs">
+        <button data-sttab="general" class="active" type="button">General</button>
+        <button data-sttab="ai" type="button">AI Provider</button>
+        <button data-sttab="voice" type="button">Voice</button>
+        <button data-sttab="permissions" type="button">Permissions</button>
+        <button data-sttab="integrations" type="button">Integrations</button>
+      </div>
+      <div id="stBody" class="modal-body"></div>
     </div>
   </dialog>
 
@@ -580,25 +641,25 @@
       return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
 
+    const sidebar = document.getElementById('sidebar');
+    const convListEl = document.getElementById('convList');
+    const activeConvTitleEl = document.getElementById('activeConvTitle');
     const transcript = document.getElementById('transcript');
-    const emptyState = document.getElementById('emptyState');
     const promptInput = document.getElementById('promptInput');
     const sendBtn = document.getElementById('sendBtn');
     const liveBtn = document.getElementById('liveBtn');
-    const liveLabel = document.getElementById('liveLabel');
-    const waveStrip = document.getElementById('waveStrip');
+    const inlineWaveWrap = document.getElementById('inlineWaveWrap');
     const waveCaption = document.getElementById('waveCaption');
     const hudLabel = document.getElementById('hudLabel');
     const runtimeMeta = document.getElementById('runtimeMeta');
     const wakeBtn = document.getElementById('wakeBtn');
     const autopilotBtn = document.getElementById('autopilotBtn');
-    const panelBtn = document.getElementById('panelBtn');
-    const agentBadge = document.getElementById('agentBadge');
+    const agentCountTag = document.getElementById('agentCountTag');
     const approvalsEl = document.getElementById('approvals');
-    const drawer = document.getElementById('systemDrawer');
-    const drawerCloseBtn = document.getElementById('drawerCloseBtn');
-    const drawerBody = document.getElementById('drawerBody');
-    const onboardingOverlay = document.getElementById('onboardingOverlay');
+    const wsModal = document.getElementById('workspaceModal');
+    const wsBody = document.getElementById('wsBody');
+    const stModal = document.getElementById('settingsModal');
+    const stBody = document.getElementById('stBody');
 
     const activeCanvas = isHudMode
       ? document.getElementById('hudWaveCanvas')
@@ -607,27 +668,104 @@
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
     let runtime = {
-      onboarded: true,
       user_name: 'Ghazi',
       default_language: 'hinglish',
       wake_phrase: 'hey will',
-      voice_id: 'tara_in',
+      voice_id: '',
+      voice_ready: false,
       tts_speed: 1.0,
       system: {},
       aiplug: {},
       voices: []
     };
-    let activeTab = 'agents';
+
+    let conversations = [];
+    let currentConvId = null;
+    let activeWsTab = 'agents';
+    let activeStTab = 'general';
     let liveMode = false;
     let wakeStandby = false;
     let mode = 'idle';
     let streamAbort = null;
+    let previewAudioEl = null;
+    let previewingVoiceId = null;
 
-    // Real FFT frequency bands driving the 4 wave ribbons (low, low-mid, high-mid, high)
+    /* ---------------- Conversations Sidebar & History ---------------- */
+    async function refreshConversations(selectId) {
+      if (isHudMode) return;
+      const r = await fetch('/api/conversations');
+      if (!r.ok) return;
+      conversations = await r.json();
+      if (selectId) {
+        currentConvId = selectId;
+      } else if (!currentConvId || !conversations.some(c => c.id === currentConvId)) {
+        currentConvId = conversations[0]?.id || null;
+      }
+      renderConversationSidebar();
+      if (currentConvId) await openConversation(currentConvId, false);
+    }
+
+    function renderConversationSidebar() {
+      convListEl.innerHTML = conversations.map((c) => `
+        <div class="conv-tab ${c.id === currentConvId ? 'active' : ''}" data-cid="${escapeHtml(c.id)}">
+          <span class="conv-title">${escapeHtml(c.title || 'New conversation')}</span>
+          <button class="conv-del" type="button" data-delcid="${escapeHtml(c.id)}" title="Delete conversation">×</button>
+        </div>
+      `).join('');
+
+      convListEl.querySelectorAll('[data-cid]').forEach((row) => {
+        row.onclick = (e) => {
+          if (e.target.closest('[data-delcid]')) return;
+          sidebar.classList.remove('open');
+          openConversation(row.dataset.cid, true);
+        };
+      });
+
+      convListEl.querySelectorAll('[data-delcid]').forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const delId = btn.dataset.delcid;
+          await fetch('/api/conversations/' + encodeURIComponent(delId), { method: 'DELETE' });
+          if (currentConvId === delId) currentConvId = null;
+          await refreshConversations(null);
+        };
+      });
+    }
+
+    async function openConversation(cid, highlightSidebar) {
+      currentConvId = cid;
+      if (highlightSidebar) renderConversationSidebar();
+      const r = await fetch('/api/conversations/' + encodeURIComponent(cid));
+      if (!r.ok) return;
+      const conv = await r.json();
+      activeConvTitleEl.textContent = conv.title || 'New conversation';
+      transcript.innerHTML = '';
+      const turns = conv.turns || [];
+      if (!turns.length) {
+        transcript.innerHTML = `
+          <div class="empty-view">
+            <strong>Start a conversation</strong>
+            Type anything right away—files, web search, background agents, GitHub, and screen actions all work out of the box. Press Option + Space anytime for hands-free voice.
+          </div>
+        `;
+      } else {
+        for (const t of turns) addTurn(t.role, t.content);
+      }
+    }
+
+    document.getElementById('newChatBtn').onclick = async () => {
+      const r = await fetch('/api/conversations', { method: 'POST' });
+      const created = await r.json();
+      sidebar.classList.remove('open');
+      await refreshConversations(created.id);
+      promptInput.focus();
+    };
+
+    document.getElementById('mobileMenuBtn').onclick = () => sidebar.classList.toggle('open');
+
+    /* ---------------- Real-Audio Playback Queue & FFT Waves ---------------- */
     let bandLevels = [0, 0, 0, 0];
     let targetBands = [0, 0, 0, 0];
-
-    /* ---------------- Real-Audio Playback Queue + FFT Analyser ---------------- */
     let playbackCtx = null;
     let outputAnalyser = null;
     let outputFreqData = null;
@@ -678,11 +816,8 @@
       }
       playingAudio = false;
       targetBands = [0, 0, 0, 0];
-      if (liveMode && !capturing && !streamAbort) {
-        setWaveState('listening', 'Listening...');
-      } else if (!liveMode) {
-        setWaveState('idle', 'Tap wave or Live to talk');
-      }
+      if (liveMode && !capturing && !streamAbort) setWaveState('listening', 'Listening...');
+      else if (!liveMode) setWaveState('idle', '');
     }
 
     async function interruptEverything() {
@@ -699,7 +834,6 @@
       await fetch('/api/voice/interrupt', { method: 'POST' }).catch(() => {});
     }
 
-    /* ---------------- Voice-Reactive Apple AI Silk Waves ---------------- */
     let tPhase = 0;
     const RIBBONS = [
       { r: 244, g: 114, b: 148, freq: 1.6, speed: 1.05, offset: 0.0 },
@@ -724,46 +858,27 @@
       } else if (micAnalyser && micFreqData && (liveMode || wakeStandby)) {
         targetBands = sampleAnalyserBands(micAnalyser, micFreqData);
       }
-
-      for (let i = 0; i < 4; i++) {
-        bandLevels[i] += (targetBands[i] - bandLevels[i]) * 0.24;
-      }
-      const avgEnergy = (bandLevels[0] + bandLevels[1] + bandLevels[2] + bandLevels[3]) * 0.25;
+      for (let i = 0; i < 4; i++) bandLevels[i] += (targetBands[i] - bandLevels[i]) * 0.24;
+      const avg = (bandLevels[0] + bandLevels[1] + bandLevels[2] + bandLevels[3]) * 0.25;
 
       const w = activeCanvas.width;
       const h = activeCanvas.height;
       const midY = h * 0.48;
       ctx.clearRect(0, 0, w, h);
 
-      const isActive = isHudMode || liveMode || wakeStandby || mode !== 'idle' || playingAudio;
-      if (!reducedMotion.matches && isActive) {
-        tPhase += 0.026 + avgEnergy * 0.095 + (mode === 'thinking' ? 0.03 : 0);
-      }
-
-      if (!isActive && avgEnergy < 0.01) {
-        const grad = ctx.createLinearGradient(0, midY, w, midY);
-        grad.addColorStop(0, 'rgba(255,255,255,0)');
-        grad.addColorStop(0.5, 'rgba(255,255,255,0.16)');
-        grad.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.strokeStyle = grad;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(w * 0.14, midY);
-        ctx.lineTo(w * 0.86, midY);
-        ctx.stroke();
+      const isActive = isHudMode || liveMode || playingAudio;
+      if (!isActive) {
         requestAnimationFrame(drawWaves);
         return;
+      }
+      if (!reducedMotion.matches) {
+        tPhase += 0.026 + avg * 0.095 + (mode === 'thinking' ? 0.03 : 0);
       }
 
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
-
       RIBBONS.forEach((rb, idx) => {
-        const band = bandLevels[idx];
-        const amp = mode === 'thinking' && !playingAudio
-          ? 9
-          : (4 + band * (isHudMode ? 42 : 36));
-
+        const amp = mode === 'thinking' && !playingAudio ? 9 : (4 + bandLevels[idx] * (isHudMode ? 42 : 34));
         const fillGrad = ctx.createLinearGradient(0, midY - 44, 0, midY + 44);
         fillGrad.addColorStop(0, `rgba(${rb.r},${rb.g},${rb.b},0)`);
         fillGrad.addColorStop(0.5, `rgba(${rb.r},${rb.g},${rb.b},0.36)`);
@@ -784,8 +899,7 @@
           const u = i / steps;
           const x = u * w;
           const env = Math.pow(Math.sin(Math.PI * u), 2.0);
-          const y = midY
-            - Math.sin(u * Math.PI * 2 * rb.freq + tPhase * rb.speed + rb.offset) * (amp * 0.46) * env;
+          const y = midY - Math.sin(u * Math.PI * 2 * rb.freq + tPhase * rb.speed + rb.offset) * (amp * 0.46) * env;
           ctx.lineTo(x, y);
         }
         ctx.closePath();
@@ -806,7 +920,6 @@
         ctx.lineWidth = 1.8;
         ctx.stroke();
       });
-
       ctx.restore();
       requestAnimationFrame(drawWaves);
     }
@@ -822,7 +935,8 @@
 
     function addTurn(role, rawText) {
       if (isHudMode) return null;
-      if (emptyState && emptyState.parentNode) emptyState.remove();
+      const empty = transcript.querySelector('.empty-view');
+      if (empty) empty.remove();
       const el = document.createElement('div');
       el.className = 'turn ' + role + (role === 'assistant' ? ' md' : '');
       if (role === 'assistant') el.innerHTML = renderMarkdown(rawText);
@@ -838,6 +952,12 @@
       await interruptEverything();
       if (speakReply) ensurePlaybackContext();
 
+      if (!isHudMode && !currentConvId) {
+        const cr = await fetch('/api/conversations', { method: 'POST' });
+        const created = await cr.json();
+        currentConvId = created.id;
+      }
+
       addTurn('user', clean);
       if (promptInput) promptInput.value = '';
       const outEl = addTurn('assistant', '');
@@ -851,7 +971,11 @@
         const resp = await fetch('/api/chat/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: clean, speak: !!speakReply }),
+          body: JSON.stringify({
+            conversation_id: currentConvId,
+            message: clean,
+            speak: !!(speakReply && runtime.voice_ready)
+          }),
           signal: ac.signal
         });
 
@@ -882,6 +1006,11 @@
                 enqueueAudioUrl(ev.url);
               } else if (ev.type === 'tool') {
                 setWaveState('thinking', 'Running ' + ev.name + '...');
+              } else if (ev.type === 'done' && ev.title && !isHudMode) {
+                activeConvTitleEl.textContent = ev.title;
+                const found = conversations.find(c => c.id === currentConvId);
+                if (found) { found.title = ev.title; renderConversationSidebar(); }
+                else refreshConversations(currentConvId);
               } else if (ev.type === 'error') {
                 rawAccum = rawAccum || ('**Error:** ' + ev.error);
                 if (outEl) outEl.innerHTML = renderMarkdown(rawAccum);
@@ -901,9 +1030,8 @@
 
       if (!playingAudio) {
         if (liveMode) setWaveState('listening', 'Listening...');
-        else setWaveState('idle', 'Tap wave or Live to talk');
+        else setWaveState('idle', '');
       }
-      if (drawer && drawer.open) renderDrawerTab();
     }
 
     if (sendBtn) sendBtn.onclick = () => sendPrompt(promptInput.value, liveMode);
@@ -916,19 +1044,9 @@
       });
     }
 
-    /* ---------------- Full-Duplex Microphone FFT + VAD + Midway Barge-In ---------------- */
-    let audioCtx = null;
-    let micStream = null;
-    let micAnalyser = null;
-    let micFreqData = null;
-    let processor = null;
-    let noiseFloor = 0.008;
-    let capturing = false;
-    let speechMs = 0;
-    let silenceMs = 0;
-    let preRoll = [];
-    let chunks = [];
-    let transcribing = false;
+    /* ---------------- Hands-Free Voice (Gates on Voice Model -> Opens Settings -> Voice if None!) ---------------- */
+    let audioCtx = null, micStream = null, micAnalyser = null, micFreqData = null, processor = null;
+    let noiseFloor = 0.008, capturing = false, speechMs = 0, silenceMs = 0, preRoll = [], chunks = [], transcribing = false;
 
     async function ensureMicPipeline() {
       if (audioCtx) return true;
@@ -938,18 +1056,16 @@
         });
       } catch (err) {
         addTurn('note', 'Microphone permission needed: ' + err.message);
-        setWaveState('idle', 'Mic permission needed');
         return false;
       }
-
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       const source = audioCtx.createMediaStreamSource(micStream);
       micAnalyser = audioCtx.createAnalyser();
       micAnalyser.fftSize = 256;
       micAnalyser.smoothingTimeConstant = 0.72;
       micFreqData = new Uint8Array(micAnalyser.frequencyBinCount);
-
       processor = audioCtx.createScriptProcessor(2048, 1, 1);
+
       const sr = audioCtx.sampleRate;
       const frameMs = (2048 / sr) * 1000;
       const maxPreRoll = Math.ceil(260 / frameMs);
@@ -962,20 +1078,15 @@
         const rms = Math.sqrt(sq / data.length);
 
         const aiBusy = playingAudio || streamAbort !== null;
-        if (!capturing && !aiBusy) {
-          noiseFloor = noiseFloor * 0.96 + Math.min(rms, 0.03) * 0.04;
-        }
+        if (!capturing && !aiBusy) noiseFloor = noiseFloor * 0.96 + Math.min(rms, 0.03) * 0.04;
 
         const copy = new Float32Array(data);
-        const startThresh = aiBusy
-          ? Math.max(0.032, noiseFloor * 3.6)
-          : Math.max(0.015, noiseFloor * 2.6);
+        const startThresh = aiBusy ? Math.max(0.032, noiseFloor * 3.6) : Math.max(0.015, noiseFloor * 2.6);
         const holdThresh = Math.max(0.011, noiseFloor * 1.85);
 
         if (!capturing) {
           preRoll.push(copy);
           if (preRoll.length > maxPreRoll) preRoll.shift();
-
           if (rms > startThresh && !transcribing) {
             speechMs += frameMs;
             if (speechMs >= (aiBusy ? 140 : 85)) {
@@ -987,9 +1098,7 @@
               preRoll = [];
               if (liveMode) setWaveState('capturing', 'Hearing you...');
             }
-          } else {
-            speechMs = 0;
-          }
+          } else speechMs = 0;
         } else {
           chunks.push(copy);
           if (rms < holdThresh) {
@@ -1002,9 +1111,7 @@
               silenceMs = 0;
               processUtterance(captured, sr);
             }
-          } else {
-            silenceMs = 0;
-          }
+          } else silenceMs = 0;
         }
       };
 
@@ -1016,10 +1123,7 @@
 
     async function stopMicIfIdle() {
       if (liveMode || wakeStandby) return;
-      capturing = false;
-      chunks = [];
-      preRoll = [];
-      targetBands = [0, 0, 0, 0];
+      capturing = false; chunks = []; preRoll = []; targetBands = [0, 0, 0, 0];
       if (processor) { processor.disconnect(); processor = null; }
       if (micAnalyser) { micAnalyser.disconnect(); micAnalyser = null; }
       if (audioCtx) { await audioCtx.close().catch(() => {}); audioCtx = null; }
@@ -1032,7 +1136,6 @@
         if (liveMode) setWaveState('listening', 'Listening...');
         return;
       }
-
       transcribing = true;
       if (liveMode) setWaveState('thinking', 'Transcribing...');
       try {
@@ -1047,19 +1150,19 @@
           if (liveMode) setWaveState('listening', 'Listening...');
           return;
         }
-
         if (!liveMode && wakeStandby) {
           const lower = text.toLowerCase();
           const phrase = (runtime.wake_phrase || 'hey will').toLowerCase();
           if (!lower.includes(phrase) && !lower.includes('freewill')) return;
-          liveMode = true;
-          if (liveBtn) liveBtn.classList.add('active');
-          if (liveLabel) liveLabel.textContent = 'End';
+          if (!runtime.voice_ready) {
+            openSettingsTab('voice');
+            return;
+          }
+          await startLive();
           const stripped = text.replace(new RegExp('^.*?(' + phrase + '|freewill)[,:\\s]*', 'i'), '').trim();
           await sendPrompt(stripped || 'Hey, I am listening.', true);
           return;
         }
-
         await sendPrompt(text, true);
       } catch (_) {
         transcribing = false;
@@ -1092,74 +1195,494 @@
     }
 
     async function startLive() {
+      await loadRuntime();
+      if (!isHudMode && !runtime.voice_ready) {
+        // No voice model installed/selected yet -> open Settings -> Voice tab directly!
+        openSettingsTab('voice');
+        return;
+      }
       ensurePlaybackContext();
       if (!(await ensureMicPipeline())) return;
       liveMode = true;
       if (liveBtn) liveBtn.classList.add('active');
-      if (liveLabel) liveLabel.textContent = 'End';
-      setWaveState('listening', 'Listening...');
+      if (inlineWaveWrap) inlineWaveWrap.classList.add('visible');
+      setWaveState('listening', 'Listening — speak naturally, pause when done');
     }
 
     async function stopLive() {
       liveMode = false;
       if (liveBtn) liveBtn.classList.remove('active');
-      if (liveLabel) liveLabel.textContent = 'Live';
+      if (inlineWaveWrap) inlineWaveWrap.classList.remove('visible');
       await interruptEverything();
       await stopMicIfIdle();
-      setWaveState('idle', 'Tap wave or Live to talk');
+      setWaveState('idle', '');
     }
 
     window.startHudVoice = startLive;
     window.stopHudVoice = stopLive;
 
-    const toggleLive = () => { liveMode ? stopLive() : startLive(); };
-    if (liveBtn) liveBtn.onclick = toggleLive;
-    if (waveStrip) waveStrip.onclick = toggleLive;
-    document.getElementById('hudRoot').onclick = toggleLive;
-
-    if (isHudMode) {
-      startLive();
-    }
+    if (liveBtn) liveBtn.onclick = () => { liveMode ? stopLive() : startLive(); };
+    document.getElementById('hudRoot').onclick = () => { liveMode ? stopLive() : startLive(); };
+    if (isHudMode) startLive();
 
     if (wakeBtn) {
       wakeBtn.onclick = async () => {
+        if (!runtime.voice_ready) {
+          openSettingsTab('voice');
+          return;
+        }
         if (wakeStandby) {
           wakeStandby = false;
           wakeBtn.setAttribute('aria-pressed', 'false');
           await stopMicIfIdle();
-          if (!liveMode) setWaveState('idle', 'Tap wave or Live to talk');
         } else {
           if (!(await ensureMicPipeline())) return;
           wakeStandby = true;
           wakeBtn.setAttribute('aria-pressed', 'true');
-          if (!liveMode) setWaveState('idle', `Say "${runtime.wake_phrase || 'hey will'}" to wake`);
         }
       };
     }
 
-    /* ---------------- Onboarding & Settings Logic ---------------- */
-    let selectedObVoice = 'tara_in';
+    /* ---------------- Workspace Modal (Agents · Memory · Schedules) ---------------- */
+    document.querySelectorAll('[data-open-ws]').forEach((btn) => {
+      btn.onclick = () => {
+        sidebar.classList.remove('open');
+        activeWsTab = btn.dataset.openWs;
+        document.querySelectorAll('#wsTabs button').forEach(b => b.classList.toggle('active', b.dataset.wstab === activeWsTab));
+        wsModal.showModal();
+        renderWorkspaceTab();
+      };
+    });
+    document.getElementById('wsCloseBtn').onclick = () => wsModal.close();
+    wsModal.addEventListener('click', (e) => { if (e.target === wsModal) wsModal.close(); });
+    document.querySelectorAll('#wsTabs button').forEach((b) => {
+      b.onclick = () => {
+        activeWsTab = b.dataset.wstab;
+        document.querySelectorAll('#wsTabs button').forEach(x => x.classList.toggle('active', x === b));
+        renderWorkspaceTab();
+      };
+    });
 
-    function buildVoiceCardsHtml(voices, currentId, groupAttr) {
-      return voices.map((v) => {
-        const disabled = !v.supported;
-        const badge = !v.supported
-          ? 'Locked for system speed'
-          : (v.installed ? 'Downloaded' : `Download ${v.size_label}`);
-        return `
-          <button type="button" class="voice-card ${v.id === currentId ? 'selected' : ''}"
-                  data-${groupAttr}="${v.id}" ${disabled ? 'disabled' : ''}>
+    async function renderWorkspaceTab() {
+      if (activeWsTab === 'agents') {
+        const r = await fetch('/api/agents');
+        const data = await r.json();
+        const list = data.agents || [];
+        let html = `
+          <div class="panel-block">
             <div class="panel-row">
-              <strong>${escapeHtml(v.label)}</strong>
-              <span class="tag">${escapeHtml(badge)}</span>
+              <span class="panel-title">Background Agents</span>
+              <span class="tag">${data.active_count || 0} active</span>
             </div>
-            <small>${escapeHtml(v.languages)} — ${escapeHtml(v.traits)}</small>
-            ${v.disabled_reason ? `<small style="color:#e8a89a">${escapeHtml(v.disabled_reason)}</small>` : ''}
-          </button>
+            <div class="field-stack">
+              <input id="spName" class="dark-input" placeholder="Agent name (e.g. Repo Scout)" />
+              <input id="spRole" class="dark-input" placeholder="Role (e.g. Research & Summary)" />
+              <input id="spTask" class="dark-input" placeholder="Task instructions..." />
+              <button id="spBtn" class="flat-btn light" type="button">Start Agent</button>
+            </div>
+          </div>
         `;
-      }).join('');
+        for (const ag of list) {
+          html += `
+            <div class="panel-block">
+              <div class="panel-row">
+                <span class="panel-title">${escapeHtml(ag.name)} <small style="color:var(--muted);font-weight:400">(${escapeHtml(ag.role)})</small></span>
+                <span class="tag">${escapeHtml(ag.status)}</span>
+              </div>
+              <div style="font-size:12px;margin:5px 0 8px">${escapeHtml(ag.current_step)} — ${escapeHtml(ag.task)}</div>
+              ${ag.status === 'active' ? `<button class="flat-btn" data-stop="${escapeHtml(ag.id)}">Stop</button>` : ''}
+              ${ag.output ? `<div class="md" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--divider);color:var(--fg)">${renderMarkdown(ag.output)}</div>` : ''}
+            </div>
+          `;
+        }
+        wsBody.innerHTML = html;
+        document.getElementById('spBtn').onclick = async () => {
+          const name = document.getElementById('spName').value.trim() || 'Worker';
+          const role = document.getElementById('spRole').value.trim() || 'Researcher';
+          const task = document.getElementById('spTask').value.trim();
+          if (!task) return;
+          await fetch('/api/agents', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, role, task })
+          });
+          renderWorkspaceTab();
+        };
+        wsBody.querySelectorAll('[data-stop]').forEach((b) => {
+          b.onclick = async () => {
+            await fetch('/api/agents/' + b.dataset.stop + '/stop', { method: 'POST' });
+            renderWorkspaceTab();
+          };
+        });
+      } else if (activeWsTab === 'memory') {
+        const r = await fetch('/api/memory');
+        const md = r.ok ? await r.text() : '';
+        wsBody.innerHTML = `
+          <div style="margin-bottom:8px;display:flex;justify-content:flex-end">
+            <button id="syncMemBtn" class="flat-btn" type="button">Sync Planner Folder</button>
+          </div>
+          <div class="panel-block md" style="color:var(--fg)">${renderMarkdown(md || '*No memory notes yet.*')}</div>
+        `;
+        document.getElementById('syncMemBtn').onclick = async () => {
+          await fetch('/api/reset', { method: 'POST' });
+          renderWorkspaceTab();
+        };
+      } else if (activeWsTab === 'schedules') {
+        const r = await fetch('/api/schedules');
+        const data = r.ok ? await r.json() : { jobs: [] };
+        const jobs = data.jobs || [];
+        if (!jobs.length) {
+          wsBody.innerHTML = `<div class="panel-block">No recurring schedules yet. Ask Freewill in chat to schedule reminders or recurring checks.</div>`;
+        } else {
+          wsBody.innerHTML = jobs.map(j => {
+            const sched = j.schedule?.kind === 'cron' ? `Cron \`${j.schedule.expr}\`` : `Every ${j.schedule?.seconds || 0}s`;
+            return `
+              <div class="panel-block">
+                <div class="panel-row">
+                  <span class="panel-title">${escapeHtml(j.id)}</span>
+                  <button class="flat-btn" data-delsched="${escapeHtml(j.id)}">Remove</button>
+                </div>
+                <div class="md" style="margin-top:6px;color:var(--fg)">${renderMarkdown(`${sched}\n\n${j.prompt || j.command || ''}`)}</div>
+              </div>
+            `;
+          }).join('');
+          wsBody.querySelectorAll('[data-delsched]').forEach((b) => {
+            b.onclick = async () => {
+              await fetch('/api/schedules/' + encodeURIComponent(b.dataset.delsched), { method: 'DELETE' });
+              renderWorkspaceTab();
+            };
+          });
+        }
+      }
     }
 
+    /* ---------------- Dedicated Multi-Tab Settings Modal ---------------- */
+    function openSettingsTab(tabName) {
+      sidebar.classList.remove('open');
+      activeStTab = tabName || 'general';
+      document.querySelectorAll('#stTabs button').forEach(b => b.classList.toggle('active', b.dataset.sttab === activeStTab));
+      if (!stModal.open) stModal.showModal();
+      renderSettingsTab();
+    }
+
+    window.handleAppHash = (h) => {
+      if (h === '#settings-voice') openSettingsTab('voice');
+      else if (h === '#settings') openSettingsTab('general');
+    };
+
+    document.getElementById('openSettingsBtn').onclick = () => openSettingsTab('general');
+    document.getElementById('stCloseBtn').onclick = () => {
+      stopSamplePreview();
+      stModal.close();
+    };
+    stModal.addEventListener('click', (e) => {
+      if (e.target === stModal) { stopSamplePreview(); stModal.close(); }
+    });
+
+    document.querySelectorAll('#stTabs button').forEach((b) => {
+      b.onclick = () => {
+        stopSamplePreview();
+        activeStTab = b.dataset.sttab;
+        document.querySelectorAll('#stTabs button').forEach(x => x.classList.toggle('active', x === b));
+        renderSettingsTab();
+      };
+    });
+
+    function stopSamplePreview() {
+      if (previewAudioEl) {
+        previewAudioEl.pause();
+        previewAudioEl = null;
+      }
+      previewingVoiceId = null;
+    }
+
+    async function renderSettingsTab() {
+      await loadRuntime();
+      const sys = runtime.system || {};
+
+      if (activeStTab === 'general') {
+        stBody.innerHTML = `
+          <div class="panel-block">
+            <div class="panel-title">Profile & Language</div>
+            <div class="field-stack">
+              <label class="field-label">Your name</label>
+              <input id="genName" class="dark-input" value="${escapeHtml(runtime.user_name || 'Ghazi')}" />
+              <label class="field-label">Default response language</label>
+              <select id="genLang" class="dark-select">
+                <option value="hinglish">Indian English & Hindi (Hinglish)</option>
+                <option value="hi">Hindi (हिन्दी)</option>
+                <option value="en">English</option>
+              </select>
+              <div class="panel-row" style="margin-top:4px">
+                <span id="genSavedMsg" style="font-size:12px"></span>
+                <button id="genSaveBtn" class="flat-btn light" type="button">Save General Settings</button>
+              </div>
+            </div>
+          </div>
+          <div class="panel-block" style="font-size:12.5px">
+            <div class="panel-title">System Hardware</div>
+            <div style="margin-top:6px">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB Unified Memory · ${sys.free_disk_gb || '?'} GB free disk</div>
+          </div>
+        `;
+        document.getElementById('genLang').value = runtime.default_language || 'hinglish';
+        document.getElementById('genSaveBtn').onclick = async () => {
+          await fetch('/api/settings/general', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              user_name: document.getElementById('genName').value,
+              default_language: document.getElementById('genLang').value
+            })
+          });
+          document.getElementById('genSavedMsg').textContent = 'Saved';
+          await loadRuntime();
+        };
+
+      } else if (activeStTab === 'ai') {
+        stBody.innerHTML = `
+          <div class="panel-block">
+            <div class="panel-row">
+              <span class="panel-title">AI Provider (via aiplug)</span>
+              <span class="tag">Active: ${escapeHtml(runtime.aiplug?.transport || 'none')}</span>
+            </div>
+            <div class="field-stack">
+              <label class="field-label">Provider</label>
+              <select id="aiProv" class="dark-select">
+                <option value="minimax">MiniMax</option>
+                <option value="anthropic">Anthropic (Claude)</option>
+                <option value="openai">OpenAI</option>
+                <option value="gemini">Google Gemini</option>
+                <option value="groq">Groq</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="ollama">Ollama (Local)</option>
+              </select>
+              <label class="field-label">API Key (leave empty to keep existing configured key)</label>
+              <input id="aiKey" type="password" class="dark-input" placeholder="sk-..." />
+              <label class="field-label">Optional model override</label>
+              <input id="aiModel" class="dark-input" placeholder="e.g. MiniMax-M3" />
+              <div class="panel-row" style="margin-top:4px">
+                <span id="aiStatusMsg" style="font-size:12px"></span>
+                <button id="aiConnectBtn" class="flat-btn light" type="button">Connect & Test</button>
+              </div>
+            </div>
+          </div>
+        `;
+        if (runtime.aiplug?.transport) {
+          const sel = document.getElementById('aiProv');
+          if ([...sel.options].some(o => o.value === runtime.aiplug.transport)) sel.value = runtime.aiplug.transport;
+        }
+        document.getElementById('aiConnectBtn').onclick = async () => {
+          const msg = document.getElementById('aiStatusMsg');
+          msg.textContent = 'Testing connection...';
+          const r = await fetch('/api/aiplug/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider: document.getElementById('aiProv').value,
+              api_key: document.getElementById('aiKey').value,
+              model: document.getElementById('aiModel').value
+            })
+          });
+          const d = await r.json();
+          msg.textContent = d.ok ? 'Connected' : ('Failed: ' + d.message);
+          await loadRuntime();
+        };
+
+      } else if (activeStTab === 'voice') {
+        const curId = runtime.voice_id || '';
+        const voices = runtime.voices || [];
+
+        stBody.innerHTML = `
+          <div class="panel-block" style="font-size:12.5px">
+            <div class="panel-row">
+              <span class="panel-title">Hands-Free Voice Models</span>
+              <span class="tag">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB RAM</span>
+            </div>
+            <div style="margin-top:5px">Preview any voice sample below before downloading. Text chat works anytime even with no voice model installed.</div>
+            <div class="field-stack">
+              <label class="field-label">Spoken wake phrase</label>
+              <input id="vcWake" class="dark-input" value="${escapeHtml(runtime.wake_phrase || 'hey will')}" />
+            </div>
+            <div id="vcProgressWrap" style="display:none;margin-top:10px">
+              <div id="vcProgressLabel" style="font-size:12px;color:var(--fg)">Downloading...</div>
+              <div class="progress-track"><div id="vcProgressFill" class="progress-fill"></div></div>
+            </div>
+          </div>
+
+          <div class="voice-card ${curId === '' ? 'selected' : ''}">
+            <div class="panel-row">
+              <span class="panel-title">Text-Only Mode (No voice model)</span>
+              <button class="flat-btn ${curId === '' ? 'light' : ''}" type="button" id="disableVoiceBtn">${curId === '' ? 'Active' : 'Use Text Only'}</button>
+            </div>
+            <div class="voice-meta">Zero voice memory footprint. All text conversations, tools, and background agents remain active.</div>
+          </div>
+
+          ${voices.map(v => {
+            const isSel = v.id === curId && v.installed;
+            const locked = !v.supported;
+            const actionLabel = locked
+              ? 'Disabled for system speed'
+              : (isSel ? 'Selected' : (v.installed ? 'Use Voice' : `Download (${v.size_label})`));
+            return `
+              <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}">
+                <div class="panel-row">
+                  <span class="panel-title">${escapeHtml(v.label)}</span>
+                  <span class="tag">${v.installed ? 'Downloaded' : escapeHtml(v.size_label)}</span>
+                </div>
+                <div class="voice-meta">${escapeHtml(v.languages)} — ${escapeHtml(v.traits)}</div>
+                ${v.disabled_reason ? `<div style="font-size:11.5px;color:#e8a89a;margin-bottom:8px">${escapeHtml(v.disabled_reason)}</div>` : ''}
+                <div class="voice-actions">
+                  <button class="flat-btn" type="button" data-sample="${escapeHtml(v.id)}">▶ Sample</button>
+                  <button class="flat-btn ${isSel ? '' : 'light'}" type="button" data-pickvoice="${escapeHtml(v.id)}" data-installed="${v.installed}" ${locked || isSel ? 'disabled' : ''}>${escapeHtml(actionLabel)}</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        `;
+
+        document.getElementById('disableVoiceBtn').onclick = async () => {
+          await fetch('/api/settings/voice', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              voice_id: '',
+              tts_speed: 1.0,
+              wake_phrase: document.getElementById('vcWake').value,
+              download_assets: false
+            })
+          });
+          renderSettingsTab();
+        };
+
+        stBody.querySelectorAll('[data-sample]').forEach((btn) => {
+          btn.onclick = () => {
+            const vid = btn.dataset.sample;
+            if (previewingVoiceId === vid && previewAudioEl) {
+              stopSamplePreview();
+              btn.textContent = '▶ Sample';
+              return;
+            }
+            stopSamplePreview();
+            stBody.querySelectorAll('[data-sample]').forEach(b => b.textContent = '▶ Sample');
+            btn.textContent = 'Loading...';
+            const audio = new Audio('/api/voice/sample/' + encodeURIComponent(vid));
+            previewAudioEl = audio;
+            previewingVoiceId = vid;
+            audio.onloadeddata = () => { btn.textContent = '■ Stop'; };
+            audio.onended = () => { btn.textContent = '▶ Sample'; previewingVoiceId = null; };
+            audio.onerror = () => { btn.textContent = 'Unavailable'; previewingVoiceId = null; };
+            audio.play().catch(() => { btn.textContent = '▶ Sample'; });
+          };
+        });
+
+        stBody.querySelectorAll('[data-pickvoice]').forEach((btn) => {
+          btn.onclick = async () => {
+            const vid = btn.dataset.pickvoice;
+            const alreadyInstalled = btn.dataset.installed === 'true';
+            await fetch('/api/settings/voice', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                voice_id: vid,
+                tts_speed: 1.0,
+                wake_phrase: document.getElementById('vcWake').value,
+                download_assets: !alreadyInstalled
+              })
+            });
+            if (alreadyInstalled) {
+              await renderSettingsTab();
+              return;
+            }
+            const pWrap = document.getElementById('vcProgressWrap');
+            const pLbl = document.getElementById('vcProgressLabel');
+            const pFill = document.getElementById('vcProgressFill');
+            pWrap.style.display = 'block';
+            btn.disabled = true;
+            const timer = setInterval(async () => {
+              const pr = await fetch('/api/onboarding/progress');
+              const st = await pr.json();
+              pLbl.textContent = st.detail || 'Downloading...';
+              pFill.style.width = (st.percent || 20) + '%';
+              if (st.state === 'ready' || st.state === 'error') {
+                clearInterval(timer);
+                if (st.state === 'ready') await renderSettingsTab();
+              }
+            }, 600);
+          };
+        });
+
+      } else if (activeStTab === 'permissions') {
+        stBody.innerHTML = `
+          <div class="panel-block">
+            <div class="panel-title">Action Permissions</div>
+            <div style="margin-top:8px">
+              <label style="display:flex;align-items:center;gap:8px;color:var(--fg);cursor:pointer">
+                <input id="permAuto" type="checkbox" ${runtime.auto_allow ? 'checked' : ''} />
+                Automatically allow shell commands and screen clicks without confirmation prompts
+              </label>
+            </div>
+            <div style="margin-top:8px;font-size:12px">Passwords, 2FA, and CAPTCHAs always pause for manual user completion.</div>
+          </div>
+          <div class="panel-block">
+            <div class="panel-title">Hands-Free Shortcut</div>
+            <div style="margin-top:6px;font-size:12.5px">
+              Press <strong style="color:var(--fg)">Option + Space</strong> anywhere on macOS to summon the translucent bottom-left floating wave (auto-fades when hovered). Clicking the menu-bar icon opens this conversation window directly.
+            </div>
+          </div>
+        `;
+        document.getElementById('permAuto').onchange = async (e) => {
+          await fetch('/api/autopilot', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: e.target.checked })
+          });
+          await loadRuntime();
+        };
+
+      } else if (activeStTab === 'integrations') {
+        stBody.innerHTML = `
+          <div class="panel-block">
+            <div class="panel-row">
+              <span class="panel-title">Telegram Bot</span>
+              <span class="tag">${runtime.telegram_configured ? 'Configured' : 'Not set'}</span>
+            </div>
+            <div class="field-stack">
+              <label class="field-label">Bot Token (from @BotFather)</label>
+              <input id="tgToken" type="password" class="dark-input" placeholder="123456:ABC-DEF..." />
+              <label class="field-label">Your Allowed Telegram Chat ID</label>
+              <input id="tgChatId" type="number" class="dark-input" value="${runtime.telegram_chat_id || ''}" placeholder="e.g. 123456789" />
+              <div class="panel-row">
+                <span id="tgMsg" style="font-size:12px"></span>
+                <button id="tgSaveBtn" class="flat-btn light" type="button">Save Telegram</button>
+              </div>
+            </div>
+          </div>
+          <div class="panel-block">
+            <div class="panel-row">
+              <span class="panel-title">MCP Servers</span>
+              <span class="tag">${runtime.mcp_count || 0} configured</span>
+            </div>
+            <div style="margin-top:6px;font-size:12px">Add external open-source MCP servers (Gmail, Calendar, GitHub, Browser) under <code>[[mcp_servers]]</code> in <code>~/.freewill/config.toml</code>.</div>
+          </div>
+        `;
+        document.getElementById('tgSaveBtn').onclick = async () => {
+          const cidRaw = document.getElementById('tgChatId').value.trim();
+          await fetch('/api/settings/integrations', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              bot_token: document.getElementById('tgToken').value,
+              allowed_chat_id: cidRaw ? Number(cidRaw) : null
+            })
+          });
+          document.getElementById('tgMsg').textContent = 'Saved (restart daemon to activate new bot token)';
+          await loadRuntime();
+        };
+      }
+    }
+
+    /* ---------------- Runtime & Permission Polling ---------------- */
     async function loadRuntime() {
       try {
         const r = await fetch('/api/runtime');
@@ -1168,125 +1691,20 @@
         const tr = runtime.aiplug?.transport || 'aiplug';
         const mdl = runtime.aiplug?.model || '';
         if (runtimeMeta) runtimeMeta.textContent = mdl ? `${tr} · ${mdl}` : tr;
-
-        if (!isHudMode && (!runtime.onboarded || location.hash === '#onboarding')) {
-          showOnboarding();
-        } else if (!isHudMode && location.hash === '#settings') {
-          activeTab = 'settings';
-          document.querySelectorAll('.nav-tabs button').forEach(b => {
-            b.classList.toggle('active', b.dataset.tab === 'settings');
-          });
-          drawer.showModal();
-          renderDrawerTab();
-        }
       } catch (_) {}
     }
 
-    function showOnboarding() {
-      onboardingOverlay.style.display = 'block';
-      const sys = runtime.system || {};
-      document.getElementById('hwBanner').innerHTML =
-        `Detected <strong style="color:var(--fg)">${escapeHtml(sys.chip || 'Mac')}</strong> · ` +
-        `<strong style="color:var(--fg)">${sys.ram_gb || '?'} GB RAM</strong> · ` +
-        `${sys.free_disk_gb || '?'} GB free disk · Recommended tier: <span class="tag">${escapeHtml(sys.recommended_tier || 'balanced')}</span>`;
-
-      if (runtime.aiplug?.transport) {
-        const sel = document.getElementById('obProvider');
-        if ([...sel.options].some(o => o.value === runtime.aiplug.transport)) {
-          sel.value = runtime.aiplug.transport;
-        }
-        document.getElementById('obAiStatus').textContent = `Connected to ${runtime.aiplug.transport}`;
-      }
-      document.getElementById('obName').value = runtime.user_name || 'Ghazi';
-      document.getElementById('obWake').value = runtime.wake_phrase || 'hey will';
-      document.getElementById('obLang').value = runtime.default_language || 'hinglish';
-      document.getElementById('obAutoAllow').checked = !!runtime.auto_allow;
-
-      const firstSupported = (runtime.voices || []).find(v => v.id === runtime.voice_id && v.supported)
-        || (runtime.voices || []).find(v => v.supported);
-      selectedObVoice = firstSupported ? firstSupported.id : 'maya_lite';
-      renderObVoices();
-    }
-
-    function renderObVoices() {
-      const box = document.getElementById('obVoiceList');
-      box.innerHTML = buildVoiceCardsHtml(runtime.voices || [], selectedObVoice, 'obvoice');
-      box.querySelectorAll('[data-obvoice]').forEach((btn) => {
-        btn.onclick = () => {
-          selectedObVoice = btn.dataset.obvoice;
-          renderObVoices();
-        };
-      });
-    }
-
-    document.getElementById('obTestAiBtn').onclick = async () => {
-      const stEl = document.getElementById('obAiStatus');
-      stEl.textContent = 'Testing connection via aiplug...';
-      const r = await fetch('/api/aiplug/connect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider: document.getElementById('obProvider').value,
-          api_key: document.getElementById('obApiKey').value,
-          model: document.getElementById('obModel').value
-        })
-      });
-      const d = await r.json();
-      stEl.textContent = d.ok ? `Connected (${d.message})` : `Failed: ${d.message}`;
-    };
-
-    document.getElementById('obFinishBtn').onclick = async () => {
-      const btn = document.getElementById('obFinishBtn');
-      btn.disabled = true;
-      const pBox = document.getElementById('obProgressBox');
-      const pText = document.getElementById('obProgressText');
-      const pBar = document.getElementById('obProgressBar');
-      pBox.style.display = 'block';
-
-      await fetch('/api/onboarding/setup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_name: document.getElementById('obName').value,
-          default_language: document.getElementById('obLang').value,
-          wake_phrase: document.getElementById('obWake').value,
-          voice_id: selectedObVoice,
-          tts_speed: 1.0,
-          auto_allow: document.getElementById('obAutoAllow').checked,
-          download_assets: true
-        })
-      });
-
-      const timer = setInterval(async () => {
-        const pr = await fetch('/api/onboarding/progress');
-        const st = await pr.json();
-        pText.textContent = st.detail || 'Downloading...';
-        pBar.style.width = (st.percent || 15) + '%';
-        if (st.state === 'ready') {
-          clearInterval(timer);
-          onboardingOverlay.style.display = 'none';
-          if (location.hash === '#onboarding') history.replaceState(null, '', '/');
-          btn.disabled = false;
-          await loadRuntime();
-        } else if (st.state === 'error') {
-          clearInterval(timer);
-          btn.disabled = false;
-        }
-      }, 600);
-    };
-
-    /* ---------------- Background Polling & Unified Workspace Drawer ---------------- */
     async function pollLoop() {
       try {
         const [appRes, voiceRes] = await Promise.all([
           fetch('/api/approvals'),
           fetch('/api/voice/state')
         ]);
-        if (voiceRes.ok && agentBadge) {
+        if (voiceRes.ok && agentCountTag) {
           const vs = await voiceRes.json();
           const n = vs.active_agents || 0;
-          agentBadge.style.display = n > 0 ? 'flex' : 'none';
-          agentBadge.textContent = String(n);
+          agentCountTag.style.display = n > 0 ? 'inline-block' : 'none';
+          agentCountTag.textContent = String(n);
         }
         if (appRes.ok && autopilotBtn && approvalsEl) {
           const data = await appRes.json();
@@ -1305,7 +1723,7 @@
               cmd.className = 'approval-cmd';
               cmd.textContent = item.action;
               const btns = document.createElement('div');
-              btns.className = 'approval-actions';
+              btns.style.display = 'flex'; btns.style.gap = '6px';
               const bYes = document.createElement('button');
               bYes.className = 'flat-btn light'; bYes.textContent = 'Allow';
               bYes.onclick = () => resolveGate(item.id, true);
@@ -1344,229 +1762,13 @@
       };
     }
 
-    if (panelBtn) {
-      panelBtn.onclick = () => { drawer.showModal(); renderDrawerTab(); };
-      drawerCloseBtn.onclick = () => drawer.close();
-      drawer.addEventListener('click', (e) => { if (e.target === drawer) drawer.close(); });
-    }
-
-    document.querySelectorAll('.nav-tabs button').forEach((btn) => {
-      btn.onclick = () => {
-        document.querySelectorAll('.nav-tabs button').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        activeTab = btn.dataset.tab;
-        renderDrawerTab();
-      };
-    });
-
-    async function renderDrawerTab() {
-      if (activeTab === 'agents') {
-        const r = await fetch('/api/agents');
-        const data = await r.json();
-        const list = data.agents || [];
-        let html = `
-          <div class="panel-block">
-            <div class="panel-row">
-              <span class="panel-title">Background Agents</span>
-              <span class="tag">${data.active_count || 0} active</span>
-            </div>
-            <div class="field-stack">
-              <input id="spName" class="dark-input" placeholder="Agent name (e.g. Repo Scout)" />
-              <input id="spRole" class="dark-input" placeholder="Role (e.g. Research & Summary)" />
-              <input id="spTask" class="dark-input" placeholder="Task instructions..." />
-              <button id="spBtn" class="flat-btn light" type="button">Start Agent</button>
-            </div>
-          </div>
-        `;
-        for (const ag of list) {
-          html += `
-            <div class="panel-block">
-              <div class="panel-row">
-                <span class="panel-title">${escapeHtml(ag.name)} <small style="color:var(--muted);font-weight:400">(${escapeHtml(ag.role)})</small></span>
-                <span class="tag">${escapeHtml(ag.status)}</span>
-              </div>
-              <div style="font-size:12px;margin:5px 0 8px">${escapeHtml(ag.current_step)} — ${escapeHtml(ag.task)}</div>
-              ${ag.status === 'active' ? `<button class="flat-btn" data-stop="${escapeHtml(ag.id)}">Stop</button>` : ''}
-              ${ag.output ? `<div class="md" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--divider);color:var(--fg)">${renderMarkdown(ag.output)}</div>` : ''}
-            </div>
-          `;
-        }
-        drawerBody.innerHTML = html;
-        document.getElementById('spBtn').onclick = async () => {
-          const name = document.getElementById('spName').value.trim() || 'Worker';
-          const role = document.getElementById('spRole').value.trim() || 'Researcher';
-          const task = document.getElementById('spTask').value.trim();
-          if (!task) return;
-          await fetch('/api/agents', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, role, task })
-          });
-          renderDrawerTab();
-        };
-        drawerBody.querySelectorAll('[data-stop]').forEach((b) => {
-          b.onclick = async () => {
-            await fetch('/api/agents/' + b.dataset.stop + '/stop', { method: 'POST' });
-            renderDrawerTab();
-          };
-        });
-      } else if (activeTab === 'memory') {
-        const r = await fetch('/api/memory');
-        const md = r.ok ? await r.text() : '';
-        drawerBody.innerHTML = `
-          <div style="margin-bottom:8px;display:flex;justify-content:flex-end">
-            <button id="syncMemBtn" class="flat-btn" type="button">Sync Planner Folder</button>
-          </div>
-          <div class="panel-block md" style="color:var(--fg)">${renderMarkdown(md || '*No memory notes yet.*')}</div>
-        `;
-        document.getElementById('syncMemBtn').onclick = async () => {
-          await fetch('/api/reset', { method: 'POST' });
-          renderDrawerTab();
-        };
-      } else if (activeTab === 'schedules') {
-        const r = await fetch('/api/schedules');
-        const data = r.ok ? await r.json() : { jobs: [] };
-        const jobs = data.jobs || [];
-        if (!jobs.length) {
-          drawerBody.innerHTML = `<div class="panel-block">No recurring schedules yet. Ask Freewill in chat to set reminders or recurring checks.</div>`;
-        } else {
-          drawerBody.innerHTML = jobs.map(j => {
-            const sched = j.schedule?.kind === 'cron' ? `Cron \`${j.schedule.expr}\`` : `Every ${j.schedule?.seconds || 0}s`;
-            return `
-              <div class="panel-block">
-                <div class="panel-row">
-                  <span class="panel-title">${escapeHtml(j.id)}</span>
-                  <button class="flat-btn" data-delsched="${escapeHtml(j.id)}">Remove</button>
-                </div>
-                <div class="md" style="margin-top:6px;color:var(--fg)">${renderMarkdown(`${sched}\n\n${j.prompt || j.command || ''}`)}</div>
-              </div>
-            `;
-          }).join('');
-          drawerBody.querySelectorAll('[data-delsched]').forEach((b) => {
-            b.onclick = async () => {
-              await fetch('/api/schedules/' + encodeURIComponent(b.dataset.delsched), { method: 'DELETE' });
-              renderDrawerTab();
-            };
-          });
-        }
-      } else if (activeTab === 'settings') {
-        await loadRuntime();
-        const sys = runtime.system || {};
-        let curVoice = runtime.voice_id || 'tara_in';
-        let html = `
-          <div class="panel-block" style="font-size:12px">
-            <strong style="color:var(--fg)">${escapeHtml(sys.chip || 'Mac')}</strong> · ${sys.ram_gb || '?'} GB RAM · ${sys.free_disk_gb || '?'} GB free
-          </div>
-          <div class="panel-block">
-            <div class="panel-title">AI Provider (aiplug)</div>
-            <div class="field-stack">
-              <select id="stProvider" class="dark-select">
-                <option value="minimax">MiniMax</option>
-                <option value="anthropic">Anthropic</option>
-                <option value="openai">OpenAI</option>
-                <option value="gemini">Google Gemini</option>
-                <option value="groq">Groq</option>
-                <option value="openrouter">OpenRouter</option>
-                <option value="deepseek">DeepSeek</option>
-                <option value="ollama">Ollama (Local)</option>
-              </select>
-              <input id="stApiKey" type="password" class="dark-input" placeholder="New API key (leave empty to keep existing)" />
-              <input id="stModel" type="text" class="dark-input" placeholder="Optional model override" />
-              <div class="panel-row">
-                <span id="stAiMsg" style="font-size:12px">Active: ${escapeHtml(runtime.aiplug?.transport || 'none')}</span>
-                <button id="stSaveAiBtn" class="flat-btn" type="button">Switch Provider</button>
-              </div>
-            </div>
-          </div>
-          <div class="panel-block">
-            <div class="panel-row">
-              <span class="panel-title">Voice & Language</span>
-              <button id="stPreviewBtn" class="flat-btn" type="button">Test Voice</button>
-            </div>
-            <div class="field-stack">
-              <select id="stLang" class="dark-select">
-                <option value="hinglish">Indian English & Hindi (Hinglish)</option>
-                <option value="hi">Hindi (हिन्दी)</option>
-                <option value="en">English</option>
-              </select>
-              <input id="stWake" type="text" class="dark-input" value="${escapeHtml(runtime.wake_phrase || 'hey will')}" placeholder="Wake phrase" />
-              <div id="stVoiceCards">${buildVoiceCardsHtml(runtime.voices || [], curVoice, 'stvoice')}</div>
-              <div id="stDlStatus" style="font-size:12px;color:var(--fg)"></div>
-              <button id="stApplyBtn" class="flat-btn light" type="button">Save & Download Selected Voice</button>
-            </div>
-          </div>
-        `;
-        drawerBody.innerHTML = html;
-        if (runtime.aiplug?.transport) {
-          const sel = document.getElementById('stProvider');
-          if ([...sel.options].some(o => o.value === runtime.aiplug.transport)) sel.value = runtime.aiplug.transport;
-        }
-        document.getElementById('stLang').value = runtime.default_language || 'hinglish';
-
-        const rebindVoiceCards = () => {
-          document.getElementById('stVoiceCards').innerHTML = buildVoiceCardsHtml(runtime.voices || [], curVoice, 'stvoice');
-          drawerBody.querySelectorAll('[data-stvoice]').forEach((b) => {
-            b.onclick = () => { curVoice = b.dataset.stvoice; rebindVoiceCards(); };
-          });
-        };
-        rebindVoiceCards();
-
-        document.getElementById('stSaveAiBtn').onclick = async () => {
-          const msg = document.getElementById('stAiMsg');
-          msg.textContent = 'Connecting...';
-          const r = await fetch('/api/aiplug/connect', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              provider: document.getElementById('stProvider').value,
-              api_key: document.getElementById('stApiKey').value,
-              model: document.getElementById('stModel').value
-            })
-          });
-          const d = await r.json();
-          msg.textContent = d.ok ? 'Connected' : ('Error: ' + d.message);
-          await loadRuntime();
-        };
-
-        document.getElementById('stPreviewBtn').onclick = async () => {
-          ensurePlaybackContext();
-          const r = await fetch('/api/voice/preview', { method: 'POST' });
-          const d = await r.json();
-          if (d.ok && d.url) enqueueAudioUrl(d.url);
-        };
-
-        document.getElementById('stApplyBtn').onclick = async () => {
-          const dlMsg = document.getElementById('stDlStatus');
-          dlMsg.textContent = 'Saving & checking voice weights...';
-          await fetch('/api/onboarding/setup', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              user_name: runtime.user_name || 'Ghazi',
-              default_language: document.getElementById('stLang').value,
-              wake_phrase: document.getElementById('stWake').value,
-              voice_id: curVoice,
-              tts_speed: 1.0,
-              auto_allow: !!runtime.auto_allow,
-              download_assets: true
-            })
-          });
-          const t = setInterval(async () => {
-            const pr = await fetch('/api/onboarding/progress');
-            const st = await pr.json();
-            dlMsg.textContent = `${st.detail || ''} (${st.percent || 0}%)`;
-            if (st.state === 'ready' || st.state === 'error') {
-              clearInterval(t);
-              await loadRuntime();
-              rebindVoiceCards();
-            }
-          }, 600);
-        };
-      }
-    }
-
-    loadRuntime();
-    pollLoop();
+    (async () => {
+      await loadRuntime();
+      await refreshConversations(null);
+      if (!isHudMode && location.hash === '#settings-voice') openSettingsTab('voice');
+      else if (!isHudMode && location.hash === '#settings') openSettingsTab('general');
+      pollLoop();
+    })();
   </script>
 </body>
 </html>

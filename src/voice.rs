@@ -122,7 +122,12 @@ pub fn preset_by_id(id: &str) -> &'static VoicePreset {
 }
 
 pub fn is_voice_installed(id: &str) -> bool {
-    let preset = preset_by_id(id);
+    if id.trim().is_empty() {
+        return false;
+    }
+    let Some(preset) = VOICE_CATALOG.iter().find(|v| v.id == id) else {
+        return false;
+    };
     match preset.engine {
         "kokoro_onnx" => home_dir()
             .map(|r| {
@@ -368,8 +373,71 @@ impl VoiceEngine {
 
     pub async fn tts_label(&self) -> String {
         let st = self.settings.read().await;
+        if st.voice_id.trim().is_empty() {
+            return "none selected (text mode; select in Settings -> Voice)".to_string();
+        }
         let p = preset_by_id(&st.voice_id);
         format!("{} ({}, installed={})", p.label, p.engine, is_voice_installed(p.id))
+    }
+
+    /// Returns WAV bytes for previewing any voice card (`GET /api/voice/sample/{voice_id}`),
+    /// even before the full multi-GB model is downloaded!
+    pub async fn sample_audio_bytes(&self, voice_id: &str) -> Result<Vec<u8>> {
+        let root = home_dir()?;
+        let samples_dir = root.join("samples");
+        std::fs::create_dir_all(&samples_dir)?;
+        let cache_file = samples_dir.join(format!("{voice_id}.wav"));
+
+        if cache_file.exists() {
+            if let Ok(b) = std::fs::read(&cache_file) {
+                if b.len() > 200 {
+                    return Ok(b);
+                }
+            }
+        }
+
+        let preset = preset_by_id(voice_id);
+        if is_voice_installed(preset.id) {
+            let sample_text = if preset.id.starts_with("tara") || preset.id.starts_with("kabir") {
+                "नमस्ते! Hey there, good to connect—let's build something great today."
+            } else if preset.engine == "chatterbox_mlx" {
+                "Hey there! [chuckle] Good to connect—tell me what we're working on today."
+            } else {
+                "Hey there! I'm ready whenever you want to talk."
+            };
+            if let Ok(wav_path) = self
+                .run_worker_synthesis(preset.engine, preset.hf_repo, preset.id, sample_text, 1.0)
+                .await
+            {
+                if let Ok(bytes) = std::fs::read(&wav_path) {
+                    let _ = std::fs::copy(&wav_path, &cache_file);
+                    let _ = std::fs::remove_file(&wav_path);
+                    return Ok(bytes);
+                }
+            }
+        }
+
+        // Authentic upstream demo audio clip from the exact open-source model family
+        let demo_url = match preset.id {
+            "tara_in" | "tara_in_studio" => {
+                "https://huggingface.co/kenpath/svara-tts-v1/resolve/main/examples/happy_hindi.wav"
+            }
+            "kabir_in" | "kabir_in_studio" => {
+                "https://huggingface.co/kenpath/svara-tts-v1/resolve/main/examples/anger_english.wav"
+            }
+            "aria_en" | "aria_en_studio" => {
+                "https://storage.googleapis.com/chatterbox-demo-samples/turbo/her_output.wav"
+            }
+            _ => "https://storage.googleapis.com/chatterbox-demo-samples/turbo/ivr_female_02_output.wav",
+        };
+
+        let resp = self.http.get(demo_url).send().await?;
+        if !resp.status().is_success() {
+            bail!("Could not fetch upstream voice preview");
+        }
+        let bytes = resp.bytes().await?.to_vec();
+        let _ = std::fs::write(&cache_file, &bytes);
+        Ok(bytes)
     }
 
     pub fn is_speaking(&self) -> bool {
@@ -403,22 +471,17 @@ impl VoiceEngine {
             return Ok(None);
         }
         let st = self.settings.read().await.clone();
+        if st.voice_id.trim().is_empty() || !is_voice_installed(&st.voice_id) {
+            bail!("No downloaded voice model selected. Open Settings -> Voice to choose one.");
+        }
         let preset = preset_by_id(&st.voice_id);
         let cleaned = clean_for_speech(text, preset.engine);
         if cleaned.is_empty() {
             return Ok(None);
         }
 
-        let effective = if is_voice_installed(preset.id) {
-            preset
-        } else if is_voice_installed("maya_lite") {
-            preset_by_id("maya_lite")
-        } else {
-            bail!("Selected voice model is not downloaded yet")
-        };
-
         let wav_path = self
-            .run_worker_synthesis(effective.engine, effective.hf_repo, effective.id, &cleaned, st.speed)
+            .run_worker_synthesis(preset.engine, preset.hf_repo, preset.id, &cleaned, st.speed)
             .await?;
 
         if self.is_interrupted() {

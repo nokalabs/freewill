@@ -2,6 +2,7 @@ mod agents;
 mod aiplug;
 mod channels;
 mod config;
+mod conversations;
 mod engine;
 mod gatekeeper;
 mod hardware;
@@ -81,6 +82,12 @@ async fn main() -> Result<()> {
             println!("Initialized freewill home at {}", root.display());
             if let Some(src) = import_planner {
                 let n = config::import_markdown_dir(&src, "planner")?;
+                if let Ok(mut cfg) = config::load_config() {
+                    if let Ok(canon) = src.canonicalize() {
+                        cfg.planner_dir = Some(canon.to_string_lossy().to_string());
+                        let _ = config::save_config(&cfg);
+                    }
+                }
                 println!(
                     "Imported {n} private markdown files into {}",
                     root.join("memory/planner").display()

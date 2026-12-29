@@ -10,13 +10,13 @@ private func hotKeyHandler(
     userData: UnsafeMutableRawPointer?
 ) -> OSStatus {
     DispatchQueue.main.async {
-        globalAppDelegate?.toggleFloatingWaveHUD()
+        globalAppDelegate?.handleHandsFreeShortcut()
     }
     return noErr
 }
 
-/// Borderless, non-activating floating wave HUD anchored at bottom-left.
-/// Automatically fades to near-transparent + click-through when hovered so nothing behind it is blocked.
+/// Borderless, non-activating floating wave anchored at bottom-left.
+/// Auto-fades to near-transparent + click-through on hover so nothing behind it is obscured.
 final class FloatingWavePanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -44,7 +44,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         setupStatusItem()
         setupFloatingWaveHUD()
         registerGlobalHotKey()
-        checkFirstRunOnboarding()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -60,29 +59,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = statusItem.button {
-            if let img = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Freewill") {
+            if let img = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: "Freewill") {
                 img.isTemplate = true
                 btn.image = img
             } else {
                 btn.title = "FW"
             }
-            btn.toolTip = "Freewill (Option+Space for voice wave, click for app & settings)"
-            btn.action = #selector(showStatusMenu)
+            btn.toolTip = "Freewill — Click for conversations, Option+Space for hands-free voice"
+            btn.action = #selector(handleStatusBarClick(_:))
+            btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
             btn.target = self
         }
     }
 
-    @objc private func showStatusMenu() {
-        let menu = NSMenu()
-        let hudTitle = hudPanel.isVisible ? "Hide Voice Wave (⌥Space)" : "Voice Wave (⌥Space)"
-        menu.addItem(NSMenuItem(title: hudTitle, action: #selector(toggleFloatingWaveHUD), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Open Freewill...", action: #selector(openMainWindow), keyEquivalent: "o"))
-        menu.addItem(NSMenuItem(title: "Settings...", action: #selector(openSettingsWindow), keyEquivalent: ","))
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "Quit Freewill", action: #selector(quitApp), keyEquivalent: "q"))
-        statusItem.menu = menu
-        statusItem.button?.performClick(nil)
-        statusItem.menu = nil
+    @objc private func handleStatusBarClick(_ sender: NSStatusBarButton) {
+        guard let event = NSApp.currentEvent else {
+            toggleMainWindow()
+            return
+        }
+        if event.type == .rightMouseUp {
+            let menu = NSMenu()
+            menu.addItem(NSMenuItem(title: "Open Freewill", action: #selector(openMainWindow), keyEquivalent: "o"))
+            menu.addItem(NSMenuItem(title: "Settings...", action: #selector(openSettingsWindow), keyEquivalent: ","))
+            menu.addItem(NSMenuItem.separator())
+            menu.addItem(NSMenuItem(title: "Quit Freewill", action: #selector(quitApp), keyEquivalent: "q"))
+            statusItem.menu = menu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            toggleMainWindow()
+        }
+    }
+
+    private func toggleMainWindow() {
+        if let win = mainWindow, win.isVisible && NSApp.isActive {
+            win.orderOut(nil)
+        } else {
+            showFullWindow(hash: "")
+        }
+    }
+
+    @objc private func openMainWindow() {
+        showFullWindow(hash: "")
+    }
+
+    @objc private func openSettingsWindow() {
+        showFullWindow(hash: "#settings-voice")
+    }
+
+    /// Triggered ONLY by Option+Space shortcut (or voice wake).
+    /// If a voice model is installed & selected, launches the bottom-left floating wave;
+    /// otherwise opens Settings -> Voice so the user can preview & select a voice first.
+    func handleHandsFreeShortcut() {
+        ensureDaemonRunning()
+        if hudPanel.isVisible {
+            hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice();", completionHandler: nil)
+            hudPanel.orderOut(nil)
+            hudFadedByHover = false
+            hudPanel.ignoresMouseEvents = false
+            return
+        }
+
+        guard let url = URL(string: "\(baseURL)/api/runtime") else { return }
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+            guard let self = self else { return }
+            var voiceReady = false
+            if let data = data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let voiceId = obj["voice_id"] as? String,
+               !voiceId.isEmpty,
+               let voices = obj["voices"] as? [[String: Any]] {
+                voiceReady = voices.contains { ($0["id"] as? String) == voiceId && (($0["installed"] as? Bool) == true) }
+            }
+
+            DispatchQueue.main.async {
+                if voiceReady {
+                    self.showFloatingWave()
+                } else {
+                    self.showFullWindow(hash: "#settings-voice")
+                }
+            }
+        }.resume()
+    }
+
+    private func showFloatingWave() {
+        if let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            hudPanel.setFrameOrigin(NSPoint(x: screenFrame.minX + 20, y: screenFrame.minY + 20))
+        }
+        hudPanel.alphaValue = 0.80
+        hudPanel.orderFrontRegardless()
+        let target = URL(string: "\(baseURL)/?hud=1")!
+        if hudWebView.url == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                self?.hudWebView.load(URLRequest(url: target))
+            }
+        } else {
+            hudWebView.evaluateJavaScript("window.startHudVoice && window.startHudVoice();", completionHandler: nil)
+        }
     }
 
     private func setupFloatingWaveHUD() {
@@ -118,7 +191,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         hudWebView.layer?.masksToBounds = true
         hudPanel.contentView = hudWebView
 
-        // Poll mouse cursor lightly at 25Hz while HUD is visible so hover auto-fades & passes clicks through
         mouseTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
             self?.updateHoverFade()
         }
@@ -145,50 +217,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         }
     }
 
-    @objc func toggleFloatingWaveHUD() {
-        ensureDaemonRunning()
-        if hudPanel.isVisible {
-            hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice();", completionHandler: nil)
-            hudPanel.orderOut(nil)
-            hudFadedByHover = false
-            hudPanel.ignoresMouseEvents = false
-        } else {
-            if let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
-                hudPanel.setFrameOrigin(NSPoint(x: screenFrame.minX + 20, y: screenFrame.minY + 20))
-            }
-            hudPanel.alphaValue = 0.80
-            hudPanel.orderFrontRegardless()
-            let target = URL(string: "\(baseURL)/?hud=1")!
-            if hudWebView.url == nil {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                    self?.hudWebView.load(URLRequest(url: target))
-                }
-            } else {
-                hudWebView.evaluateJavaScript("window.startHudVoice && window.startHudVoice();", completionHandler: nil)
-            }
-        }
-    }
-
-    @objc private func openMainWindow() {
-        showFullWindow(hash: "")
-    }
-
-    @objc private func openSettingsWindow() {
-        showFullWindow(hash: "#settings")
-    }
-
     private func showFullWindow(hash: String) {
         ensureDaemonRunning()
         if mainWindow == nil {
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 920, height: 650),
-                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                contentRect: NSRect(x: 0, y: 0, width: 980, height: 680),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
                 defer: false
             )
             win.title = "Freewill"
+            win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
-            win.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.04, blue: 0.05, alpha: 1.0)
+            win.backgroundColor = NSColor(calibratedRed: 0.039, green: 0.039, blue: 0.047, alpha: 1.0)
             win.appearance = NSAppearance(named: .darkAqua)
             win.center()
             win.isReleasedWhenClosed = false
@@ -201,28 +242,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
 
             mainWindow = win
             mainWebView = web
+            let url = URL(string: "\(baseURL)/\(hash)")!
+            web.load(URLRequest(url: url))
+        } else if !hash.isEmpty {
+            mainWebView?.evaluateJavaScript("window.handleAppHash && window.handleAppHash(\(String(reflecting: hash)));", completionHandler: nil)
         }
 
-        let url = URL(string: "\(baseURL)/\(hash)")!
-        mainWebView?.load(URLRequest(url: url))
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-    }
-
-    private func checkFirstRunOnboarding() {
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self = self, let url = URL(string: "\(self.baseURL)/api/runtime") else { return }
-            URLSession.shared.dataTask(with: url) { data, _, _ in
-                guard let data = data,
-                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let onboarded = obj["onboarded"] as? Bool else { return }
-                if !onboarded {
-                    DispatchQueue.main.async {
-                        self.showFullWindow(hash: "#onboarding")
-                    }
-                }
-            }.resume()
-        }
     }
 
     private func registerGlobalHotKey() {
@@ -253,10 +280,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         NSApp.terminate(nil)
     }
 
-    private func ensureDaemonRunning() {
+    private func isDaemonHealthy() -> Bool {
         let healthURL = URL(string: "\(baseURL)/healthz")!
         var req = URLRequest(url: healthURL)
-        req.timeoutInterval = 0.5
+        req.timeoutInterval = 0.35
         let sem = DispatchSemaphore(value: 0)
         var alive = false
         URLSession.shared.dataTask(with: req) { _, resp, _ in
@@ -265,8 +292,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
             }
             sem.signal()
         }.resume()
-        _ = sem.wait(timeout: .now() + 0.6)
-        if alive { return }
+        _ = sem.wait(timeout: .now() + 0.4)
+        return alive
+    }
+
+    private func ensureDaemonRunning() {
+        if isDaemonHealthy() { return }
 
         let home = FileManager.default.homeDirectoryForCurrentUser
         let bin = home.appendingPathComponent(".cargo/bin/freewill")
@@ -281,6 +312,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         proc.environment = env
         try? proc.run()
         daemonProcess = proc
+
+        for _ in 0..<25 {
+            if isDaemonHealthy() { break }
+            Thread.sleep(forTimeInterval: 0.06)
+        }
     }
 
     func webView(
