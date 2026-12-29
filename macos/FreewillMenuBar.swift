@@ -22,7 +22,7 @@ final class FloatingWavePanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var statusItem: NSStatusItem!
     private var hudPanel: FloatingWavePanel!
     private var hudWebView: WKWebView!
@@ -185,10 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     func handleHandsFreeShortcut() {
         ensureDaemonRunning()
         if hudPanel.isVisible {
-            hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice();", completionHandler: nil)
-            hudPanel.orderOut(nil)
-            hudFadedByHover = false
-            hudPanel.ignoresMouseEvents = false
+            hideFloatingWave()
             return
         }
 
@@ -215,6 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     private func showFloatingWave() {
+        // Hand off microphone cleanly: stop conversation-window voice before HUD takes the mic.
+        mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice();", completionHandler: nil)
         if let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
             hudPanel.setFrameOrigin(NSPoint(x: screenFrame.minX + 20, y: screenFrame.minY + 20))
         }
@@ -222,12 +221,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         hudPanel.orderFrontRegardless()
         let target = URL(string: "\(baseURL)/?hud=1")!
         if hudWebView.url == nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 self?.hudWebView.load(URLRequest(url: target))
             }
         } else {
             hudWebView.evaluateJavaScript("window.startHudVoice && window.startHudVoice();", completionHandler: nil)
         }
+    }
+
+    private func hideFloatingWave() {
+        if hudPanel != nil && hudPanel.isVisible {
+            hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice();", completionHandler: nil)
+            hudPanel.orderOut(nil)
+            hudFadedByHover = false
+            hudPanel.ignoresMouseEvents = false
+        }
+    }
+
+    /// Receive voice handoff signals from either WKWebView so only one view owns the mic at a time.
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "freewillVoice", let action = message.body as? String else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if action == "main-start" {
+                self.hideFloatingWave()
+            } else if action == "hud-start" {
+                self.mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice();", completionHandler: nil)
+            }
+        }
+    }
+
+    private func makeWebConfig() -> WKWebViewConfiguration {
+        let cfg = WKWebViewConfiguration()
+        // Allow AudioContext + TTS playback in both the non-activating floating HUD and main chat window
+        // without requiring a separate click gesture inside the WebView.
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        let ucc = WKUserContentController()
+        ucc.add(self, name: "freewillVoice")
+        cfg.userContentController = ucc
+        return cfg
     }
 
     private func setupFloatingWaveHUD() {
@@ -254,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         hudPanel.hasShadow = false
         hudPanel.alphaValue = 0.80
 
-        let cfg = WKWebViewConfiguration()
+        let cfg = makeWebConfig()
         hudWebView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: cfg)
         hudWebView.uiDelegate = self
         hudWebView.setValue(false, forKey: "drawsBackground")
@@ -307,7 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             win.isReleasedWhenClosed = false
             win.delegate = self
 
-            let web = WKWebView(frame: win.contentView!.bounds, configuration: WKWebViewConfiguration())
+            let web = WKWebView(frame: win.contentView!.bounds, configuration: makeWebConfig())
             web.autoresizingMask = [.width, .height]
             web.uiDelegate = self
             web.setValue(false, forKey: "drawsBackground")

@@ -1298,12 +1298,32 @@
       });
     }
 
-    /* ---------------- Hands-Free Voice (Speech-Band Noise Gate + Zero Mid-Thinking Aborts) ---------------- */
+    /* ---------------- Hands-Free Voice (Clean Recording + Sidechain Bandpass VAD + Single-Owner Handoff) ---------------- */
+    const voiceBus = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('freewill-voice') : null;
+    function notifyVoiceStart() {
+      const msg = isHudMode ? 'hud-start' : 'main-start';
+      try { window.webkit?.messageHandlers?.freewillVoice?.postMessage(msg); } catch (_) {}
+      try { voiceBus?.postMessage(msg); } catch (_) {}
+    }
+    if (voiceBus) {
+      voiceBus.onmessage = (e) => {
+        if (e.data === 'main-start' && isHudMode && liveMode) stopLive();
+        if (e.data === 'hud-start' && !isHudMode && (liveMode || wakeStandby)) {
+          wakeStandby = false;
+          if (wakeBtn) wakeBtn.setAttribute('aria-pressed', 'false');
+          stopLive();
+        }
+      };
+    }
+
     let audioCtx = null, micStream = null, micAnalyser = null, micFreqData = null, processor = null;
-    let noiseFloor = 0.014, capturing = false, speechMs = 0, silenceMs = 0, capturePeak = 0, preRoll = [], chunks = [], transcribing = false;
+    let noiseFloor = 0.014, micWarmupUntil = 0, capturing = false, speechMs = 0, silenceMs = 0, capturePeak = 0, preRoll = [], chunks = [], transcribing = false;
 
     async function ensureMicPipeline() {
-      if (audioCtx) return true;
+      if (audioCtx) {
+        if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
+        return true;
+      }
       try {
         micStream = await navigator.mediaDevices.getUserMedia({
           audio: {
@@ -1318,24 +1338,33 @@
         return false;
       }
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
       const source = audioCtx.createMediaStreamSource(micStream);
 
-      // Voice bandpass filter (140 Hz – 3600 Hz) strips fan hum, AC rumble, desk taps & hiss
-      const hp = audioCtx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = 140;
-      hp.Q.value = 0.7;
+      // Channel 0 (recording): gentle 85 Hz rumble cut ONLY — preserves full 85–8000 Hz consonants for Whisper
+      const recHp = audioCtx.createBiquadFilter();
+      recHp.type = 'highpass';
+      recHp.frequency.value = 85;
+      recHp.Q.value = 0.7;
 
-      const lp = audioCtx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.value = 3600;
-      lp.Q.value = 0.7;
+      // Channel 1 (VAD sidechain): tight 180–3400 Hz speech bandpass rejects fan hum, AC, desk taps & hiss
+      const vadHp = audioCtx.createBiquadFilter();
+      vadHp.type = 'highpass';
+      vadHp.frequency.value = 180;
+      vadHp.Q.value = 0.7;
+
+      const vadLp = audioCtx.createBiquadFilter();
+      vadLp.type = 'lowpass';
+      vadLp.frequency.value = 3400;
+      vadLp.Q.value = 0.7;
 
       micAnalyser = audioCtx.createAnalyser();
       micAnalyser.fftSize = 256;
       micAnalyser.smoothingTimeConstant = 0.72;
       micFreqData = new Uint8Array(micAnalyser.frequencyBinCount);
-      processor = audioCtx.createScriptProcessor(2048, 1, 1);
+
+      const merger = audioCtx.createChannelMerger(2);
+      processor = audioCtx.createScriptProcessor(2048, 2, 1);
 
       // Zero-gain sink keeps ScriptProcessor ticking without any speaker feedback loop
       const silentSink = audioCtx.createGain();
@@ -1343,15 +1372,21 @@
 
       const sr = audioCtx.sampleRate;
       const frameMs = (2048 / sr) * 1000;
-      const maxPreRoll = Math.ceil(280 / frameMs);
+      const maxPreRoll = Math.ceil(320 / frameMs);
       const maxCaptureFrames = Math.ceil(16000 / frameMs);
+      noiseFloor = 0.014;
+      micWarmupUntil = performance.now() + 240;
 
       processor.onaudioprocess = (ev) => {
         if (!liveMode && !wakeStandby) return;
-        const data = ev.inputBuffer.getChannelData(0);
+        // Skip initial CoreAudio AGC gain pop right after opening the microphone
+        if (performance.now() < micWarmupUntil) return;
+
+        const cleanData = ev.inputBuffer.getChannelData(0);
+        const vadData = ev.inputBuffer.getChannelData(1);
         let sq = 0;
-        for (let i = 0; i < data.length; i++) sq += data[i] * data[i];
-        const rms = Math.sqrt(sq / data.length);
+        for (let i = 0; i < vadData.length; i++) sq += vadData[i] * vadData[i];
+        const rms = Math.sqrt(sq / vadData.length);
 
         // Never let background noise abort a request while transcribing or waiting for the LLM!
         const waitingOnLlm = streamAbort !== null && !playingAudio;
@@ -1365,18 +1400,18 @@
           noiseFloor = noiseFloor * 0.94 + Math.min(rms, 0.065) * 0.06;
         }
 
-        const copy = new Float32Array(data);
+        const copy = new Float32Array(cleanData);
         const startThresh = playingAudio
           ? Math.max(0.065, noiseFloor * 4.6)
-          : Math.max(0.032, noiseFloor * 3.4);
-        const holdThresh = Math.max(0.019, noiseFloor * 2.1);
+          : Math.max(0.030, noiseFloor * 3.3);
+        const holdThresh = Math.max(0.018, noiseFloor * 2.0);
 
         if (!capturing) {
           preRoll.push(copy);
           if (preRoll.length > maxPreRoll) preRoll.shift();
           if (rms > startThresh) {
             speechMs += frameMs;
-            const neededMs = playingAudio ? 260 : 170;
+            const neededMs = playingAudio ? 260 : 160;
             if (speechMs >= neededMs) {
               if (playingAudio && liveMode) interruptEverything();
               capturing = true;
@@ -1406,7 +1441,7 @@
             speechMs = 0;
             silenceMs = 0;
             capturePeak = 0;
-            if (peak < Math.max(0.038, noiseFloor * 3.2)) {
+            if (peak < Math.max(0.036, noiseFloor * 3.1)) {
               if (liveMode) setWaveState('listening', 'Listening...');
             } else {
               processUtterance(captured, sr);
@@ -1415,10 +1450,15 @@
         }
       };
 
-      source.connect(hp);
-      hp.connect(lp);
-      lp.connect(micAnalyser);
-      micAnalyser.connect(processor);
+      source.connect(recHp);
+      recHp.connect(merger, 0, 0);
+
+      source.connect(vadHp);
+      vadHp.connect(vadLp);
+      vadLp.connect(micAnalyser);
+      micAnalyser.connect(merger, 0, 1);
+
+      merger.connect(processor);
       processor.connect(silentSink);
       silentSink.connect(audioCtx.destination);
       return true;
@@ -1494,8 +1534,12 @@
       view.setUint16(32, 2, true); view.setUint16(34, 16, true);
       ws(36, 'data'); view.setUint32(40, outLen * 2, true);
       for (let i = 0; i < outLen; i++) {
-        const idx = Math.min(merged.length - 1, Math.floor(i * ratio));
-        const s = Math.max(-1, Math.min(1, merged[idx]));
+        // Box-averaged anti-aliased downsampling (much cleaner for Whisper than nearest-neighbor)
+        const start = Math.floor(i * ratio);
+        const end = Math.min(merged.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+        let sum = 0;
+        for (let j = start; j < end; j++) sum += merged[j];
+        const s = Math.max(-1, Math.min(1, sum / (end - start)));
         view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
       }
       return new Blob([buf], { type: 'audio/wav' });
@@ -1508,6 +1552,9 @@
         openSettingsTab('voice');
         return;
       }
+      // Cleanly hand off the microphone from the other window (HUD <-> Conversation) before capturing
+      notifyVoiceStart();
+      if (!audioCtx) await new Promise((r) => setTimeout(r, 120));
       ensurePlaybackContext();
       if (!(await ensureMicPipeline())) return;
       liveMode = true;
@@ -1528,6 +1575,13 @@
 
     window.startHudVoice = startLive;
     window.stopHudVoice = stopLive;
+    window.stopMainVoice = () => {
+      if (!isHudMode && (liveMode || wakeStandby)) {
+        wakeStandby = false;
+        if (wakeBtn) wakeBtn.setAttribute('aria-pressed', 'false');
+        stopLive();
+      }
+    };
 
     if (liveBtn) liveBtn.onclick = () => { liveMode ? stopLive() : startLive(); };
     document.getElementById('hudRoot').onclick = () => { liveMode ? stopLive() : startLive(); };
@@ -2200,16 +2254,13 @@
 
       const thinkOn = !!runtime.chat_thinking;
       stBody.innerHTML = `
-        <div class="prov-toolbar">
-          <div>
-            <div class="panel-title">AI Providers</div>
-            <div class="prov-toolbar-sub">New providers are tested before being added. Changing only the model keeps your saved key.</div>
+        <div class="panel-block" style="margin-bottom:16px">
+          <div class="panel-row" style="margin-bottom:10px">
+            <div>
+              <div class="panel-title">Thinking &amp; Behavior</div>
+              <div class="prov-toolbar-sub">Controls how Monitor reasons across chat, voice, and background agents.</div>
+            </div>
           </div>
-          <button id="toggleAddProvBtn" class="icon-btn" type="button" title="Add provider" aria-label="Add provider">${PLUS_SVG}</button>
-        </div>
-        ${addCardHtml}
-        ${listHtml}
-        <div class="panel-block" style="margin-top:12px">
           <div class="setting-row">
             <span style="display:flex;align-items:center;gap:10px">
               <span class="status-dot ${thinkOn ? 'ok' : ''}">${thinkOn ? CHECK_SVG : ''}</span>
@@ -2220,6 +2271,15 @@
             <input id="aiChatThinking" class="toggle" type="checkbox" role="switch" aria-label="Thinking mode in text chat" ${thinkOn ? 'checked' : ''} />
           </div>
         </div>
+        <div class="prov-toolbar">
+          <div>
+            <div class="panel-title">AI Providers</div>
+            <div class="prov-toolbar-sub">New providers are tested before being added. Changing only the model keeps your saved key.</div>
+          </div>
+          <button id="toggleAddProvBtn" class="icon-btn" type="button" title="Add provider" aria-label="Add provider">${PLUS_SVG}</button>
+        </div>
+        ${addCardHtml}
+        ${listHtml}
       `;
 
       document.getElementById('aiChatThinking').onchange = async (e) => {
