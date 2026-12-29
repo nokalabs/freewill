@@ -23,7 +23,7 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key>
   <string>FreewillMenuBar</string>
   <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
+  <string>AppIcon.icns</string>
   <key>CFBundleIdentifier</key>
   <string>com.nokalabs.freewill</string>
   <key>CFBundleName</key>
@@ -32,6 +32,8 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
   <string>0.1.0-dev</string>
+  <key>CFBundleVersion</key>
+  <string>2</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
@@ -52,6 +54,11 @@ echo "==> Compiling native macOS Menu Bar & Floating Wave HUD app (~/Application
 swiftc -O "$ROOT/macos/FreewillMenuBar.swift" \
   -framework AppKit -framework WebKit -framework Carbon \
   -o "$APP_DIR/MacOS/FreewillMenuBar"
+
+# Ad-hoc sign and refresh LaunchServices so Finder / Applications menu / Dock show the updated AppIcon immediately
+codesign --force --deep --sign - "$HOME/Applications/Freewill.app" >/dev/null 2>&1 || true
+touch "$HOME/Applications/Freewill.app" "$APP_DIR/Info.plist" "$APP_DIR/Resources/AppIcon.icns"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$HOME/Applications/Freewill.app" >/dev/null 2>&1 || true
 
 echo "==> Installed:"
 echo "    CLI:    ~/.cargo/bin/freewill"

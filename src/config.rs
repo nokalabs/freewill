@@ -57,7 +57,7 @@ impl Default for Config {
             onboarded: true,
             user_name: "Ghazi".to_string(),
             default_language: "hinglish".to_string(),
-            wake_phrase: "hey will".to_string(),
+            wake_phrase: "hey monitor".to_string(),
             aiplug_url: "http://127.0.0.1:3711".to_string(),
             aiplug_entry: default_aiplug,
             auto_start_aiplug: true,

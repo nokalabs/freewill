@@ -466,14 +466,15 @@
     .panel-title { color: var(--fg); font-weight: 590; font-size: 13.5px; }
     .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); color: var(--fg); font-variant-numeric: tabular-nums; }
 
-    .field-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-    .field-label { font-size: 12px; color: var(--fg); margin-bottom: -3px; }
+    .field-stack { display: flex; flex-direction: column; gap: 14px; margin-top: 14px; }
+    .field-group { display: flex; flex-direction: column; gap: 6px; }
+    .field-label { display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin: 0 0 0 2px; }
 
     /* ---------- One set of form controls used everywhere ---------- */
     .field {
       width: 100%;
-      min-height: 36px;
-      padding: 0 12px;
+      min-height: 38px;
+      padding: 8px 12px;
       border: 0;
       border-radius: 9px;
       background: var(--bg);
@@ -496,8 +497,8 @@
     select.field::picker-icon { color: var(--muted); transition: rotate 160ms ease; }
     select.field:open::picker-icon { rotate: 180deg; }
     select.field::picker(select) {
-      padding: 5px;
-      margin-block: 4px;
+      padding: 6px;
+      margin-block: 6px;
       border: 0;
       border-radius: 11px;
       background: #1c1c22;
@@ -507,7 +508,8 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 8px 10px;
+      padding: 9px 12px;
+      margin: 2px 0;
       border-radius: 7px;
       font-size: 13px;
       cursor: pointer;
@@ -548,13 +550,16 @@
     .setting-text { color: var(--fg); font-size: 13px; line-height: 1.4; }
     .setting-text small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 
-    /* ---------- AI provider badge ---------- */
-    details.provider { border-radius: 12px; background: var(--surface); margin-bottom: 12px; }
+    /* ---------- AI providers list ---------- */
+    .prov-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+    .prov-toolbar-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .add-prov-card { padding: 14px; border-radius: 12px; background: var(--surface); margin-bottom: 12px; }
+    details.provider { border-radius: 12px; background: var(--surface); margin-bottom: 10px; }
     details.provider > summary {
       display: flex;
       align-items: center;
       gap: 12px;
-      padding: 13px 14px;
+      padding: 12px 14px;
       list-style: none;
       cursor: pointer;
     }
@@ -563,30 +568,29 @@
       content: "";
       width: 14px;
       height: 14px;
-      margin-left: 4px;
+      margin-left: 2px;
+      flex-shrink: 0;
       background-color: var(--muted);
       mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>") no-repeat center / contain;
       transition: rotate 160ms ease;
     }
     details.provider[open] > summary::after { rotate: 180deg; }
     .prov-main { flex: 1; min-width: 0; }
-    .prov-name { color: var(--fg); font-size: 14px; font-weight: 590; }
-    .prov-model { color: var(--muted); font-size: 12px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .prov-state { font-size: 12px; color: var(--muted); }
-    .status-dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; background: rgba(255, 255, 255, 0.07); color: var(--muted); }
+    .prov-name { color: var(--fg); font-size: 13.5px; font-weight: 590; }
+    .prov-model { color: var(--muted); font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .prov-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .prov-state { font-size: 12px; color: var(--muted); margin-right: 2px; }
+    .prov-state.ok { color: #4ade80; }
+    .prov-state.bad { color: #f87171; }
+    .status-dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; background: rgba(255, 255, 255, 0.06); color: var(--muted); }
     .status-dot.ok { background: rgba(74, 222, 128, 0.15); color: #4ade80; }
     .status-dot.bad { background: rgba(248, 113, 113, 0.15); color: #f87171; }
-    .prov-body { padding: 2px 14px 14px; }
+    .prov-body { padding: 4px 14px 14px; border-top: 1px solid var(--divider); }
+    .icon-btn.danger:hover { background: rgba(248, 113, 113, 0.14); color: #f87171; }
 
-    /* ---------- Standalone windows (Active agents, Library) ---------- */
-    body.view-agents .app-layout, body.view-library .app-layout { display: none !important; }
-    .window-view { display: none; height: 100dvh; flex-direction: column; padding: 14px 20px 18px; gap: 14px; background: var(--bg); }
-    body.view-agents #agentsView, body.view-library #libraryView { display: flex; }
-    .window-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-    .window-head h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.018em; }
-    .window-head span { font-size: 12px; color: var(--muted); }
-    .window-scroll { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--muted); }
-    .agent-row { padding: 12px 14px; border-radius: 12px; background: var(--surface); }
+    /* ---------- Inbuilt Active agents & Library modal list styles ---------- */
+    .modal-sub { font-size: 12px; color: var(--muted); margin-left: 8px; font-weight: 400; }
+    .agent-row { padding: 12px 14px; border-radius: 12px; background: var(--surface); margin-bottom: 8px; }
     .agent-row .who { display: flex; align-items: center; gap: 9px; color: var(--fg); font-weight: 590; font-size: 13.5px; }
     .agent-row .who small { color: var(--muted); font-weight: 400; font-size: 12px; }
     .agent-row .report { margin: 5px 0 0 17px; color: var(--fg); font-size: 13px; line-height: 1.45; }
@@ -595,8 +599,8 @@
     .agent-row.finished .report { color: var(--muted); }
     .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #4ade80; flex-shrink: 0; }
     .live-dot.idle { background: #55555f; }
-    .section-label { margin: 8px 2px 0; font-size: 11.5px; color: var(--muted); }
-    .empty-line { margin: auto; text-align: center; max-width: 34ch; line-height: 1.55; }
+    .section-label { margin: 12px 2px 6px; font-size: 11.5px; color: var(--muted); }
+    .empty-line { padding: 48px 16px; text-align: center; max-width: 36ch; margin: 0 auto; line-height: 1.55; }
     .conv-del svg { width: 13px; height: 13px; }
 
     .voice-card {
@@ -703,22 +707,39 @@
     </section>
   </div>
 
-  <!-- Standalone window: Active agents (opened from the sidebar, separate from the chat) -->
-  <main id="agentsView" class="window-view" aria-labelledby="agentsTitle">
-    <div class="window-head"><h1 id="agentsTitle">Active agents</h1><span id="agentsSummary"></span></div>
-    <div id="agentsList" class="window-scroll" aria-live="polite"></div>
-  </main>
-
-  <!-- Standalone window: Library (Memory, Archived, Pulse) -->
-  <main id="libraryView" class="window-view" aria-labelledby="libraryTitle">
-    <div class="window-head"><h1 id="libraryTitle">Library</h1></div>
-    <div class="tab-strip" id="libTabs">
-      <button data-libtab="memory" class="active" type="button">Memory</button>
-      <button data-libtab="archived" type="button">Archived</button>
-      <button data-libtab="pulse" type="button">Pulse</button>
+  <!-- Inbuilt Centered Modal: Active agents (read-only status reports from Monitor's agents) -->
+  <dialog id="agentsModal" class="modal" aria-labelledby="agentsTitle">
+    <div class="modal-shell" tabindex="-1" autofocus>
+      <div class="modal-head">
+        <div>
+          <h2 id="agentsTitle" style="display:inline">Active agents</h2>
+          <span id="agentsSummary" class="modal-sub">All quiet</span>
+        </div>
+        <button id="agentsCloseBtn" class="icon-btn" type="button" aria-label="Close active agents">
+          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="agentsList" class="modal-body" aria-live="polite"></div>
     </div>
-    <div id="libBody" class="window-scroll"></div>
-  </main>
+  </dialog>
+
+  <!-- Inbuilt Centered Modal: Library (Memory · Archived · Pulse) -->
+  <dialog id="libraryModal" class="modal" aria-labelledby="libraryTitle">
+    <div class="modal-shell" tabindex="-1" autofocus>
+      <div class="modal-head">
+        <h2 id="libraryTitle">Library</h2>
+        <button id="libCloseBtn" class="icon-btn" type="button" aria-label="Close library">
+          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="tab-strip" id="libTabs">
+        <button data-libtab="memory" class="active" type="button">Memory</button>
+        <button data-libtab="archived" type="button">Archived</button>
+        <button data-libtab="pulse" type="button">Pulse</button>
+      </div>
+      <div id="libBody" class="modal-body"></div>
+    </div>
+  </dialog>
 
   <!-- Dedicated Multi-Tab Settings Modal (General · AI Provider · Voice · Permissions · Integrations) -->
   <dialog id="settingsModal" class="modal" aria-labelledby="stTitle">
@@ -743,10 +764,8 @@
   <script>
     const params = new URLSearchParams(location.search);
     const isHudMode = params.get('hud') === '1';
-    const view = params.get('view');
     if (isHudMode) document.body.classList.add('hud-mode');
-    if (view) document.body.classList.add('view-' + view);
-    const isChatView = !isHudMode && !view;
+    const isChatView = !isHudMode;
     if (window.marked) marked.setOptions({ breaks: true, gfm: true });
 
     function renderMarkdown(mdText) {
@@ -773,6 +792,8 @@
     const autopilotBtn = document.getElementById('autopilotBtn');
     const agentCountTag = document.getElementById('agentCountTag');
     const approvalsEl = document.getElementById('approvals');
+    const agentsModal = document.getElementById('agentsModal');
+    const libraryModal = document.getElementById('libraryModal');
     const stModal = document.getElementById('settingsModal');
     const stBody = document.getElementById('stBody');
 
@@ -785,7 +806,7 @@
     let runtime = {
       user_name: 'Ghazi',
       default_language: 'hinglish',
-      wake_phrase: 'hey will',
+      wake_phrase: 'hey monitor',
       voice_id: '',
       voice_ready: false,
       tts_speed: 1.0,
@@ -1268,14 +1289,15 @@
         }
         if (!liveMode && wakeStandby) {
           const lower = text.toLowerCase();
-          const phrase = (runtime.wake_phrase || 'hey will').toLowerCase();
-          if (!lower.includes(phrase) && !lower.includes('freewill')) return;
+          const phrase = (runtime.wake_phrase || 'hey monitor').toLowerCase();
+          if (!lower.includes(phrase) && !lower.includes('hey monitor') && !lower.includes('freewill')) return;
           if (!runtime.voice_ready) {
             openSettingsTab('voice');
             return;
           }
           await startLive();
-          const stripped = text.replace(new RegExp('^.*?(' + phrase + '|freewill)[,:\\s]*', 'i'), '').trim();
+          const esc = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const stripped = text.replace(new RegExp('^.*?(' + esc + '|hey monitor|freewill)[,:\\s]*', 'i'), '').trim();
           await sendPrompt(stripped || 'Hey, I am listening.', true);
           return;
         }
@@ -1359,13 +1381,36 @@
       };
     }
 
-    /* ---------------- Separate windows: Active agents and Library ---------------- */
-    function openWindow(name, w, h) {
-      const win = window.open('/?view=' + name, 'fw-' + name, `popup,width=${w},height=${h}`);
-      if (win) win.focus();
+    /* ---------------- Inbuilt Centered Modals: Active agents & Library ---------------- */
+    function closeAllModals(except) {
+      stopSamplePreview();
+      [agentsModal, libraryModal, stModal].forEach((m) => {
+        if (m && m !== except && m.open) m.close();
+      });
     }
-    document.getElementById('openAgentsBtn').onclick = () => { sidebar.classList.remove('open'); openWindow('agents', 440, 560); };
-    document.getElementById('openLibraryBtn').onclick = () => { sidebar.classList.remove('open'); openWindow('library', 560, 620); };
+
+    function openAgentsModal() {
+      sidebar.classList.remove('open');
+      closeAllModals(agentsModal);
+      if (!agentsModal.open) agentsModal.showModal();
+      renderAgentsView();
+    }
+
+    function openLibraryModal(tab) {
+      sidebar.classList.remove('open');
+      closeAllModals(libraryModal);
+      if (tab) activeLibTab = tab;
+      document.querySelectorAll('#libTabs button').forEach((x) => x.classList.toggle('active', x.dataset.libtab === activeLibTab));
+      if (!libraryModal.open) libraryModal.showModal();
+      renderLibraryView();
+    }
+
+    document.getElementById('openAgentsBtn').onclick = () => openAgentsModal();
+    document.getElementById('openLibraryBtn').onclick = () => openLibraryModal();
+    document.getElementById('agentsCloseBtn').onclick = () => agentsModal.close();
+    document.getElementById('libCloseBtn').onclick = () => libraryModal.close();
+    agentsModal.addEventListener('click', (e) => { if (e.target === agentsModal) agentsModal.close(); });
+    libraryModal.addEventListener('click', (e) => { if (e.target === libraryModal) libraryModal.close(); });
 
     function ago(iso) {
       const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
@@ -1389,7 +1434,7 @@
         live.length ? `${live.length} working` : 'All quiet';
       const box = document.getElementById('agentsList');
       if (!all.length) {
-        box.innerHTML = `<div class="empty-line">No agents running. Freewill brings them in when a task needs extra hands, and they show up here with a one-line report.</div>`;
+        box.innerHTML = `<div class="empty-line">No agents running. Monitor deploys agents automatically when a task needs extra hands, and each one reports back here in a single line.</div>`;
         return;
       }
       const row = (a, cls) => `
@@ -1402,6 +1447,10 @@
         (live.length ? live.map((a) => row(a, '')).join('') : `<div class="empty-line">Nobody is working right now.</div>`) +
         (done.length ? `<div class="section-label">Finished</div>` + done.map((a) => row(a, 'finished')).join('') : '');
     }
+
+    setInterval(() => {
+      if (agentsModal && agentsModal.open) renderAgentsView();
+    }, 1000);
 
     let activeLibTab = 'memory';
     document.querySelectorAll('#libTabs button').forEach((b) => {
@@ -1418,7 +1467,7 @@
         const r = await fetch('/api/memory');
         const md = r.ok ? await r.text() : '';
         body.innerHTML = `
-          <div class="panel-row" style="color:var(--muted)">
+          <div class="panel-row" style="color:var(--muted);margin-bottom:10px">
             <span>What Freewill remembers about you and your plans.</span>
             <button id="syncMemBtn" class="flat-btn" type="button">Refresh</button>
           </div>
@@ -1435,7 +1484,7 @@
           return;
         }
         body.innerHTML = list.map((c) => `
-          <div class="panel-block" style="margin:0">
+          <div class="panel-block">
             <div class="panel-row">
               <span class="panel-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(c.title)}</span>
               <span style="display:flex;gap:6px;flex-shrink:0">
@@ -1449,11 +1498,12 @@
           await fetch('/api/conversations/' + encodeURIComponent(b.dataset.restore) + '/archive', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived: false })
           });
-          renderLibraryView();
+          await renderLibraryView();
+          await refreshConversations(null);
         });
         body.querySelectorAll('[data-purge]').forEach((b) => b.onclick = async () => {
           await fetch('/api/conversations/' + encodeURIComponent(b.dataset.purge), { method: 'DELETE' });
-          renderLibraryView();
+          await renderLibraryView();
         });
       } else {
         const r = await fetch('/api/schedules');
@@ -1465,7 +1515,7 @@
         body.innerHTML = jobs.map((j) => {
           const when = j.schedule?.kind === 'cron' ? `Cron ${j.schedule.expr}` : `Every ${j.schedule?.seconds || 0}s`;
           return `
-          <div class="panel-block" style="margin:0">
+          <div class="panel-block">
             <div class="panel-row">
               <span class="panel-title">${escapeHtml(oneLine(j.prompt || j.command || j.id, 60))}</span>
               <button class="flat-btn" data-delsched="${escapeHtml(j.id)}" type="button">Remove</button>
@@ -1480,16 +1530,10 @@
       }
     }
 
-    if (view === 'agents') {
-      renderAgentsView();
-      setInterval(renderAgentsView, 1000);
-    } else if (view === 'library') {
-      renderLibraryView();
-    }
-
     /* ---------------- Dedicated Multi-Tab Settings Modal ---------------- */
     async function openSettingsTab(tabName) {
       sidebar.classList.remove('open');
+      closeAllModals(stModal);
       activeStTab = tabName || 'general';
       document.querySelectorAll('#stTabs button').forEach(b => b.classList.toggle('active', b.dataset.sttab === activeStTab));
       if (!stModal.open) stModal.showModal();
@@ -1497,6 +1541,10 @@
     }
 
     window.handleAppHash = (h) => {
+      if (h === '#agents') { openAgentsModal(); return; }
+      if (h === '#library') { openLibraryModal('memory'); return; }
+      if (h === '#library-archived') { openLibraryModal('archived'); return; }
+      if (h === '#library-pulse') { openLibraryModal('pulse'); return; }
       const m = /^#settings(?:-(general|ai|voice|permissions|integrations))?(-open)?$/.exec(h || '');
       if (!m) return;
       openSettingsTab(m[1] || 'general').then(() => {
@@ -1539,17 +1587,21 @@
           <div class="panel-block">
             <div class="panel-title">Profile & Language</div>
             <div class="field-stack">
-              <label class="field-label">Your name</label>
-              <input id="genName" class="field" value="${escapeHtml(runtime.user_name || 'Ghazi')}" />
-              <label class="field-label">Default response language</label>
-              <select id="genLang" class="field">
-                <option value="hinglish">Indian English & Hindi (Hinglish)</option>
-                <option value="hi">Hindi (हिन्दी)</option>
-                <option value="en">English</option>
-              </select>
-              <div class="panel-row" style="margin-top:4px">
+              <div class="field-group">
+                <label class="field-label" for="genName">Your name</label>
+                <input id="genName" class="field" value="${escapeHtml(runtime.user_name || 'Ghazi')}" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="genLang">Default response language</label>
+                <select id="genLang" class="field">
+                  <option value="hinglish">Indian English & Hindi (Hinglish)</option>
+                  <option value="hi">Hindi (हिन्दी)</option>
+                  <option value="en">English</option>
+                </select>
+              </div>
+              <div class="panel-row" style="margin-top:2px">
                 <span id="genSavedMsg" style="font-size:12px"></span>
-                <button id="genSaveBtn" class="flat-btn light" type="button">Save General Settings</button>
+                <button id="genSaveBtn" class="flat-btn light" type="button">Save</button>
               </div>
             </div>
           </div>
@@ -1586,11 +1638,15 @@
               <span class="tag">${runtime.telegram_configured ? 'Configured' : 'Not set'}</span>
             </div>
             <div class="field-stack">
-              <label class="field-label">Bot Token (from @BotFather)</label>
-              <input id="tgToken" type="password" class="field" placeholder="123456:ABC-DEF..." />
-              <label class="field-label">Your Allowed Telegram Chat ID</label>
-              <input id="tgChatId" type="number" class="field" value="${runtime.telegram_chat_id || ''}" placeholder="e.g. 123456789" />
-              <div class="panel-row">
+              <div class="field-group">
+                <label class="field-label" for="tgToken">Bot Token (from @BotFather)</label>
+                <input id="tgToken" type="password" class="field" placeholder="123456:ABC-DEF..." />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="tgChatId">Allowed Telegram Chat ID</label>
+                <input id="tgChatId" type="number" class="field" value="${runtime.telegram_chat_id || ''}" placeholder="e.g. 123456789" />
+              </div>
+              <div class="panel-row" style="margin-top:2px">
                 <span id="tgMsg" style="font-size:12px"></span>
                 <button id="tgSaveBtn" class="flat-btn light" type="button">Save Telegram</button>
               </div>
@@ -1620,104 +1676,243 @@
       }
     }
 
-    /* ---------------- Settings: AI provider ---------------- */
+    /* ---------------- Settings: AI Providers (multiple configured, one active) ---------------- */
     const PROVIDER_LABELS = {
-      anthropic: 'Anthropic (Claude)', openai: 'OpenAI', gemini: 'Google Gemini', openrouter: 'OpenRouter',
-      groq: 'Groq', deepseek: 'DeepSeek', minimax: 'MiniMax', mistral: 'Mistral', xai: 'xAI (Grok)', ollama: 'Ollama (local)'
+      anthropic: 'Anthropic (Claude)',
+      openai: 'OpenAI',
+      gemini: 'Google Gemini',
+      minimax: 'MiniMax',
+      openrouter: 'OpenRouter',
+      groq: 'Groq',
+      deepseek: 'DeepSeek',
+      mistral: 'Mistral',
+      xai: 'xAI (Grok)',
+      bedrock: 'AWS Bedrock',
+      'bedrock-aws': 'AWS Bedrock (IAM)',
+      ollama: 'Ollama (Local)'
     };
     const providerLabel = (slug) => PROVIDER_LABELS[slug] || slug;
     const CHECK_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:13px;height:13px;stroke-width:2.6"><polyline points="20 6 9 17 4 12"/></svg>';
     const WARN_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:13px;height:13px;stroke-width:2.6"><path d="M12 8v5"/><path d="M12 17h.01"/></svg>';
+    const PLUS_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>';
+    const TRASH_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+    let showAddProvider = false;
 
-    async function renderAiTab() {
-      stBody.innerHTML = `<div class="panel-block">Checking your AI connection…</div>`;
-      const st = await fetch('/api/aiplug/state').then((r) => r.json()).catch(() => ({ providers: [] }));
-      const provs = st.providers || [];
-      const active = st.active || null;
+    async function renderAiTab(preloaded) {
+      // Render immediately from cached runtime transports so the tab opens with zero loading flicker
+      const cached = (runtime.aiplug_transports || []).map((t) => ({
+        name: t.name,
+        model: t.model,
+        has_key: !!(t.apiKey && t.apiKey.length),
+        active: t.active === '*'
+      }));
+      const st = preloaded || {
+        providers: cached,
+        active: cached.find((p) => p.active) || null,
+        working: !!runtime.aiplug?.ok
+      };
+      const rawProvs = st.providers || [];
       const working = !!st.working;
-      let fetchedModels = null;
+      // Keep the active provider at the top of the list
+      const provs = [...rawProvs].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
+      const configuredNames = new Set(provs.map((p) => p.name));
+      const addable = Object.keys(PROVIDER_LABELS).filter((k) => !configuredNames.has(k));
+      if (!provs.length) showAddProvider = true;
 
-      const badgeClass = !active ? '' : (working ? 'ok' : 'bad');
-      const badgeIcon = !active ? '' : (working ? CHECK_SVG : WARN_SVG);
-      const stateText = !active ? 'Not connected' : (working ? 'Connected' : 'Not responding');
-      const configured = new Set(provs.map((p) => p.name));
-      const popularLeft = Object.keys(PROVIDER_LABELS).filter((k) => !configured.has(k));
-
-      stBody.innerHTML = `
-        <details class="provider" ${active ? '' : 'open'}>
-          <summary>
-            <span class="status-dot ${badgeClass}">${badgeIcon}</span>
-            <span class="prov-main">
-              <div class="prov-name">${escapeHtml(active ? providerLabel(active.name) : 'No provider yet')}</div>
-              <div class="prov-model">${escapeHtml(active?.model || 'Choose a provider to start')}</div>
-            </span>
-            <span class="prov-state">${stateText}</span>
-          </summary>
-          <div class="prov-body">
-            <div class="field-stack">
-              <label class="field-label" for="aiProv">Provider</label>
-              <select id="aiProv" class="field">
-                ${provs.map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(providerLabel(p.name))}</option>`).join('')}
-                ${popularLeft.map((k) => `<option value="${k}">${escapeHtml(PROVIDER_LABELS[k])} (new)</option>`).join('')}
-              </select>
-              <label class="field-label" for="aiModel">Model</label>
-              <select id="aiModel" class="field"></select>
-              <input id="aiModelCustom" class="field" placeholder="Model name" style="display:none" aria-label="Custom model name" />
-              <label class="field-label" for="aiKey">API key</label>
-              <input id="aiKey" type="password" class="field" autocomplete="off" />
-              <div class="panel-row" style="margin-top:4px">
-                <span id="aiStatusMsg" style="font-size:12px"></span>
-                <button id="aiConnectBtn" class="flat-btn light" type="button">Save</button>
-              </div>
+      const addCardHtml = showAddProvider ? `
+        <div class="add-prov-card">
+          <div class="panel-row">
+            <span class="panel-title">Add provider</span>
+            ${provs.length ? `<button id="cancelAddProvBtn" class="flat-btn" type="button">Cancel</button>` : ''}
+          </div>
+          <div class="field-stack">
+            <div class="field-group">
+              <label class="field-label" for="addProvSlug">Provider</label>
+              ${addable.length
+                ? `<select id="addProvSlug" class="field">${addable.map((k) => `<option value="${k}">${escapeHtml(PROVIDER_LABELS[k])}</option>`).join('')}</select>`
+                : `<input id="addProvSlug" class="field" placeholder="aiplug provider slug (e.g. together)" />`}
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="addProvModel">Model</label>
+              <input id="addProvModel" class="field" placeholder="e.g. claude-sonnet-4-5, gpt-4o, MiniMax-M3" autocomplete="off" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="addProvKey">API key</label>
+              <input id="addProvKey" type="password" class="field" placeholder="Paste your API key" autocomplete="off" />
+            </div>
+            <div class="panel-row" style="margin-top:2px">
+              <span id="addProvMsg" style="font-size:12px"></span>
+              <span style="display:flex;gap:8px">
+                <button id="addOnlyBtn" class="flat-btn" type="button">Add</button>
+                <button id="addAndUseBtn" class="flat-btn light" type="button">Add & Activate</button>
+              </span>
             </div>
           </div>
-        </details>
-        <div style="font-size:12px;padding:0 2px">Keys stay on this Mac, handled by aiplug. Change only the model and your saved key is left untouched.</div>
+        </div>
+      ` : '';
+
+      const listHtml = provs.length ? provs.map((p) => {
+        const dotCls = p.active ? (working ? 'ok' : 'bad') : '';
+        const dotIcon = p.active ? (working ? CHECK_SVG : WARN_SVG) : '';
+        const stateText = p.active ? (working ? 'Connected' : 'Not responding') : '';
+        return `
+          <details class="provider" data-prov-card="${escapeHtml(p.name)}">
+            <summary>
+              <span class="status-dot ${dotCls}" ${p.active ? 'id="activeProvDot"' : ''}>${dotIcon}</span>
+              <span class="prov-main">
+                <div class="prov-name">${escapeHtml(providerLabel(p.name))}</div>
+                <div class="prov-model">${escapeHtml(p.model || 'Default model')}</div>
+              </span>
+              <span class="prov-actions">
+                ${p.active
+                  ? `<span class="prov-state ${dotCls}" id="activeProvState">${stateText}</span>`
+                  : `<button class="flat-btn" type="button" data-activate="${escapeHtml(p.name)}">Activate</button>`}
+                <button class="icon-btn danger" type="button" data-delete-prov="${escapeHtml(p.name)}" title="Delete ${escapeHtml(providerLabel(p.name))}" aria-label="Delete ${escapeHtml(providerLabel(p.name))}">${TRASH_SVG}</button>
+              </span>
+            </summary>
+            <div class="prov-body">
+              <div class="field-stack">
+                <div class="field-group">
+                  <label class="field-label" for="m-${escapeHtml(p.name)}">Model</label>
+                  <input id="m-${escapeHtml(p.name)}" class="field" value="${escapeHtml(p.model || '')}" placeholder="Model name" autocomplete="off" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="k-${escapeHtml(p.name)}">API key</label>
+                  <input id="k-${escapeHtml(p.name)}" type="password" class="field" placeholder="${p.has_key ? 'Saved — leave empty to keep existing key' : 'Paste your API key'}" autocomplete="off" />
+                </div>
+                <div class="panel-row" style="margin-top:2px">
+                  <span data-msg="${escapeHtml(p.name)}" style="font-size:12px"></span>
+                  <span style="display:flex;gap:8px">
+                    <button class="flat-btn ${p.active ? 'light' : ''}" type="button" data-save-prov="${escapeHtml(p.name)}" data-keep-active="${p.active ? 'true' : 'false'}">Save</button>
+                    ${p.active ? '' : `<button class="flat-btn light" type="button" data-save-activate="${escapeHtml(p.name)}">Save & Activate</button>`}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </details>`;
+      }).join('') : `<div class="panel-block">No providers configured yet. Add one above to get started.</div>`;
+
+      stBody.innerHTML = `
+        <div class="prov-toolbar">
+          <div>
+            <div class="panel-title">AI Providers</div>
+            <div class="prov-toolbar-sub">Add multiple providers and switch which one is active. Changing only the model keeps your saved key.</div>
+          </div>
+          <button id="toggleAddProvBtn" class="icon-btn" type="button" title="Add provider" aria-label="Add provider">${PLUS_SVG}</button>
+        </div>
+        ${addCardHtml}
+        ${listHtml}
       `;
 
-      const provSel = document.getElementById('aiProv');
-      const modelSel = document.getElementById('aiModel');
-      const modelCustom = document.getElementById('aiModelCustom');
-      const keyInput = document.getElementById('aiKey');
-      provSel.value = active ? active.name : (provs[0]?.name || popularLeft[0]);
+      document.getElementById('toggleAddProvBtn').onclick = () => {
+        showAddProvider = !showAddProvider;
+        renderAiTab(st);
+      };
+      const cancelBtn = document.getElementById('cancelAddProvBtn');
+      if (cancelBtn) cancelBtn.onclick = () => { showAddProvider = false; renderAiTab(st); };
 
-      function syncProviderFields() {
-        const cur = provs.find((p) => p.name === provSel.value);
-        const ids = new Set();
-        if (cur?.model) ids.add(cur.model);
-        if (cur?.active && fetchedModels) fetchedModels.forEach((m) => ids.add(m));
-        modelSel.innerHTML = [...ids].map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('') +
-          `<option value="__custom__">${ids.size ? 'Other model…' : 'Enter a model name…'}</option>`;
-        modelSel.value = cur?.model || '__custom__';
-        modelCustom.style.display = modelSel.value === '__custom__' ? '' : 'none';
-        keyInput.placeholder = cur?.has_key ? 'Saved. Leave empty to keep it' : 'Paste your API key';
-        keyInput.value = '';
-      }
-      provSel.onchange = syncProviderFields;
-      modelSel.onchange = () => { modelCustom.style.display = modelSel.value === '__custom__' ? '' : 'none'; };
-      syncProviderFields();
-
-      fetch('/api/aiplug/models').then((r) => r.json()).then((d) => {
-        fetchedModels = d.models || [];
-        const keep = modelSel.value;
-        syncProviderFields();
-        if ([...modelSel.options].some((o) => o.value === keep)) modelSel.value = keep;
-        modelCustom.style.display = modelSel.value === '__custom__' ? '' : 'none';
-      }).catch(() => {});
-
-      document.getElementById('aiConnectBtn').onclick = async () => {
-        const msg = document.getElementById('aiStatusMsg');
-        const model = modelSel.value === '__custom__' ? modelCustom.value.trim() : modelSel.value;
-        msg.textContent = 'Saving and testing…';
+      async function submitAdd(activate) {
+        const slug = document.getElementById('addProvSlug').value.trim();
+        const model = document.getElementById('addProvModel').value.trim();
+        const apiKey = document.getElementById('addProvKey').value.trim();
+        const msg = document.getElementById('addProvMsg');
+        if (!slug) { msg.textContent = 'Choose a provider'; return; }
+        msg.textContent = activate ? 'Adding and testing…' : 'Adding…';
         const r = await fetch('/api/aiplug/connect', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ provider: provSel.value, api_key: keyInput.value, model })
+          body: JSON.stringify({ provider: slug, api_key: apiKey, model, activate })
         });
         const d = await r.json();
-        if (d.ok) { await loadRuntime(); await renderAiTab(); }
-        else msg.textContent = 'Could not connect: ' + oneLine(d.message, 90);
-      };
+        if (d.ok) {
+          showAddProvider = false;
+          await loadRuntime();
+          const fresh = await fetch('/api/aiplug/state').then((x) => x.json()).catch(() => null);
+          await renderAiTab(fresh);
+        } else {
+          msg.textContent = 'Failed: ' + oneLine(d.message, 90);
+        }
+      }
+      const addOnlyBtn = document.getElementById('addOnlyBtn');
+      const addAndUseBtn = document.getElementById('addAndUseBtn');
+      if (addOnlyBtn) addOnlyBtn.onclick = () => submitAdd(false);
+      if (addAndUseBtn) addAndUseBtn.onclick = () => submitAdd(true);
+
+      // Prevent summary buttons from toggling <details>
+      stBody.querySelectorAll('[data-activate]').forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          btn.disabled = true;
+          btn.textContent = 'Switching…';
+          await fetch('/api/aiplug/connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ provider: btn.dataset.activate, api_key: '', model: '', activate: true })
+          });
+          await loadRuntime();
+          const fresh = await fetch('/api/aiplug/state').then((x) => x.json()).catch(() => null);
+          await renderAiTab(fresh);
+        };
+      });
+
+      stBody.querySelectorAll('[data-delete-prov]').forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          btn.disabled = true;
+          await fetch('/api/aiplug/remove', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ provider: btn.dataset.deleteProv })
+          });
+          await loadRuntime();
+          const fresh = await fetch('/api/aiplug/state').then((x) => x.json()).catch(() => null);
+          await renderAiTab(fresh);
+        };
+      });
+
+      async function saveExisting(slug, activate) {
+        const model = document.getElementById('m-' + slug).value.trim();
+        const apiKey = document.getElementById('k-' + slug).value.trim();
+        const msg = stBody.querySelector(`[data-msg="${CSS.escape(slug)}"]`);
+        if (msg) msg.textContent = activate ? 'Saving and testing…' : 'Saving…';
+        const r = await fetch('/api/aiplug/connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: slug, api_key: apiKey, model, activate })
+        });
+        const d = await r.json();
+        if (d.ok) {
+          await loadRuntime();
+          const fresh = await fetch('/api/aiplug/state').then((x) => x.json()).catch(() => null);
+          await renderAiTab(fresh);
+        } else if (msg) {
+          msg.textContent = 'Could not connect: ' + oneLine(d.message, 90);
+        }
+      }
+
+      stBody.querySelectorAll('[data-save-prov]').forEach((btn) => {
+        btn.onclick = () => saveExisting(btn.dataset.saveProv, btn.dataset.keepActive === 'true');
+      });
+      stBody.querySelectorAll('[data-save-activate]').forEach((btn) => {
+        btn.onclick = () => saveExisting(btn.dataset.saveActivate, true);
+      });
+
+      // Quietly verify live connection in the background and update just the active badge
+      if (!preloaded) {
+        fetch('/api/aiplug/state').then((r) => r.json()).then((live) => {
+          if (activeStTab !== 'ai') return;
+          const dot = document.getElementById('activeProvDot');
+          const lbl = document.getElementById('activeProvState');
+          if (!dot || !lbl) return;
+          const ok = !!live.working;
+          dot.className = 'status-dot ' + (ok ? 'ok' : 'bad');
+          dot.innerHTML = ok ? CHECK_SVG : WARN_SVG;
+          lbl.className = 'prov-state ' + (ok ? 'ok' : 'bad');
+          lbl.textContent = ok ? 'Connected' : 'Not responding';
+        }).catch(() => {});
+      }
     }
 
     /* ---------------- Settings: Voice ---------------- */
@@ -1730,10 +1925,15 @@
             <span class="panel-title">Voice</span>
             <span class="tag">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB</span>
           </div>
-          <div style="margin-top:5px">Text chat always works. A voice is only needed for talking. Each one downloads once, and a preview plays from the real model on your Mac.</div>
+          <div style="margin-top:6px">Text chat always works. A voice is only needed for talking. Each one downloads once, and a preview plays from the real model on your Mac.</div>
           <div class="field-stack">
-            <label class="field-label" for="vcWake">Wake phrase</label>
-            <input id="vcWake" class="field" value="${escapeHtml(runtime.wake_phrase || 'hey will')}" />
+            <div class="field-group">
+              <label class="field-label" for="vcWake">Wake phrase</label>
+              <div style="display:flex;gap:8px">
+                <input id="vcWake" class="field" value="${escapeHtml(runtime.wake_phrase || 'hey monitor')}" />
+                <button id="vcWakeSave" class="flat-btn" type="button" style="height:38px;flex-shrink:0">Save</button>
+              </div>
+            </div>
           </div>
           <div id="vcProgressWrap" style="display:none;margin-top:10px">
             <div id="vcProgressLabel" style="font-size:12px;color:var(--fg)">Downloading…</div>
@@ -1771,6 +1971,17 @@
       `;
 
       const wake = () => document.getElementById('vcWake').value;
+      document.getElementById('vcWakeSave').onclick = async () => {
+        const btn = document.getElementById('vcWakeSave');
+        btn.textContent = 'Saving…';
+        await fetch('/api/settings/voice', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ voice_id: curId, tts_speed: runtime.tts_speed || 1.0, wake_phrase: wake(), download_assets: false })
+        });
+        await loadRuntime();
+        btn.textContent = 'Saved';
+        setTimeout(() => { btn.textContent = 'Save'; }, 1200);
+      };
       document.getElementById('disableVoiceBtn').onclick = async () => {
         await fetch('/api/settings/voice', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },

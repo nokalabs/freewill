@@ -22,7 +22,7 @@ final class FloatingWavePanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate {
     private var statusItem: NSStatusItem!
     private var hudPanel: FloatingWavePanel!
     private var hudWebView: WKWebView!
@@ -32,7 +32,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
     private var hotKeyRef: EventHotKeyRef?
     private var mouseTimer: Timer?
     private var hudFadedByHover = false
-    private var childWindows: [String: NSWindow] = [:]
 
     private let baseURL = "http://127.0.0.1:3777"
 
@@ -42,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         ensureDaemonRunning()
 
+        setupMainMenu()
         setupStatusItem()
         setupFloatingWaveHUD()
         registerGlobalHotKey()
@@ -116,9 +116,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         }
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Clicking the Dock icon while the window is hidden brings it back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showFullWindow(hash: "")
+        return true
+    }
+
+    /// Closing the window hides the Dock icon; Freewill keeps running in the menu bar.
+    func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === mainWindow {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    /// Minimal menu so the Dock app has Quit, and Cut/Copy/Paste work in the text fields.
+    private func setupMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(NSMenuItem(title: "Hide Freewill", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(NSMenuItem(title: "Quit Freewill", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        edit.addItem(NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z"))
+        edit.addItem(NSMenuItem.separator())
+        edit.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        edit.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        edit.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        edit.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editItem.submenu = edit
+
+        let windowItem = NSMenuItem()
+        main.addItem(windowItem)
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowMenu.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        windowItem.submenu = windowMenu
+        NSApp.mainMenu = main
+    }
+
     private func toggleMainWindow() {
         if let win = mainWindow, win.isVisible && NSApp.isActive {
-            win.orderOut(nil)
+            win.close()
         } else {
             showFullWindow(hash: "")
         }
@@ -129,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
     }
 
     @objc private func openSettingsWindow() {
-        showFullWindow(hash: "#settings-voice")
+        showFullWindow(hash: "#settings")
     }
 
     /// Triggered ONLY by Option+Space shortcut (or voice wake).
@@ -258,6 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
             win.appearance = NSAppearance(named: .darkAqua)
             win.center()
             win.isReleasedWhenClosed = false
+            win.delegate = self
 
             let web = WKWebView(frame: win.contentView!.bounds, configuration: WKWebViewConfiguration())
             web.autoresizingMask = [.width, .height]
@@ -273,8 +321,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
             mainWebView?.evaluateJavaScript("window.handleAppHash && window.handleAppHash(\(String(reflecting: hash)));", completionHandler: nil)
         }
 
+        NSApp.setActivationPolicy(.regular)
+        if let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
+           let icon = NSImage(contentsOfFile: iconPath) {
+            NSApp.applicationIconImage = icon
+        }
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async { [weak self] in
+            self?.mainWindow?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     private func registerGlobalHotKey() {
@@ -342,49 +399,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
             if isDaemonHealthy() { break }
             Thread.sleep(forTimeInterval: 0.06)
         }
-    }
-
-    /// `window.open` from the chat page (Active agents, Library) becomes its own native window.
-    func webView(
-        _ webView: WKWebView,
-        createWebViewWith configuration: WKWebViewConfiguration,
-        for navigationAction: WKNavigationAction,
-        windowFeatures: WKWindowFeatures
-    ) -> WKWebView? {
-        let key = navigationAction.request.url?.absoluteString ?? "window"
-        if let existing = childWindows[key], existing.isVisible {
-            existing.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return nil
-        }
-        let w = CGFloat(windowFeatures.width?.doubleValue ?? 460)
-        let h = CGFloat(windowFeatures.height?.doubleValue ?? 580)
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: w, height: h),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        win.title = key.contains("view=agents") ? "Active agents" : "Library"
-        win.titlebarAppearsTransparent = true
-        win.backgroundColor = NSColor(calibratedRed: 0.039, green: 0.039, blue: 0.047, alpha: 1.0)
-        win.appearance = NSAppearance(named: .darkAqua)
-        win.isReleasedWhenClosed = false
-        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: w, height: h), configuration: configuration)
-        web.autoresizingMask = [.width, .height]
-        web.uiDelegate = self
-        web.setValue(false, forKey: "drawsBackground")
-        win.contentView = web
-        if let main = mainWindow {
-            let f = main.frame
-            win.setFrameOrigin(NSPoint(x: f.maxX + 12 > (NSScreen.main?.visibleFrame.maxX ?? 1600) - w ? f.minX - w - 12 : f.maxX + 12, y: f.maxY - h))
-        } else {
-            win.center()
-        }
-        childWindows[key] = win
-        win.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        return web
     }
 
     func webView(

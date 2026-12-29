@@ -62,6 +62,10 @@ struct ArchiveReq {
     archived: bool,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 struct AiplugModelReq {
     provider: String,
@@ -69,6 +73,14 @@ struct AiplugModelReq {
     api_key: String,
     #[serde(default)]
     model: String,
+    /// Make this provider the active one (default). Adding or editing a spare provider passes false.
+    #[serde(default = "yes")]
+    activate: bool,
+}
+
+#[derive(Deserialize)]
+struct AiplugRemoveReq {
+    provider: String,
 }
 
 #[derive(Deserialize)]
@@ -241,33 +253,12 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .route(
-            "/api/aiplug/models",
-            get(|State(st): State<AppState>| async move {
-                let cfg = st.cfg.read().await.clone();
-                let (ok, raw) = tokio::task::spawn_blocking(move || {
-                    run_aiplug_cli(&cfg, &["models", "--json"])
-                })
-                .await
-                .unwrap_or((false, String::new()));
-                let list: Vec<String> = if ok {
-                    serde_json::from_str::<Vec<Value>>(&raw)
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(String::from))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                Json(json!({ "models": list }))
-            }),
-        )
-        .route(
             "/api/aiplug/connect",
             post(|State(st): State<AppState>, Json(req): Json<AiplugModelReq>| async move {
                 let cfg = st.cfg.read().await.clone();
                 let cfg2 = cfg.clone();
                 let res = tokio::task::spawn_blocking(move || {
-                    configure_aiplug_provider(&cfg2, &req.provider, &req.api_key, &req.model)
+                    configure_aiplug_provider(&cfg2, &req.provider, &req.api_key, &req.model, req.activate)
                 })
                 .await
                 .unwrap_or_else(|_| json!({ "ok": false, "message": "internal error" }));
@@ -279,6 +270,26 @@ pub fn build_router(state: AppState) -> Router {
                 };
                 let _ = client.ensure_online().await;
                 Json(res)
+            }),
+        )
+        .route(
+            "/api/aiplug/remove",
+            post(|State(st): State<AppState>, Json(req): Json<AiplugRemoveReq>| async move {
+                let cfg = st.cfg.read().await.clone();
+                let slug = req.provider.trim().to_string();
+                let (ok, msg) = tokio::task::spawn_blocking(move || {
+                    run_aiplug_cli(&cfg, &["transport", "remove", &slug, "--yes"])
+                })
+                .await
+                .unwrap_or((false, "internal error".to_string()));
+                let _ = Command::new("pkill").args(["-f", "aiplug.*serve"]).status();
+                sleep(Duration::from_millis(250)).await;
+                let client = {
+                    let g = st.agent.lock().await;
+                    g.client().clone()
+                };
+                let _ = client.ensure_online().await;
+                Json(json!({ "ok": ok, "message": msg }))
             }),
         )
         .route(
@@ -637,7 +648,7 @@ fn aiplug_state(cfg: &Config) -> Value {
 
 /// Adds a provider, or updates only the fields that were supplied for an existing one
 /// (changing just the model never touches the saved key).
-fn configure_aiplug_provider(cfg: &Config, provider: &str, api_key: &str, model: &str) -> Value {
+fn configure_aiplug_provider(cfg: &Config, provider: &str, api_key: &str, model: &str, activate: bool) -> Value {
     let slug = provider.trim();
     if slug.is_empty() {
         return json!({ "ok": false, "message": "Choose a provider" });
@@ -665,6 +676,9 @@ fn configure_aiplug_provider(cfg: &Config, provider: &str, api_key: &str, model:
         if !done {
             return json!({ "ok": false, "message": msg });
         }
+    }
+    if !activate {
+        return json!({ "ok": true, "message": "Saved" });
     }
     let _ = run_aiplug_cli(cfg, &["transport", "use", slug, "--yes"]);
     let (tested, test_msg) = run_aiplug_cli(cfg, &["transport", "test", slug]);
