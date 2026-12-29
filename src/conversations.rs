@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+fn default_kind() -> String {
+    "chat".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedTurn {
     pub role: String, // "user" | "assistant"
@@ -16,10 +20,16 @@ pub struct SavedTurn {
 pub struct Conversation {
     pub id: String,
     pub title: String,
+    #[serde(default = "default_kind")]
+    pub kind: String, // "chat" | "voice"
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub search_summary: Option<String>,
+    #[serde(default)]
+    pub summarized_turn_count: usize,
     pub turns: Vec<SavedTurn>,
 }
 
@@ -27,9 +37,23 @@ pub struct Conversation {
 pub struct ConversationMeta {
     pub id: String,
     pub title: String,
+    pub kind: String,
     pub updated_at: DateTime<Utc>,
     pub turn_count: usize,
+    pub user_turns: usize,
     pub archived: bool,
+    pub has_summary: bool,
+    pub needs_summary: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchHit {
+    pub source: String, // "memory" | "conversation_summary" | "conversation_full"
+    pub id: String,
+    pub title: String,
+    pub date: String,
+    pub score: usize,
+    pub snippet: String,
 }
 
 fn conv_dir() -> Result<PathBuf> {
@@ -57,12 +81,23 @@ pub fn list_conversations() -> Result<Vec<ConversationMeta>> {
         }
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(c) = serde_json::from_str::<Conversation>(&raw) {
+                let user_turns = c.turns.iter().filter(|t| t.role == "user").count();
+                let has_summary = c
+                    .search_summary
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                let needs_summary = user_turns >= 2 && c.summarized_turn_count < c.turns.len();
                 items.push(ConversationMeta {
                     id: c.id,
                     title: c.title,
+                    kind: c.kind,
                     updated_at: c.updated_at,
                     turn_count: c.turns.len(),
+                    user_turns,
                     archived: c.archived,
+                    has_summary,
+                    needs_summary,
                 });
             }
         }
@@ -71,16 +106,38 @@ pub fn list_conversations() -> Result<Vec<ConversationMeta>> {
     Ok(items)
 }
 
-pub fn create_conversation(title: Option<&str>) -> Result<Conversation> {
+pub fn create_conversation(
+    title: Option<&str>,
+    kind: &str,
+    greeting: Option<&str>,
+) -> Result<Conversation> {
     let now = Utc::now();
-    let id = format!("chat-{}", now.timestamp_millis());
+    let norm_kind = if kind == "voice" { "voice" } else { "chat" };
+    let prefix = if norm_kind == "voice" { "voice" } else { "chat" };
+    let id = format!("{prefix}-{}", now.timestamp_millis());
+    let mut turns = Vec::new();
+    if let Some(g) = greeting.map(str::trim).filter(|s| !s.is_empty()) {
+        turns.push(SavedTurn {
+            role: "assistant".to_string(),
+            content: g.to_string(),
+            timestamp: now,
+        });
+    }
+    let default_title = if norm_kind == "voice" {
+        "Voice session"
+    } else {
+        "New conversation"
+    };
     let conv = Conversation {
         id: id.clone(),
-        title: title.unwrap_or("New conversation").to_string(),
+        title: title.unwrap_or(default_title).to_string(),
+        kind: norm_kind.to_string(),
         created_at: now,
         updated_at: now,
         archived: false,
-        turns: Vec::new(),
+        search_summary: None,
+        summarized_turn_count: 0,
+        turns,
     };
     save_conversation(&conv)?;
     Ok(conv)
@@ -90,12 +147,20 @@ pub fn load_conversation(id: &str) -> Result<Conversation> {
     let path = conv_path(id)?;
     if !path.exists() {
         let now = Utc::now();
+        let kind = if id.starts_with("voice-") { "voice" } else { "chat" };
         let conv = Conversation {
             id: id.to_string(),
-            title: "New conversation".to_string(),
+            title: if kind == "voice" {
+                "Voice session".to_string()
+            } else {
+                "New conversation".to_string()
+            },
+            kind: kind.to_string(),
             created_at: now,
             updated_at: now,
             archived: false,
+            search_summary: None,
+            summarized_turn_count: 0,
             turns: Vec::new(),
         };
         save_conversation(&conv)?;
@@ -114,9 +179,6 @@ pub fn save_conversation(conv: &Conversation) -> Result<()> {
 pub fn append_exchange(id: &str, user_msg: &str, assistant_msg: &str) -> Result<Conversation> {
     let mut conv = load_conversation(id)?;
     let now = Utc::now();
-    if conv.turns.is_empty() && (conv.title == "New conversation" || conv.title.is_empty()) {
-        conv.title = derive_title(user_msg);
-    }
     conv.turns.push(SavedTurn {
         role: "user".to_string(),
         content: user_msg.to_string(),
@@ -132,6 +194,37 @@ pub fn append_exchange(id: &str, user_msg: &str, assistant_msg: &str) -> Result<
     Ok(conv)
 }
 
+pub fn rename_conversation(id: &str, title: &str) -> Result<Option<Conversation>> {
+    let path = conv_path(id)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let clean = title.trim();
+    if clean.is_empty() {
+        return Ok(None);
+    }
+    let mut conv = load_conversation(id)?;
+    conv.title = clean.chars().take(64).collect();
+    conv.updated_at = Utc::now();
+    save_conversation(&conv)?;
+    Ok(Some(conv))
+}
+
+pub fn set_kind(id: &str, kind: &str) -> Result<bool> {
+    let path = conv_path(id)?;
+    if !path.exists() {
+        return Ok(false);
+    }
+    let mut conv = load_conversation(id)?;
+    conv.kind = if kind == "voice" {
+        "voice".to_string()
+    } else {
+        "chat".to_string()
+    };
+    save_conversation(&conv)?;
+    Ok(true)
+}
+
 pub fn set_archived(id: &str, archived: bool) -> Result<bool> {
     let path = conv_path(id)?;
     if !path.exists() {
@@ -139,6 +232,18 @@ pub fn set_archived(id: &str, archived: bool) -> Result<bool> {
     }
     let mut conv = load_conversation(id)?;
     conv.archived = archived;
+    save_conversation(&conv)?;
+    Ok(true)
+}
+
+pub fn set_search_summary(id: &str, summary: &str) -> Result<bool> {
+    let path = conv_path(id)?;
+    if !path.exists() {
+        return Ok(false);
+    }
+    let mut conv = load_conversation(id)?;
+    conv.search_summary = Some(summary.trim().to_string());
+    conv.summarized_turn_count = conv.turns.len();
     save_conversation(&conv)?;
     Ok(true)
 }
@@ -153,14 +258,106 @@ pub fn delete_conversation(id: &str) -> Result<bool> {
     }
 }
 
-fn derive_title(first_msg: &str) -> String {
-    let line = first_msg.lines().next().unwrap_or("New conversation").trim();
-    let cleaned: String = line.chars().take(42).collect();
-    if cleaned.is_empty() {
-        "New conversation".to_string()
-    } else if line.chars().count() > 42 {
-        format!("{cleaned}…")
-    } else {
-        cleaned
+/// Fast two-tier ranked keyword search across all conversation search summaries first,
+/// automatically falling back to full conversation transcripts when summaries yield < 2 hits
+/// (or when `deep` is true).
+pub fn search_conversations(query: &str, deep: bool, limit: usize) -> Result<Vec<SearchHit>> {
+    let terms: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(String::from)
+        .collect();
+    if terms.is_empty() {
+        return Ok(Vec::new());
     }
+
+    let dir = conv_dir()?;
+    let mut convs = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(c) = serde_json::from_str::<Conversation>(&raw) {
+                convs.push(c);
+            }
+        }
+    }
+
+    // Tier 1: Search titles + precomputed search summaries (ultra-fast, compact)
+    let mut hits = Vec::new();
+    for c in &convs {
+        let summary_text = c.search_summary.as_deref().unwrap_or("");
+        let hay = format!("{} {}", c.title, summary_text).to_lowercase();
+        let score = score_terms(&hay, &terms);
+        if score > 0 {
+            let snippet = if summary_text.is_empty() {
+                format!("Title match ({} turns, unsummarized)", c.turns.len())
+            } else {
+                summary_text.chars().take(260).collect()
+            };
+            hits.push(SearchHit {
+                source: "conversation_summary".to_string(),
+                id: c.id.clone(),
+                title: c.title.clone(),
+                date: c.updated_at.format("%Y-%m-%d").to_string(),
+                score,
+                snippet,
+            });
+        }
+    }
+
+    // Tier 2 fallback: Scan full conversation transcripts if Tier 1 had < 2 hits or `deep` requested
+    if deep || hits.len() < 2 {
+        let existing_ids: std::collections::HashSet<String> =
+            hits.iter().map(|h| h.id.clone()).collect();
+        for c in &convs {
+            if !deep && existing_ids.contains(&c.id) {
+                continue;
+            }
+            let mut best_score = 0usize;
+            let mut best_excerpt = String::new();
+            let mut total_score = 0usize;
+            for t in &c.turns {
+                let lower = t.content.to_lowercase();
+                let s = score_terms(&lower, &terms);
+                if s > 0 {
+                    total_score += s;
+                    if s > best_score {
+                        best_score = s;
+                        let snippet: String = t.content.chars().take(240).collect();
+                        best_excerpt = format!("[{}]: {}", t.role, snippet.replace('\n', " "));
+                    }
+                }
+            }
+            if total_score > 0 {
+                hits.push(SearchHit {
+                    source: "conversation_full".to_string(),
+                    id: c.id.clone(),
+                    title: c.title.clone(),
+                    date: c.updated_at.format("%Y-%m-%d").to_string(),
+                    score: total_score,
+                    snippet: best_excerpt,
+                });
+            }
+        }
+    }
+
+    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.date.cmp(&a.date)));
+    hits.truncate(limit);
+    Ok(hits)
+}
+
+pub fn score_terms(haystack_lower: &str, terms: &[String]) -> usize {
+    let mut score = 0usize;
+    for term in terms {
+        let count = haystack_lower.matches(term.as_str()).count();
+        if count > 0 {
+            score += 3 + count.min(4);
+        }
+    }
+    score
 }

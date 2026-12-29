@@ -22,8 +22,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::convert::Infallible;
-use std::process::Command;
-use std::sync::Arc;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio::time::{sleep, Duration};
 use tokio_stream::wrappers::ReceiverStream;
@@ -33,6 +33,55 @@ const MARKED_JS: &str = include_str!("vendor_marked.js");
 
 pub type SharedAgent = Arc<Mutex<AgentSession>>;
 
+/// Manages a background `caffeinate -s` child process on macOS so the Mac can stay awake
+/// on AC power / closed lid when the user enables "Keep Mac awake" in Advanced settings.
+#[derive(Clone)]
+pub struct KeepAwakeHandle {
+    child: Arc<StdMutex<Option<Child>>>,
+}
+
+impl KeepAwakeHandle {
+    pub fn new() -> Self {
+        Self {
+            child: Arc::new(StdMutex::new(None)),
+        }
+    }
+
+    pub fn set(&self, enabled: bool) {
+        let Ok(mut guard) = self.child.lock() else { return };
+        if enabled {
+            if let Some(c) = guard.as_mut() {
+                if c.try_wait().ok().flatten().is_none() {
+                    return; // already running
+                }
+            }
+            if let Ok(proc) = Command::new("caffeinate")
+                .args(["-s"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                *guard = Some(proc);
+            }
+        } else if let Some(mut c) = guard.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        let Ok(mut guard) = self.child.lock() else { return false };
+        if let Some(c) = guard.as_mut() {
+            if c.try_wait().ok().flatten().is_none() {
+                return true;
+            }
+            *guard = None;
+        }
+        false
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub cfg: Arc<RwLock<Config>>,
@@ -41,6 +90,8 @@ pub struct AppState {
     pub agents: AgentRegistry,
     pub approvals: ApprovalHub,
     pub voice: VoiceEngine,
+    pub keep_awake: KeepAwakeHandle,
+    pub pulse_tx: mpsc::Sender<pulse::PulseTrigger>,
 }
 
 #[derive(Deserialize)]
@@ -85,10 +136,18 @@ struct AiplugRemoveReq {
     provider: String,
 }
 
+#[derive(Deserialize, Default)]
+struct CreateConvReq {
+    #[serde(default)]
+    kind: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct AdvancedSettingsReq {
     #[serde(default)]
-    system_prompt: String,
+    system_prompt: Option<String>,
+    #[serde(default)]
+    keep_awake: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -162,17 +221,30 @@ pub fn build_router(state: AppState) -> Router {
         .route("/healthz", get(|| async { Json(json!({ "ok": true })) }))
         .route(
             "/api/conversations",
-            get(|| async {
+            get(|State(st): State<AppState>| async move {
                 let mut list = conversations::list_conversations().unwrap_or_default();
-                if !list.iter().any(|c| !c.archived) {
-                    if let Ok(c) = conversations::create_conversation(Some("New conversation")) {
-                        list.push(conversations::ConversationMeta {
-                            id: c.id,
-                            title: c.title,
-                            updated_at: c.updated_at,
-                            turn_count: 0,
-                            archived: false,
-                        });
+                if !list.iter().any(|c| !c.archived && c.kind == "chat") {
+                    let cfg = st.cfg.read().await.clone();
+                    let greeting = cfg.initial_greeting();
+                    if let Ok(c) = conversations::create_conversation(
+                        Some("New conversation"),
+                        "chat",
+                        Some(&greeting),
+                    ) {
+                        list.insert(
+                            0,
+                            conversations::ConversationMeta {
+                                id: c.id,
+                                title: c.title,
+                                kind: c.kind,
+                                updated_at: c.updated_at,
+                                turn_count: c.turns.len(),
+                                user_turns: 0,
+                                archived: false,
+                                has_summary: false,
+                                needs_summary: false,
+                            },
+                        );
                     }
                 }
                 Json(list)
@@ -180,8 +252,17 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/conversations",
-            post(|| async {
-                match conversations::create_conversation(Some("New conversation")) {
+            post(|State(st): State<AppState>, body: Option<Json<CreateConvReq>>| async move {
+                let kind = body
+                    .and_then(|Json(b)| b.kind)
+                    .unwrap_or_else(|| "chat".to_string());
+                let cfg = st.cfg.read().await.clone();
+                let greeting = if kind == "voice" {
+                    None
+                } else {
+                    Some(cfg.initial_greeting())
+                };
+                match conversations::create_conversation(None, &kind, greeting.as_deref()) {
                     Ok(c) => Json(json!(c)),
                     Err(e) => Json(json!({ "error": e.to_string() })),
                 }
@@ -266,9 +347,11 @@ pub fn build_router(state: AppState) -> Router {
                 Json(json!({
                     "onboarded": cfg.onboarded,
                     "user_name": cfg.user_name,
-                    "monitor_name": cfg.monitor_name,
+                    "monitor_name": cfg.effective_monitor_name(),
                     "default_language": cfg.default_language,
                     "wake_phrase": cfg.wake_phrase,
+                    "keep_awake": cfg.keep_awake,
+                    "keep_awake_active": st.keep_awake.is_active(),
                     "system_prompt": cfg.system_prompt.clone().unwrap_or_default(),
                     "default_system_prompt": DEFAULT_SYSTEM_PROMPT,
                     "tool_catalog": tool_catalog,
@@ -434,12 +517,19 @@ pub fn build_router(state: AppState) -> Router {
             "/api/settings/advanced",
             post(|State(st): State<AppState>, Json(req): Json<AdvancedSettingsReq>| async move {
                 let mut disk_cfg = load_config().unwrap_or_default();
-                let trimmed = req.system_prompt.trim().to_string();
-                disk_cfg.system_prompt = if trimmed.is_empty() || trimmed == DEFAULT_SYSTEM_PROMPT.trim() {
-                    None
-                } else {
-                    Some(trimmed)
-                };
+                if let Some(prompt_raw) = req.system_prompt {
+                    let trimmed = prompt_raw.trim().to_string();
+                    disk_cfg.system_prompt =
+                        if trimmed.is_empty() || trimmed == DEFAULT_SYSTEM_PROMPT.trim() {
+                            None
+                        } else {
+                            Some(trimmed)
+                        };
+                }
+                if let Some(awake) = req.keep_awake {
+                    disk_cfg.keep_awake = awake;
+                    st.keep_awake.set(awake);
+                }
                 let _ = save_config(&disk_cfg);
                 {
                     let mut g = st.cfg.write().await;
@@ -449,7 +539,10 @@ pub fn build_router(state: AppState) -> Router {
                     let mut ag = st.agent.lock().await;
                     let _ = ag.update_config(disk_cfg);
                 }
-                Json(json!({ "ok": true }))
+                Json(json!({
+                    "ok": true,
+                    "keep_awake": st.keep_awake.is_active(),
+                }))
             }),
         )
         .route(
@@ -499,7 +592,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/agents",
             post(|State(st): State<AppState>, Json(req): Json<SpawnAgentReq>| async move {
                 let cfg = st.cfg.read().await.clone();
-                let rec = st.agents.spawn_worker(cfg, req.name, req.role, req.task).await;
+                let rec = st
+                    .agents
+                    .spawn_worker(cfg, req.name, req.role, req.task, true)
+                    .await;
                 Json(rec)
             }),
         )
@@ -568,8 +664,45 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/schedules",
             get(|| async {
+                let _ = pulse::ensure_system_jobs();
                 let st = pulse::load_state().unwrap_or_default();
-                Json(st)
+                let logs = pulse::list_logs(40).unwrap_or_default();
+                Json(json!({
+                    "jobs": st.jobs,
+                    "logs": logs,
+                }))
+            }),
+        )
+        .route(
+            "/api/schedules/{id}/run",
+            post(|State(st): State<AppState>, Path(id): Path<String>| async move {
+                let state = pulse::load_state().unwrap_or_default();
+                if let Some(job) = state.jobs.into_iter().find(|j| j.id == id) {
+                    let task_label = job
+                        .prompt
+                        .as_deref()
+                        .or(job.command.as_deref())
+                        .unwrap_or(&job.id)
+                        .chars()
+                        .take(96)
+                        .collect();
+                    let prompt = format!(
+                        "[Pulse:{}] task: {}",
+                        job.id,
+                        job.prompt.unwrap_or_default()
+                    );
+                    let _ = st
+                        .pulse_tx
+                        .send(pulse::PulseTrigger {
+                            job_id: job.id,
+                            system: job.system,
+                            task_label,
+                            prompt,
+                        })
+                        .await;
+                    return Json(json!({ "triggered": true }));
+                }
+                Json(json!({ "triggered": false }))
             }),
         )
         .route(

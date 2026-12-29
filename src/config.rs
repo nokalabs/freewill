@@ -22,6 +22,7 @@ pub struct Config {
     pub max_context_tokens: usize,
     pub rebirth_threshold_pct: usize,
     pub schedule_interval_secs: u64,
+    pub keep_awake: bool,
     pub auto_speak_macos: bool,
     pub voice_id: String,
     pub tts_speed: f32,
@@ -71,6 +72,7 @@ impl Default for Config {
             max_context_tokens: 32_000,
             rebirth_threshold_pct: 80,
             schedule_interval_secs: 30,
+            keep_awake: false,
             auto_speak_macos: false,
             voice_id: String::new(),
             tts_speed: 1.0,
@@ -79,6 +81,46 @@ impl Default for Config {
             whisper_model_path: None,
             telegram: TelegramConfig::default(),
             mcp_servers: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Returns the user's chosen Monitor name, falling back to "Will" only if unset.
+    pub fn effective_monitor_name(&self) -> &str {
+        let trimmed = self.monitor_name.trim();
+        if trimmed.is_empty() {
+            "Will"
+        } else {
+            trimmed
+        }
+    }
+
+    pub fn initial_greeting(&self) -> String {
+        let user = self.user_name.trim();
+        let mon = self.effective_monitor_name();
+        match self.default_language.as_str() {
+            "hi" => {
+                if user.is_empty() {
+                    format!("नमस्ते, मैं {mon} हूँ। आज किस चीज़ पर काम करना है?")
+                } else {
+                    format!("नमस्ते {user}, मैं {mon} हूँ। आज क्या प्लान है?")
+                }
+            }
+            "en" => {
+                if user.is_empty() {
+                    format!("Hey, I'm {mon}. What are we working on today?")
+                } else {
+                    format!("Hey {user}, I'm {mon}. What are we working on today?")
+                }
+            }
+            _ => {
+                if user.is_empty() {
+                    format!("Hey, I'm {mon}. What are we working on today?")
+                } else {
+                    format!("Hey {user}, {mon} here. What are we working on today?")
+                }
+            }
         }
     }
 }

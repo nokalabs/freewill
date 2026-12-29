@@ -2,14 +2,15 @@ use crate::config::home_dir;
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::process::Command;
 use std::sync::Arc;
 use tokio::sync::mpsc::Sender;
 use tokio::time::{interval, Duration};
 
-/// Autonomic background job (distilled from memoryblock's PulseEngine).
-/// Runs on interval or 5-field cron WITHOUT invoking the LLM unless `alert_agent` is true.
+/// Autonomic heartbeat schedule checked by Pulse.
+/// When a schedule comes due, Pulse wakes Monitor and hands over the task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PulseJob {
     pub id: String,
@@ -17,6 +18,8 @@ pub struct PulseJob {
     pub command: Option<String>,
     pub prompt: Option<String>,
     pub alert_agent: bool,
+    #[serde(default)]
+    pub system: bool,
     pub last_run: Option<DateTime<Utc>>,
 }
 
@@ -32,6 +35,27 @@ pub struct PulseState {
     pub jobs: Vec<PulseJob>,
 }
 
+/// Payload emitted by the Pulse heartbeat loop to wake Monitor.
+#[derive(Debug, Clone)]
+pub struct PulseTrigger {
+    pub job_id: String,
+    pub system: bool,
+    pub task_label: String,
+    pub prompt: String,
+}
+
+/// Immutable system-level audit record of a Pulse wake-up.
+/// Written strictly by the Rust runtime (never writable/editable by Monitor).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PulseLogEntry {
+    pub timestamp: DateTime<Utc>,
+    pub job_id: String,
+    pub system: bool,
+    pub task: String,
+    pub tools_used: Vec<String>,
+    pub summary: String,
+}
+
 pub fn load_state() -> Result<PulseState> {
     let path = home_dir()?.join("schedules.json");
     if !path.exists() {
@@ -44,6 +68,58 @@ pub fn load_state() -> Result<PulseState> {
 pub fn save_state(state: &PulseState) -> Result<()> {
     let path = home_dir()?.join("schedules.json");
     fs::write(path, serde_json::to_string_pretty(state)?)?;
+    Ok(())
+}
+
+/// Ensures built-in system maintenance schedules exist (conversation sweep & search summarizer).
+/// Seeds `last_run = Some(now)` on creation so they run on schedule instead of firing immediately at boot.
+pub fn ensure_system_jobs() -> Result<()> {
+    let mut state = load_state()?;
+    let now = Utc::now();
+    let mut changed = false;
+
+    if !state.jobs.iter().any(|j| j.id == "system-conversation-sweep") {
+        state.jobs.push(PulseJob {
+            id: "system-conversation-sweep".to_string(),
+            schedule: PulseSchedule::Interval { seconds: 6 * 3600 },
+            command: None,
+            prompt: Some(
+                "System conversation sweep: call `load_tools` with `list_conversations`, `read_conversation`, \
+                 `archive_conversation`, `delete_conversation`, and `set_conversation_kind`. \
+                 Inspect voice and chat threads. Remove broken, empty, or half-started 0-1 turn voice fragments; \
+                 archive old or outdated conversations; promote genuinely valuable voice threads to main chats if appropriate. \
+                 Never alter conversation content and never write to Memory Diary."
+                    .to_string(),
+            ),
+            alert_agent: true,
+            system: true,
+            last_run: Some(now),
+        });
+        changed = true;
+    }
+
+    if !state.jobs.iter().any(|j| j.id == "system-search-summarize") {
+        state.jobs.push(PulseJob {
+            id: "system-search-summarize".to_string(),
+            schedule: PulseSchedule::Interval { seconds: 2 * 3600 },
+            command: None,
+            prompt: Some(
+                "System search-index summarization: call `load_tools` with `list_conversations`, `read_conversation`, \
+                 and `save_conversation_summary`. Find conversations with `needs_summary: true`, read each one, and save \
+                 a concise 3-5 bullet search summary with key topics, decisions, and entity names via `save_conversation_summary`. \
+                 Never write to Memory Diary."
+                    .to_string(),
+            ),
+            alert_agent: true,
+            system: true,
+            last_run: Some(now),
+        });
+        changed = true;
+    }
+
+    if changed {
+        save_state(&state)?;
+    }
     Ok(())
 }
 
@@ -65,7 +141,34 @@ pub fn remove_job(id: &str) -> Result<bool> {
     Ok(removed)
 }
 
-pub async fn run_loop(tick_secs: u64, alert_tx: Arc<Sender<String>>) {
+/// System-owned append-only Pulse activity log (`~/.freewill/pulse_log.jsonl`).
+pub fn append_log(entry: &PulseLogEntry) -> Result<()> {
+    let path = home_dir()?.join("pulse_log.jsonl");
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{}", serde_json::to_string(entry)?)?;
+    Ok(())
+}
+
+pub fn list_logs(limit: usize) -> Result<Vec<PulseLogEntry>> {
+    let path = home_dir()?.join("pulse_log.jsonl");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(path)?;
+    let mut items: Vec<PulseLogEntry> = raw
+        .lines()
+        .filter_map(|line| serde_json::from_str::<PulseLogEntry>(line).ok())
+        .collect();
+    items.reverse();
+    items.truncate(limit);
+    Ok(items)
+}
+
+pub async fn run_loop(tick_secs: u64, alert_tx: Arc<Sender<PulseTrigger>>) {
+    let _ = ensure_system_jobs();
     let mut ticker = interval(Duration::from_secs(tick_secs.max(10)));
     let mut last_cron_minute: i64 = -1;
 
@@ -107,7 +210,22 @@ pub async fn run_loop(tick_secs: u64, alert_tx: Arc<Sender<String>>) {
             dirty = true;
 
             if job.alert_agent {
-                let _ = alert_tx.send(report).await;
+                let task_label = job
+                    .prompt
+                    .as_deref()
+                    .or(job.command.as_deref())
+                    .unwrap_or(&job.id)
+                    .chars()
+                    .take(96)
+                    .collect();
+                let _ = alert_tx
+                    .send(PulseTrigger {
+                        job_id: job.id.clone(),
+                        system: job.system,
+                        task_label,
+                        prompt: report,
+                    })
+                    .await;
             }
         }
 

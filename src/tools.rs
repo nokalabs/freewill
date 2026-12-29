@@ -1,5 +1,6 @@
 use crate::agents::AgentRegistry;
 use crate::config::{home_dir, Config};
+use crate::conversations;
 use crate::engine::{check_gate, is_safe_command, truncate, GatePolicy};
 use crate::memory;
 use crate::pulse::{self, PulseJob, PulseSchedule};
@@ -30,7 +31,7 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
     ToolCatalogEntry {
         name: "spawn_agent",
         scope: ToolScope::MonitorOnly,
-        summary: "Deploy a dedicated background agent (human name, role, strict task brief) that reports back to Monitor",
+        summary: "Deploy a dedicated background agent named by its role (e.g. 'Search Agent', 'Repo Auditor'); auto-dissolves on completion unless kept alive",
     },
     ToolCatalogEntry {
         name: "list_agents",
@@ -40,12 +41,42 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
     ToolCatalogEntry {
         name: "message_agent",
         scope: ToolScope::MonitorOnly,
-        summary: "Send a follow-up task to a kept-alive idle agent in its existing context",
+        summary: "Send a follow-up task to a kept-alive agent in its existing context",
     },
     ToolCatalogEntry {
         name: "dissolve_agent",
         scope: ToolScope::MonitorOnly,
-        summary: "Stop and dissolve an agent when its work is no longer needed for this conversation",
+        summary: "De-assign and dissolve an agent when its work is no longer needed",
+    },
+    ToolCatalogEntry {
+        name: "rename_conversation",
+        scope: ToolScope::MonitorOnly,
+        summary: "Update the current (or specified) conversation title based on context or user request",
+    },
+    ToolCatalogEntry {
+        name: "list_conversations",
+        scope: ToolScope::MonitorOnly,
+        summary: "List chat and voice conversations with turn counts, archive state, and summary status",
+    },
+    ToolCatalogEntry {
+        name: "archive_conversation",
+        scope: ToolScope::MonitorOnly,
+        summary: "Archive or restore a conversation by ID without altering its messages",
+    },
+    ToolCatalogEntry {
+        name: "delete_conversation",
+        scope: ToolScope::MonitorOnly,
+        summary: "Remove a broken, empty, or half-started conversation by ID",
+    },
+    ToolCatalogEntry {
+        name: "set_conversation_kind",
+        scope: ToolScope::MonitorOnly,
+        summary: "Move a conversation between 'voice' and 'chat' groups (e.g. promote a voice thread)",
+    },
+    ToolCatalogEntry {
+        name: "save_conversation_summary",
+        scope: ToolScope::MonitorOnly,
+        summary: "Store a concise bullet search summary on a conversation for fast future search",
     },
     ToolCatalogEntry {
         name: "memory_add",
@@ -103,6 +134,16 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
         summary: "Remove a Pulse schedule by ID",
     },
     // Shared tools (available on demand to both Monitor and background agents)
+    ToolCatalogEntry {
+        name: "search_knowledge",
+        scope: ToolScope::Shared,
+        summary: "Fast ranked search across Memory Diary and Conversation Search Summaries (auto-falls back to full transcripts)",
+    },
+    ToolCatalogEntry {
+        name: "read_conversation",
+        scope: ToolScope::Shared,
+        summary: "Read the full transcript and search summary of a specific conversation by ID",
+    },
     ToolCatalogEntry {
         name: "memory_list",
         scope: ToolScope::Shared,
@@ -198,6 +239,7 @@ pub fn monitor_core_tools() -> Vec<Value> {
         def_spawn_agent(),
         def_list_agents(),
         def_dissolve_agent(),
+        def_rename_conversation(),
     ]
 }
 
@@ -260,6 +302,14 @@ pub fn definition_by_name(name: &str) -> Option<Value> {
         "message_agent" => Some(def_message_agent()),
         "dissolve_agent" | "stop_agent" => Some(def_dissolve_agent()),
         "report_to_monitor" | "report_to_will" => Some(def_report_to_monitor()),
+        "search_knowledge" => Some(def_search_knowledge()),
+        "read_conversation" => Some(def_read_conversation()),
+        "rename_conversation" => Some(def_rename_conversation()),
+        "list_conversations" => Some(def_list_conversations()),
+        "archive_conversation" => Some(def_archive_conversation()),
+        "delete_conversation" => Some(def_delete_conversation()),
+        "set_conversation_kind" => Some(def_set_conversation_kind()),
+        "save_conversation_summary" => Some(def_save_conversation_summary()),
         "memory_list" => Some(def_memory_list()),
         "memory_read" => Some(def_memory_read()),
         "memory_add" => Some(def_memory_add()),
@@ -286,6 +336,8 @@ pub fn definition_by_name(name: &str) -> Option<Value> {
 
 pub async fn execute_worker_safe_tool(name: &str, args: &Value) -> String {
     match name {
+        "search_knowledge" => tool_search_knowledge(args),
+        "read_conversation" => tool_read_conversation(args),
         "memory_list" => tool_memory_list(),
         "memory_read" => tool_memory_read(args),
         "run_shell" => {
@@ -317,31 +369,40 @@ pub async fn execute_tool(
     gate: &GatePolicy,
     cfg: &Config,
     agents: &AgentRegistry,
+    active_conv_id: Option<&str>,
 ) -> String {
     match name {
         "spawn_agent" => {
-            let agent_name = args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Worker")
-                .to_string();
             let role = args
                 .get("role")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Researcher")
+                .unwrap_or("Research Agent")
                 .to_string();
+            let agent_name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| role.clone());
             let task = args
                 .get("task")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            let auto_dissolve = args
+                .get("auto_dissolve")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
             if task.trim().is_empty() {
                 return "Error: `task` is required".to_string();
             }
-            let rec = agents.spawn_worker(cfg.clone(), agent_name, role, task).await;
+            let rec = agents
+                .spawn_worker(cfg.clone(), agent_name, role, task, auto_dissolve)
+                .await;
             format!(
-                "Spawned background agent `{}` (`{}` — {}). Check progress anytime via `list_agents`.",
-                rec.id, rec.name, rec.role
+                "Deployed agent `{}` (`{}` — {}, auto_dissolve={}). Check progress anytime via `list_agents`.",
+                rec.id, rec.name, rec.role, auto_dissolve
             )
         }
         "list_agents" => {
@@ -360,7 +421,7 @@ pub async fn execute_tool(
                         String::new()
                     } else {
                         format!(
-                            "\n  - Memory suggestions (for Will to decide): {}",
+                            "\n  - Memory suggestions (for Monitor to decide): {}",
                             r.memory_suggestions.join(" | ")
                         )
                     };
@@ -458,6 +519,83 @@ pub async fn execute_tool(
         "mac_system" => tool_mac_system(args, gate).await,
         "mac_personal" => tool_mac_personal(args, gate).await,
         "mac_screen_act" => tool_mac_screen_act(args, gate).await,
+        "search_knowledge" => tool_search_knowledge(args),
+        "read_conversation" => tool_read_conversation(args),
+        "rename_conversation" => {
+            let target_id = args
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "current")
+                .or(active_conv_id)
+                .unwrap_or("");
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if target_id.is_empty() || title.is_empty() {
+                return "Error: active conversation ID and non-empty `title` are required.".to_string();
+            }
+            match conversations::rename_conversation(target_id, title) {
+                Ok(Some(c)) => format!("Renamed conversation `{}` to \"{}\".", c.id, c.title),
+                Ok(None) => format!("Conversation `{target_id}` not found."),
+                Err(e) => format!("Rename error: {e}"),
+            }
+        }
+        "list_conversations" => {
+            let include_archived = args
+                .get("include_archived")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            match conversations::list_conversations() {
+                Ok(list) => {
+                    let filtered: Vec<_> = list
+                        .into_iter()
+                        .filter(|c| include_archived || !c.archived)
+                        .collect();
+                    serde_json::to_string_pretty(&filtered).unwrap_or_else(|_| "[]".to_string())
+                }
+                Err(e) => format!("Error listing conversations: {e}"),
+            }
+        }
+        "archive_conversation" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let archived = args.get("archived").and_then(|v| v.as_bool()).unwrap_or(true);
+            match conversations::set_archived(id, archived) {
+                Ok(true) => format!(
+                    "{} conversation `{id}`.",
+                    if archived { "Archived" } else { "Restored" }
+                ),
+                Ok(false) => format!("Conversation `{id}` not found."),
+                Err(e) => format!("Archive error: {e}"),
+            }
+        }
+        "delete_conversation" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            match conversations::delete_conversation(id) {
+                Ok(true) => format!("Deleted conversation `{id}`."),
+                Ok(false) => format!("Conversation `{id}` not found."),
+                Err(e) => format!("Delete error: {e}"),
+            }
+        }
+        "set_conversation_kind" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("chat");
+            match conversations::set_kind(id, kind) {
+                Ok(true) => format!("Moved conversation `{id}` to `{kind}` group."),
+                Ok(false) => format!("Conversation `{id}` not found."),
+                Err(e) => format!("Move error: {e}"),
+            }
+        }
+        "save_conversation_summary" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if id.is_empty() || summary.is_empty() {
+                return "Error: `id` and `summary` are required.".to_string();
+            }
+            match conversations::set_search_summary(id, summary) {
+                Ok(true) => format!("Saved search summary for `{id}`."),
+                Ok(false) => format!("Conversation `{id}` not found."),
+                Err(e) => format!("Summary error: {e}"),
+            }
+        }
         "memory_list" => tool_memory_list(),
         "memory_read" => tool_memory_read(args),
         "memory_add" => {
@@ -523,6 +661,7 @@ pub async fn execute_tool(
                 command,
                 prompt,
                 alert_agent: true,
+                system: false,
                 last_run: None,
             };
             match pulse::add_job(job) {
@@ -544,6 +683,82 @@ pub async fn execute_tool(
             }
         }
         _ => format!("Unknown tool: {name}"),
+    }
+}
+
+fn tool_search_knowledge(args: &Value) -> String {
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let deep = args.get("deep").and_then(|v| v.as_bool()).unwrap_or(false);
+    if query.is_empty() {
+        return "Error: `query` is required.".to_string();
+    }
+    let terms: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(String::from)
+        .collect();
+
+    let mut all_hits: Vec<conversations::SearchHit> = Vec::new();
+    if let Ok(entries) = memory::list_entries() {
+        for e in entries {
+            let hay = format!("{} {} {} {}", e.date, e.title, e.tags.join(" "), e.content).to_lowercase();
+            let score = conversations::score_terms(&hay, &terms);
+            if score > 0 {
+                all_hits.push(conversations::SearchHit {
+                    source: "memory".to_string(),
+                    id: e.id,
+                    title: e.title,
+                    date: e.date,
+                    score: score + 2,
+                    snippet: e.content.chars().take(240).collect::<String>().replace('\n', " "),
+                });
+            }
+        }
+    }
+    if let Ok(conv_hits) = conversations::search_conversations(query, deep, 8) {
+        all_hits.extend(conv_hits);
+    }
+
+    all_hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.date.cmp(&a.date)));
+    all_hits.truncate(10);
+
+    if all_hits.is_empty() {
+        return format!("No matches found for `{query}` across Memory Diary or conversations.");
+    }
+    all_hits
+        .iter()
+        .map(|h| {
+            format!(
+                "- [{}] `{}` ({}) **{}** (score {}): {}",
+                h.source, h.id, h.date, h.title, h.score, h.snippet
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn tool_read_conversation(args: &Value) -> String {
+    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if id.is_empty() {
+        return "Error: `id` is required.".to_string();
+    }
+    match conversations::load_conversation(id) {
+        Ok(c) => {
+            let mut out = format!(
+                "# {} (`{}`, kind: {}, archived: {})\n",
+                c.title, c.id, c.kind, c.archived
+            );
+            if let Some(sum) = c.search_summary.as_deref().filter(|s| !s.is_empty()) {
+                out.push_str(&format!("\n## Search Summary\n{sum}\n"));
+            }
+            out.push_str("\n## Transcript\n");
+            for t in &c.turns {
+                out.push_str(&format!("- **[{}]**: {}\n", t.role, t.content));
+            }
+            truncate(&out, 9000)
+        }
+        Err(e) => format!("Could not read conversation `{id}`: {e}"),
     }
 }
 
@@ -966,15 +1181,128 @@ fn expand_tilde(path: &str) -> String {
 fn def_spawn_agent() -> Value {
     json!({
         "name": "spawn_agent",
-        "description": "Hand a dedicated task to a background agent that works while you keep talking to the user. Spawn several at once for independent tasks and stop them when no longer needed. Give each a short human first name (e.g. Maya, Arjun, Zoya) and a role. Each agent reports back to you in one line; the user sees them in the Active agents window.",
+        "description": "Deploy a dedicated background agent named after its role (e.g. 'Search Agent', 'Repo Auditor', 'Web Researcher'). Agents talk only to Monitor and report back in one line. Set `auto_dissolve: true` (default) so one-shot agents self-dissolve upon completion, or `false` to keep the agent alive for follow-ups.",
         "parameters": {
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "Short human first name, e.g. 'Maya'" },
-                "role": { "type": "string", "description": "2-5 word role title, e.g. 'GitHub & Web Researcher'" },
-                "task": { "type": "string", "description": "Complete task brief and expected output" }
+                "name": { "type": "string", "description": "Role-based display name, e.g. 'Search Agent' or 'Repo Auditor'" },
+                "role": { "type": "string", "description": "2-4 word role title, e.g. 'Memory & Chat Search'" },
+                "task": { "type": "string", "description": "Strict task brief and expected concise answer" },
+                "auto_dissolve": { "type": "boolean", "description": "If true (default), agent self-dissolves once it reports its answer to Monitor; if false, stays Idle until Monitor dissolves it." }
             },
             "required": ["name", "role", "task"]
+        }
+    })
+}
+
+fn def_search_knowledge() -> Value {
+    json!({
+        "name": "search_knowledge",
+        "description": "Fast ranked search across Memory Diary entries and Conversation Search Summaries, automatically falling back to full conversation transcripts when summaries have few matches (or when deep=true).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": { "type": "string", "description": "Keywords, topic, project name, or question terms" },
+                "deep": { "type": "boolean", "description": "Force scanning full transcripts in addition to summaries" }
+            },
+            "required": ["query"]
+        }
+    })
+}
+
+fn def_read_conversation() -> Value {
+    json!({
+        "name": "read_conversation",
+        "description": "Read the full transcript and search summary of a specific conversation by ID.",
+        "parameters": {
+            "type": "object",
+            "properties": { "id": { "type": "string" } },
+            "required": ["id"]
+        }
+    })
+}
+
+fn def_rename_conversation() -> Value {
+    json!({
+        "name": "rename_conversation",
+        "description": "Set or update the conversation title based on context or user request. Omit `id` (or pass 'current') to rename the active conversation.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "Optional conversation ID (defaults to active conversation)" },
+                "title": { "type": "string", "description": "Short, clear 2-6 word title" }
+            },
+            "required": ["title"]
+        }
+    })
+}
+
+fn def_list_conversations() -> Value {
+    json!({
+        "name": "list_conversations",
+        "description": "List conversations (chat and voice groups) with turn counts, archive state, and whether a search summary is needed.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "include_archived": { "type": "boolean" }
+            }
+        }
+    })
+}
+
+fn def_archive_conversation() -> Value {
+    json!({
+        "name": "archive_conversation",
+        "description": "Archive (or restore) a conversation by ID without altering its turns.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "archived": { "type": "boolean", "description": "Defaults to true" }
+            },
+            "required": ["id"]
+        }
+    })
+}
+
+fn def_delete_conversation() -> Value {
+    json!({
+        "name": "delete_conversation",
+        "description": "Permanently remove a broken, empty, or half-started conversation by ID.",
+        "parameters": {
+            "type": "object",
+            "properties": { "id": { "type": "string" } },
+            "required": ["id"]
+        }
+    })
+}
+
+fn def_set_conversation_kind() -> Value {
+    json!({
+        "name": "set_conversation_kind",
+        "description": "Move a conversation between 'voice' and 'chat' groups (e.g. promote a useful voice thread to 'chat').",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "kind": { "type": "string", "enum": ["chat", "voice"] }
+            },
+            "required": ["id", "kind"]
+        }
+    })
+}
+
+fn def_save_conversation_summary() -> Value {
+    json!({
+        "name": "save_conversation_summary",
+        "description": "Save a concise bullet-point search summary on a conversation so future Search Agents can find facts without reading full transcripts.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string" },
+                "summary": { "type": "string", "description": "3-5 crisp bullet points covering topics, decisions, people, and keywords" }
+            },
+            "required": ["id", "summary"]
         }
     })
 }

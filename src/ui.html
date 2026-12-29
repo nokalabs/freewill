@@ -179,6 +179,31 @@
     .conv-tab:hover .conv-del { opacity: 0.75; }
     .conv-del:hover { opacity: 1 !important; color: var(--fg); }
 
+    details.voice-group { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--divider); }
+    details.voice-group > summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 540;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    details.voice-group > summary::-webkit-details-marker { display: none; }
+    details.voice-group > summary:hover { color: var(--fg); }
+    .pulse-log-row {
+      padding: 9px 12px;
+      border-radius: 9px;
+      background: rgba(255, 255, 255, 0.03);
+      margin-bottom: 6px;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .pulse-log-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; margin-bottom: 3px; font-variant-numeric: tabular-nums; }
+    .pulse-log-tools { font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-top: 3px; }
+
     .side-footer {
       padding-top: 8px;
       border-top: 1px solid var(--divider);
@@ -766,7 +791,7 @@
             <div class="field-group">
               <label class="field-label" for="obMonitorName">What would you like to call your Monitor?</label>
               <input id="obMonitorName" class="field" value="Will" placeholder="e.g. Will" />
-              <span id="obWakePreview" style="font-size:12px;color:var(--muted);margin-left:2px">Voice trigger: "hey will"</span>
+              <span id="obWakePreview" style="font-size:12px;color:var(--muted);margin-left:2px">Voice triggers: "Hey Will" or "Will"</span>
             </div>
             <div class="field-group">
               <label class="field-label" for="obUserName">What should it call you?</label>
@@ -894,6 +919,8 @@
       monitor_name: 'Will',
       default_language: 'hinglish',
       wake_phrase: 'hey will',
+      keep_awake: false,
+      keep_awake_active: false,
       system_prompt: '',
       default_system_prompt: '',
       tool_catalog: [],
@@ -904,6 +931,7 @@
       aiplug: {},
       voices: []
     };
+    // Default Monitor name is "Will" only if user has not picked one during onboarding.
     const monitorName = () => (runtime.monitor_name && runtime.monitor_name.trim()) ? runtime.monitor_name.trim() : 'Will';
 
     let conversations = [];
@@ -922,22 +950,32 @@
       const r = await fetch('/api/conversations');
       if (!r.ok) return;
       conversations = (await r.json()).filter((c) => !c.archived);
+      const chats = conversations.filter((c) => (c.kind || 'chat') !== 'voice');
       if (selectId) {
         currentConvId = selectId;
       } else if (!currentConvId || !conversations.some(c => c.id === currentConvId)) {
-        currentConvId = conversations[0]?.id || null;
+        currentConvId = (chats[0] || conversations[0])?.id || null;
       }
       renderConversationSidebar();
       if (currentConvId) await openConversation(currentConvId, false);
     }
 
     function renderConversationSidebar() {
-      convListEl.innerHTML = conversations.map((c) => `
+      const chats = conversations.filter((c) => (c.kind || 'chat') !== 'voice');
+      const voices = conversations.filter((c) => c.kind === 'voice');
+      const renderItem = (c) => `
         <div class="conv-tab ${c.id === currentConvId ? 'active' : ''}" data-cid="${escapeHtml(c.id)}">
-          <span class="conv-title">${escapeHtml(c.title || 'New conversation')}</span>
+          <span class="conv-title">${escapeHtml(c.title || (c.kind === 'voice' ? 'Voice session' : 'New conversation'))}</span>
           <button class="conv-del" type="button" data-delcid="${escapeHtml(c.id)}" title="Archive" aria-label="Archive conversation"><svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg></button>
-        </div>
-      `).join('');
+        </div>`;
+
+      const voiceSection = voices.length ? `
+        <details class="voice-group" ${voices.some((v) => v.id === currentConvId) ? 'open' : ''}>
+          <summary><span>Voice sessions</span><span>${voices.length}</span></summary>
+          <div>${voices.map(renderItem).join('')}</div>
+        </details>` : '';
+
+      convListEl.innerHTML = chats.map(renderItem).join('') + voiceSection;
 
       convListEl.querySelectorAll('[data-cid]').forEach((row) => {
         row.onclick = (e) => {
@@ -1164,8 +1202,12 @@
       await interruptEverything();
       if (speakReply) ensurePlaybackContext();
 
-      if (!isHudMode && !currentConvId) {
-        const cr = await fetch('/api/conversations', { method: 'POST' });
+      if (!currentConvId) {
+        const cr = await fetch('/api/conversations', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: isHudMode ? 'voice' : 'chat' })
+        });
         const created = await cr.json();
         currentConvId = created.id;
       }
@@ -1364,15 +1406,18 @@
         }
         if (!liveMode && wakeStandby) {
           const lower = text.toLowerCase();
-          const phrase = (runtime.wake_phrase || 'hey will').toLowerCase();
-          if (!lower.includes(phrase) && !lower.includes('hey will') && !lower.includes('freewill')) return;
+          const monLow = monitorName().toLowerCase();
+          const customPhrase = (runtime.wake_phrase || ('hey ' + monLow)).toLowerCase();
+          const escMon = monLow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const escPhrase = customPhrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const wordRe = new RegExp(`\\b(${escPhrase}|hey\\s+${escMon}|${escMon}|freewill)\\b`, 'i');
+          if (!wordRe.test(lower)) return;
           if (!runtime.voice_ready) {
             openSettingsTab('voice');
             return;
           }
           await startLive();
-          const esc = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const stripped = text.replace(new RegExp('^.*?(' + esc + '|hey will|freewill)[,:\\s]*', 'i'), '').trim();
+          const stripped = text.replace(new RegExp(`^.*?\\b(${escPhrase}|hey\\s+${escMon}|${escMon}|freewill)\\b[,:\\s]*`, 'i'), '').trim();
           await sendPrompt(stripped || 'Hey, I am listening.', true);
           return;
         }
@@ -1424,6 +1469,7 @@
 
     async function stopLive() {
       liveMode = false;
+      if (isHudMode) currentConvId = null;
       if (liveBtn) liveBtn.classList.remove('active');
       if (inlineWaveWrap) inlineWaveWrap.classList.remove('visible');
       await interruptEverything();
@@ -1476,7 +1522,7 @@
       langSel.value = runtime.default_language || 'hinglish';
       const syncPreview = () => {
         const n = monIn.value.trim() || 'Will';
-        prev.textContent = `Voice trigger: "hey ${n.toLowerCase()}"`;
+        prev.textContent = `Voice triggers: "Hey ${n}" or "${n}"`;
       };
       monIn.oninput = syncPreview;
       syncPreview();
@@ -1609,7 +1655,7 @@
               </div>
               <div class="field-group">
                 <label class="field-label" for="newMemContent">Summary</label>
-                <textarea id="newMemContent" class="field" style="min-height:92px;font-family:var(--font-sans);font-size:13px" placeholder="Concise note Will should remember…"></textarea>
+                <textarea id="newMemContent" class="field" style="min-height:92px;font-family:var(--font-sans);font-size:13px" placeholder="Concise note for Monitor to remember…"></textarea>
               </div>
               <div class="field-group">
                 <label class="field-label" for="newMemTags">Tags (comma-separated, optional)</label>
@@ -1672,7 +1718,7 @@
               <div class="md" style="margin-top:8px;color:var(--fg)">${renderMarkdown(e.content)}</div>
               ${tagsHtml}
             </div>`;
-        }).join('') : `<div class="empty-line">Will's memory diary is empty. Will automatically records dated entries for key decisions and plans, or you can add one above.</div>`;
+        }).join('') : `<div class="empty-line">Memory diary is empty. Monitor automatically records dated entries for key decisions and plans, or you can add one above.</div>`;
 
         body.innerHTML = `
           <div class="prov-toolbar">
@@ -1769,22 +1815,59 @@
         });
       } else {
         const r = await fetch('/api/schedules');
-        const jobs = (r.ok ? await r.json() : { jobs: [] }).jobs || [];
-        if (!jobs.length) {
-          body.innerHTML = `<div class="empty-line">No schedules yet. Ask Freewill in chat to remind you or check something on a repeat.</div>`;
-          return;
-        }
-        body.innerHTML = jobs.map((j) => {
-          const when = j.schedule?.kind === 'cron' ? `Cron ${j.schedule.expr}` : `Every ${j.schedule?.seconds || 0}s`;
-          return `
+        const data = r.ok ? await r.json() : { jobs: [], logs: [] };
+        const jobs = data.jobs || [];
+        const logs = data.logs || [];
+
+        const fmtWhen = (j) => {
+          if (j.schedule?.kind === 'cron') return `Cron ${j.schedule.expr}`;
+          const s = j.schedule?.seconds || 0;
+          if (s >= 3600 && s % 3600 === 0) return `Every ${s / 3600}h`;
+          if (s >= 60 && s % 60 === 0) return `Every ${s / 60}m`;
+          return `Every ${s}s`;
+        };
+
+        const jobsHtml = jobs.length ? jobs.map((j) => `
           <div class="panel-block">
             <div class="panel-row">
-              <span class="panel-title">${escapeHtml(oneLine(j.prompt || j.command || j.id, 60))}</span>
-              <button class="flat-btn" data-delsched="${escapeHtml(j.id)}" type="button">Remove</button>
+              <span style="display:flex;align-items:center;gap:8px;min-width:0">
+                <span class="panel-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(j.id)}</span>
+                ${j.system ? `<span class="tag">System</span>` : ''}
+              </span>
+              <span style="display:flex;gap:6px;flex-shrink:0">
+                <button class="flat-btn" data-runsched="${escapeHtml(j.id)}" type="button">Run now</button>
+                ${j.system ? '' : `<button class="flat-btn" data-delsched="${escapeHtml(j.id)}" type="button">Remove</button>`}
+              </span>
             </div>
-            <div style="font-size:12px;margin-top:4px">${escapeHtml(when)}</div>
-          </div>`;
-        }).join('');
+            <div style="font-size:12px;margin-top:5px;color:var(--fg)">${escapeHtml(oneLine(j.prompt || j.command || j.id, 120))}</div>
+            <div style="font-size:11.5px;margin-top:4px;color:var(--muted)">${escapeHtml(fmtWhen(j))}${j.last_run ? ` · last run ${ago(j.last_run)} ago` : ''}</div>
+          </div>`).join('') : `<div class="panel-block">No schedules yet. Ask Monitor in chat to schedule reminders or recurring checks.</div>`;
+
+        const logsHtml = logs.length ? logs.map((l) => {
+          const dt = new Date(l.timestamp).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+          const toolsText = (l.tools_used && l.tools_used.length) ? l.tools_used.join(', ') : 'no tools';
+          return `
+            <div class="pulse-log-row">
+              <div class="pulse-log-meta">
+                <span>${escapeHtml(dt)} · <strong>${escapeHtml(l.job_id)}</strong>${l.system ? ' (system)' : ''}</span>
+                <span>${escapeHtml(toolsText)}</span>
+              </div>
+              <div style="color:var(--fg)">${escapeHtml(l.summary)}</div>
+            </div>`;
+        }).join('') : `<div class="panel-block" style="font-size:12px">No Pulse wake-ups recorded yet. System activity logs are written automatically whenever Pulse wakes Monitor.</div>`;
+
+        body.innerHTML = `
+          <div class="section-label" style="margin-top:0">Scheduled Heartbeats</div>
+          ${jobsHtml}
+          <div class="section-label">System Activity Log (read-only)</div>
+          ${logsHtml}`;
+
+        body.querySelectorAll('[data-runsched]').forEach((b) => b.onclick = async () => {
+          b.disabled = true;
+          b.textContent = 'Running…';
+          await fetch('/api/schedules/' + encodeURIComponent(b.dataset.runsched) + '/run', { method: 'POST' });
+          setTimeout(() => renderLibraryView(), 1800);
+        });
         body.querySelectorAll('[data-delsched]').forEach((b) => b.onclick = async () => {
           await fetch('/api/schedules/' + encodeURIComponent(b.dataset.delsched), { method: 'DELETE' });
           renderLibraryView();
@@ -2365,7 +2448,7 @@
         </div>
         <div class="panel-block">
           <div class="setting-text">Hands-free voice
-            <small>Press Option + Space anywhere (or say "Hey Will") to talk. The wave appears at the bottom left and fades when your pointer goes near it.</small>
+            <small>Press Option + Space anywhere (or say "Hey ${escapeHtml(monitorName())}" / "${escapeHtml(monitorName())}") to talk. The floating Monitor wave appears at the bottom left and fades when your pointer goes near it.</small>
           </div>
         </div>`;
       document.getElementById('permAuto').onchange = async (e) => {
@@ -2378,16 +2461,29 @@
       };
     }
 
-    /* ---------------- Settings: Advanced (Expandable System Prompt & Lazy Tool Directory) ---------------- */
+    /* ---------------- Settings: Advanced (Keep Mac Awake, System Prompt & Lazy Tool Directory) ---------------- */
     function renderAdvancedTab() {
       const currentPrompt = (runtime.system_prompt && runtime.system_prompt.trim())
         ? runtime.system_prompt
         : (runtime.default_system_prompt || '');
       const isCustom = !!(runtime.system_prompt && runtime.system_prompt.trim());
+      const awakeOn = !!runtime.keep_awake;
       const catalog = runtime.tool_catalog || [];
       const scopeLabel = (s) => s === 'monitor' ? 'Monitor only' : (s === 'agent' ? 'Agent only' : 'Shared');
 
       stBody.innerHTML = `
+        <div class="panel-block">
+          <div class="setting-row">
+            <span style="display:flex;align-items:center;gap:10px">
+              <span class="status-dot ${awakeOn ? 'ok' : ''}">${awakeOn ? CHECK_SVG : ''}</span>
+              <div class="setting-text">Keep Mac awake when lid closed (AC power)
+                <small>Runs macOS <code>caffeinate -s</code> while Freewill is open so Monitor stays reachable on Telegram &amp; Pulse when plugged in. Avoid closing the lid inside a bag.</small>
+              </div>
+            </span>
+            <input id="advKeepAwake" class="toggle" type="checkbox" role="switch" aria-label="Keep Mac awake when lid closed" ${awakeOn ? 'checked' : ''} />
+          </div>
+        </div>
+
         <details class="provider">
           <summary>
             <span class="status-dot ok">${CHECK_SVG}</span>
@@ -2435,6 +2531,14 @@
         </details>
       `;
 
+      document.getElementById('advKeepAwake').onchange = async (e) => {
+        await fetch('/api/settings/advanced', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ keep_awake: e.target.checked })
+        });
+        await loadRuntime();
+        renderAdvancedTab();
+      };
       document.getElementById('advResetBtn').onclick = async () => {
         document.getElementById('advPrompt').value = runtime.default_system_prompt || '';
         await fetch('/api/settings/advanced', {

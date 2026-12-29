@@ -204,7 +204,7 @@ pub fn delete_entry(id: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Compact index of Will's diary entries injected into the system prompt so Will knows
+/// Compact index of Monitor's diary entries injected into the system prompt so Monitor knows
 /// what exists and can call `memory_read` on demand without bloating every turn.
 pub fn diary_index_for_prompt(limit: usize) -> String {
     let entries = list_entries().unwrap_or_default();

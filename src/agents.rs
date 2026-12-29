@@ -34,13 +34,15 @@ pub struct AgentRecord {
     pub finished_at: Option<DateTime<Utc>>,
     pub output: String,
     #[serde(default)]
+    pub auto_dissolve: bool,
+    #[serde(default)]
     pub memory_suggestions: Vec<String>,
 }
 
-/// Background agents managed exclusively by Will.
-/// Agents work only on their assigned task, report back to Will in one line,
-/// may read memories and suggest diary entries (never write memory directly),
-/// and stay alive (`Idle`) until Will dissolves them or assigns a follow-up.
+/// Background agents managed exclusively by Monitor.
+/// Agents are named by their role, work strictly on their assigned task, report back to Monitor
+/// in one line, may read memories and suggest diary entries (never write memory directly),
+/// and either self-dissolve when done (`auto_dissolve: true`) or stay `Idle` until Monitor dissolves them.
 #[derive(Clone)]
 pub struct AgentRegistry {
     next_id: Arc<AtomicU64>,
@@ -82,6 +84,7 @@ impl AgentRegistry {
         name: String,
         role: String,
         task: String,
+        auto_dissolve: bool,
     ) -> AgentRecord {
         let num = self.next_id.fetch_add(1, Ordering::Relaxed);
         let id = format!("agent-{num}");
@@ -96,6 +99,7 @@ impl AgentRegistry {
             started_at: Utc::now(),
             finished_at: None,
             output: String::new(),
+            auto_dissolve,
             memory_suggestions: Vec::new(),
         };
 
@@ -104,19 +108,15 @@ impl AgentRegistry {
             guard.push(rec.clone());
         }
 
-        let monitor = if cfg.monitor_name.trim().is_empty() {
-            "Will"
-        } else {
-            cfg.monitor_name.trim()
-        };
+        let monitor = cfg.effective_monitor_name();
         let diary_index = memory::diary_index_for_prompt(16);
         let tool_dir = tools::catalog_for_agent();
         let sys = format!(
             "You are `{name}` (Role: {role}), a dedicated background agent deployed by {monitor} (the Monitor) inside Freewill.\n\
              Rules:\n\
-             - Talk ONLY to {monitor} (Monitor); never address the user directly or send messages/notifications.\n\
-             - Focus strictly on the exact task Monitor gave you.\n\
-             - Call `report_to_monitor` with a crisp one-line progress update as you work. If you discover a lasting fact or decision worth saving, pass it in `memory_suggestion`—Monitor decides whether to save it in memory.\n\
+             - Talk ONLY to Monitor ({monitor}); never address the user directly or send messages/notifications.\n\
+             - Focus strictly on the exact task Monitor gave you and return a crisp, direct answer.\n\
+             - Call `report_to_monitor` with a concise one-line progress update as you work. If you discover a lasting fact or decision worth saving, pass it in `memory_suggestion`—Monitor decides whether to save it.\n\
              - Only `load_tools` and `report_to_monitor` are preloaded. Call `load_tools` first whenever you need any tool below.\n\n\
              ## Permitted Agent Tool Directory\n{tool_dir}\n\n\
              ## Monitor's Memory Index (read-only via `memory_read`)\n{diary_index}"
@@ -284,11 +284,32 @@ impl AgentRegistry {
                     });
 
                     if tool_calls.is_empty() {
-                        self.histories.lock().await.insert(id.clone(), messages);
-                        self.loaded_tools.lock().await.insert(id.clone(), loaded);
+                        let should_vanish = {
+                            let guard = self.records.lock().await;
+                            guard
+                                .iter()
+                                .find(|r| r.id == id)
+                                .map(|r| r.auto_dissolve)
+                                .unwrap_or(true)
+                        };
+                        if should_vanish {
+                            self.histories.lock().await.remove(&id);
+                            self.loaded_tools.lock().await.remove(&id);
+                        } else {
+                            self.histories.lock().await.insert(id.clone(), messages);
+                            self.loaded_tools.lock().await.insert(id.clone(), loaded);
+                        }
                         self.update_record(&id, |r| {
-                            r.status = AgentStatus::Idle;
-                            r.current_step = format!("Ready: {}", first_line(&content));
+                            r.status = if should_vanish {
+                                AgentStatus::Dissolved
+                            } else {
+                                AgentStatus::Idle
+                            };
+                            r.current_step = format!(
+                                "{}: {}",
+                                if should_vanish { "Done" } else { "Ready" },
+                                first_line(&content)
+                            );
                             r.finished_at = Some(Utc::now());
                             r.output = content;
                         })
@@ -450,7 +471,9 @@ fn describe_tool(name: &str, raw_args: &str) -> String {
         "web_fetch" => with("Reading", pick(&["url"])),
         "read_file" => with("Reading", pick(&["path"])),
         "search_files" => with("Looking through files for", pick(&["pattern", "query"])),
-        "memory_list" => "Scanning Will's memory index".to_string(),
+        "search_knowledge" => with("Searching memories & chats for", pick(&["query"])),
+        "read_conversation" => with("Reading conversation", pick(&["id"])),
+        "memory_list" => "Scanning Monitor's memory index".to_string(),
         "memory_read" => with("Reading memory", pick(&["id"])),
         "github_cli" => with("Checking GitHub:", pick(&["args", "command"])),
         "mac_screen_see" => "Looking at the screen".to_string(),

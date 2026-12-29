@@ -14,11 +14,13 @@ mod voice;
 
 use agents::AgentRegistry;
 use anyhow::Result;
-use channels::AppState;
+use channels::{AppState, KeepAwakeHandle};
+use chrono::Utc;
 use clap::{Parser, Subcommand};
 use engine::{AgentSession, GatePolicy};
 use gatekeeper::ApprovalHub;
 use hardware::SystemProfile;
+use pulse::{PulseLogEntry, PulseTrigger};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -202,24 +204,49 @@ async fn main() -> Result<()> {
 
             let agents = AgentRegistry::new();
             let approvals = ApprovalHub::new(trusted);
+            let keep_awake = KeepAwakeHandle::new();
+            keep_awake.set(cfg.keep_awake);
+
             let shared = Arc::new(Mutex::new(AgentSession::new(
                 cfg.clone(),
                 voice.clone(),
                 agents.clone(),
             )?));
 
-            let (alert_tx, mut alert_rx) = mpsc::channel::<String>(32);
-            tokio::spawn(pulse::run_loop(tick_secs, Arc::new(alert_tx)));
+            let cfg_lock = Arc::new(RwLock::new(cfg.clone()));
 
-            let sched_agent = Arc::clone(&shared);
+            let (alert_tx, mut alert_rx) = mpsc::channel::<PulseTrigger>(32);
+            tokio::spawn(pulse::run_loop(tick_secs, Arc::new(alert_tx.clone())));
+
+            let sched_cfg = Arc::clone(&cfg_lock);
+            let sched_voice = voice.clone();
+            let sched_agents = agents.clone();
             let sched_approvals = approvals.clone();
             tokio::spawn(async move {
-                let policy = GatePolicy::AsyncQueue(sched_approvals);
-                while let Some(alert) = alert_rx.recv().await {
-                    let mut guard = sched_agent.lock().await;
-                    if let Ok(reply) = guard.turn(&alert, &policy, false).await {
-                        println!("\n[Schedule] {reply}");
-                    }
+                while let Some(trigger) = alert_rx.recv().await {
+                    let cur_cfg = sched_cfg.read().await.clone();
+                    let policy = if trigger.system {
+                        GatePolicy::TrustedAutopilot
+                    } else {
+                        GatePolicy::AsyncQueue(sched_approvals.clone())
+                    };
+                    let (tools_used, summary) = engine::run_isolated_pulse_task(
+                        cur_cfg,
+                        sched_voice.clone(),
+                        sched_agents.clone(),
+                        policy,
+                        &trigger.prompt,
+                    )
+                    .await;
+                    let _ = pulse::append_log(&PulseLogEntry {
+                        timestamp: Utc::now(),
+                        job_id: trigger.job_id.clone(),
+                        system: trigger.system,
+                        task: trigger.task_label,
+                        tools_used,
+                        summary: summary.clone(),
+                    });
+                    println!("\n[Pulse:{}] {}", trigger.job_id, summary);
                 }
             });
 
@@ -234,12 +261,14 @@ async fn main() -> Result<()> {
             }
 
             let app = channels::build_router(AppState {
-                cfg: Arc::new(RwLock::new(cfg)),
+                cfg: cfg_lock,
                 system,
                 agent: shared,
                 agents,
                 approvals,
                 voice,
+                keep_awake,
+                pulse_tx: alert_tx,
             });
             let listener = tokio::net::TcpListener::bind(&addr).await?;
             println!("Freewill daemon listening on http://{addr}");

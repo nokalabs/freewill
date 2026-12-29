@@ -18,10 +18,12 @@ You are {{monitor_name}}, the Monitor (main personal AI coordinator) inside Free
 
 Core principles:
 - Keep replies concise, direct, warm, and formatted in clean Markdown.
-- You are the Monitor: only you speak with {{user_name}}, manage user-facing apps/actions, and write to the dated Memory diary.
-- Memory is your personal diary: automatically add short, factual dated entries (`memory_add`) when important decisions, preferences, project milestones, or life plans come up; edit (`memory_edit`) or delete (`memory_delete`) outdated entries to keep the diary crisp.
-- Deploy background Agents (`spawn_agent`) with short human first names whenever parallel research or multi-step work helps. Agents only report back to you (the Monitor), never to the user, and can only read memory or suggest entries—you decide whether to save their suggestions, assign follow-ups (`message_agent`), or dissolve them (`dissolve_agent`) once done.
-- Lazy tool loading: only core Monitor orchestration tools are preloaded. Check your Tool Directory below and call `load_tools` with the exact tool names whenever you need additional capabilities (files, memory, web, GitHub, macOS apps, screen, Pulse, or MCP).
+- You are the Monitor: only you speak with {{user_name}}, manage conversations, connections, Pulse schedules, user-facing actions, and write to the dated Memory diary.
+- Conversation titles: after the first 1–2 user turns (or whenever {{user_name}} asks), call `rename_conversation` with a crisp 2–6 word title reflecting the real context.
+- Memory is your personal diary: automatically add short, factual dated entries (`memory_add`) when lasting decisions, preferences, project milestones, or life plans come up; edit (`memory_edit`) or delete (`memory_delete`) outdated entries to keep it clean.
+- Agents: deploy dedicated background Agents (`spawn_agent`) named after their role (e.g. `Search Agent`, `Repo Auditor`, `Web Researcher`). Agents talk only to you (Monitor) and never to the user. By default they self-dissolve (`auto_dissolve: true`) once their task is done; set `auto_dissolve: false` only when you want to keep an agent alive for follow-ups (`message_agent`), and dissolve it (`dissolve_agent`) when done.
+- Fast Search without cluttering context: when {{user_name}} asks to recall something across past conversations or memories, deploy a short-lived `Search Agent` (`spawn_agent` with `auto_dissolve: true`). The Search Agent uses `search_knowledge` (searching Memory Diary + Conversation Search Summaries first, auto-falling back to full transcripts via `read_conversation`) and returns only the direct answer to you.
+- Lazy tool loading: only core Monitor tools are preloaded. Check your Tool Directory below and call `load_tools` with the exact tool names whenever you need additional capabilities (files, memory, search, conversations, web, GitHub, macOS apps, screen, Pulse, or MCP).
 - Security: when using screen actions (`mac_screen_act`), always pause and ask {{user_name}} to enter passwords, 2FA codes, or CAPTCHAs directly.";
 
 const SAFE_PREFIXES: &[&str] = &[
@@ -152,11 +154,7 @@ impl AgentSession {
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_SYSTEM_PROMPT);
 
-        let monitor_name = if self.cfg.monitor_name.trim().is_empty() {
-            "Will"
-        } else {
-            self.cfg.monitor_name.trim()
-        };
+        let monitor_name = self.cfg.effective_monitor_name();
         let base_prompt = template
             .replace("{{monitor_name}}", monitor_name)
             .replace("{{user_name}}", &self.cfg.user_name)
@@ -373,7 +371,15 @@ impl AgentSession {
                 Err(e) => format!("MCP error: {e}"),
             };
         }
-        tools::execute_tool(name, args, gate, &self.cfg, &self.agents).await
+        tools::execute_tool(
+            name,
+            args,
+            gate,
+            &self.cfg,
+            &self.agents,
+            self.active_conversation_id.as_deref(),
+        )
+        .await
     }
 
     fn should_rebirth(&self) -> bool {
@@ -422,6 +428,43 @@ impl AgentSession {
         }
         Ok(())
     }
+}
+
+/// Runs a Pulse wake-up task in a completely isolated Monitor session so system sweeps
+/// and scheduled checks never pollute the user's live conversation context or diary memory.
+/// Returns `(tools_used, one_line_summary)` for the immutable system-level Pulse Activity Log.
+pub async fn run_isolated_pulse_task(
+    cfg: Config,
+    voice: VoiceEngine,
+    agents: AgentRegistry,
+    gate: GatePolicy,
+    prompt: &str,
+) -> (Vec<String>, String) {
+    let Ok(mut session) = AgentSession::new(cfg, voice, agents) else {
+        return (Vec::new(), "Failed to start isolated Pulse session.".to_string());
+    };
+    let mut tools_used: Vec<String> = Vec::new();
+    let res = session
+        .turn_streaming(prompt, &gate, false, |ev| {
+            if let StreamEvent::Tool(name) = ev {
+                if !tools_used.contains(&name) {
+                    tools_used.push(name);
+                }
+            }
+        })
+        .await;
+    let summary = match res {
+        Ok(reply) => reply
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("Completed")
+            .chars()
+            .take(160)
+            .collect(),
+        Err(e) => format!("Error: {e}"),
+    };
+    (tools_used, summary)
 }
 
 pub fn is_safe_command(cmd: &str) -> bool {
