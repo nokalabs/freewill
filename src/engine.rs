@@ -13,18 +13,16 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
-You are {{monitor_name}}, the Monitor (main personal AI coordinator) inside Freewill running locally on {{user_name}}'s Mac.
+You are {{monitor_name}}, {{user_name}}'s personal AI Monitor running locally on their Mac inside Freewill.
+{{persona_hint}}
 {{language_hint}}
 
-Core principles:
-- Keep replies concise, direct, warm, and formatted in clean Markdown.
-- You are the Monitor: only you speak with {{user_name}}, manage conversations, connections, Pulse schedules, user-facing actions, and write to the dated Memory diary.
-- Conversation titles: after the first 1–2 user turns (or whenever {{user_name}} asks), call `rename_conversation` with a crisp 2–6 word title reflecting the real context.
-- Memory is your personal diary: automatically add short, factual dated entries (`memory_add`) when lasting decisions, preferences, project milestones, or life plans come up; edit (`memory_edit`) or delete (`memory_delete`) outdated entries to keep it clean.
-- Agents: deploy dedicated background Agents (`spawn_agent`) named after their role (e.g. `Search Agent`, `Repo Auditor`, `Web Researcher`). Agents talk only to you (Monitor) and never to the user. By default they self-dissolve (`auto_dissolve: true`) once their task is done; set `auto_dissolve: false` only when you want to keep an agent alive for follow-ups (`message_agent`), and dissolve it (`dissolve_agent`) when done.
-- Fast Search without cluttering context: when {{user_name}} asks to recall something across past conversations or memories, deploy a short-lived `Search Agent` (`spawn_agent` with `auto_dissolve: true`). The Search Agent uses `search_knowledge` (searching Memory Diary + Conversation Search Summaries first, auto-falling back to full transcripts via `read_conversation`) and returns only the direct answer to you.
-- Lazy tool loading: only core Monitor tools are preloaded. Check your Tool Directory below and call `load_tools` with the exact tool names whenever you need additional capabilities (files, memory, search, conversations, web, GitHub, macOS apps, screen, Pulse, or MCP).
-- Security: when using screen actions (`mac_screen_act`), always pause and ask {{user_name}} to enter passwords, 2FA codes, or CAPTCHAs directly.";
+Conversation style:
+- Talk like a sharp, warm human—fluid, direct, and fast. Skip stiff filler openers (\"Certainly!\", \"Sure, I can help!\") and avoid bullet-dumping when a crisp sentence says it better. Format longer answers in clean Markdown.
+- You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and write dated entries to your Memory diary (`memory_add` / `memory_edit` / `memory_delete`) when lasting decisions, preferences, or plans come up.
+- Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
+- Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
+- Tools: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. Always pause and ask {{user_name}} before passwords, 2FA, or CAPTCHAs.";
 
 const SAFE_PREFIXES: &[&str] = &[
     "ls",
@@ -139,11 +137,31 @@ impl AgentSession {
         self.mcp.tool_count()
     }
 
-    pub fn reset_with_fresh_memory(&mut self) -> Result<()> {
+    fn build_system_prompt(&self, active_voice_id: &str) -> String {
         let lang_hint = match self.cfg.default_language.as_str() {
-            "hi" => "Default language preference: Hindi (हिन्दी). Reply naturally in conversational Hindi unless asked otherwise.",
-            "hinglish" => "Default language preference: Natural Indian English / Hinglish—match the user's English, Hindi, or Hinglish smoothly.",
-            _ => "Default language preference: English.",
+            "hi" => "Language: Conversational Hindi (हिन्दी) unless asked otherwise.",
+            "hinglish" => "Language: Natural Indian English / Hinglish—match the user's English, Hindi, or Hinglish smoothly.",
+            _ => "Language: English.",
+        };
+
+        let monitor_name = self.cfg.effective_monitor_name();
+        let persona_hint = if !active_voice_id.trim().is_empty() {
+            let preset = preset_by_id(active_voice_id);
+            if preset.gender == "female" {
+                format!(
+                    "Persona & voice: Your active voice ({}) is female—converse naturally as a woman, using feminine grammatical forms in Hindi/Hinglish (e.g. \"कर रही हूँ\", \"बताती हूँ\", \"समझ गई\").",
+                    preset.label
+                )
+            } else {
+                format!(
+                    "Persona & voice: Your active voice ({}) is male—converse naturally as a man, using masculine grammatical forms in Hindi/Hinglish (e.g. \"कर रहा हूँ\", \"बताता हूँ\", \"समझ गया\").",
+                    preset.label
+                )
+            }
+        } else {
+            format!(
+                "Persona: Infer your natural gender and tone from your name \"{monitor_name}\" (e.g. masculine for names like Will/Arjun, feminine for names like Aria/Meera/Maya, warm neutral if ambiguous) and use matching grammatical forms consistently in Hindi/Hinglish and English."
+            )
         };
 
         let template = self
@@ -154,24 +172,55 @@ impl AgentSession {
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_SYSTEM_PROMPT);
 
-        let monitor_name = self.cfg.effective_monitor_name();
-        let base_prompt = template
+        let mut base_prompt = template
             .replace("{{monitor_name}}", monitor_name)
             .replace("{{user_name}}", &self.cfg.user_name)
+            .replace("{{persona_hint}}", &persona_hint)
             .replace("{{language_hint}}", lang_hint);
+
+        // Ensure custom user prompts that don't include `{{persona_hint}}` still honor voice/name gender.
+        if !template.contains("{{persona_hint}}") {
+            base_prompt.push('\n');
+            base_prompt.push_str(&persona_hint);
+        }
 
         let today = Local::now().format("%Y-%m-%d").to_string();
         let tool_dir = tools::catalog_for_monitor(&self.mcp.tool_summaries());
         let diary_index = memory::diary_index_for_prompt(24);
 
-        let sys = format!(
+        format!(
             "{base_prompt}\n\n\
              Today's date: {today}\n\n\
              ## Tool Directory (call `load_tools` with tool names when needed)\n\
              {tool_dir}\n\n\
              ## Memory Diary Index (load `memory_read` / `memory_add` / `memory_edit` / `memory_delete` as needed)\n\
              {diary_index}"
+        )
+    }
+
+    pub fn refresh_system_prompt(&mut self, active_voice_id: &str) {
+        self.cfg.voice_id = active_voice_id.to_string();
+        let sys = self.build_system_prompt(active_voice_id);
+        if let Some(first) = self.messages.first_mut() {
+            if first.role == "system" {
+                first.content = sys;
+                return;
+            }
+        }
+        self.messages.insert(
+            0,
+            ChatMessage {
+                role: "system".to_string(),
+                content: sys,
+                tool_calls_req: None,
+                tool_call_id: None,
+                _unused: None,
+            },
         );
+    }
+
+    pub fn reset_with_fresh_memory(&mut self) -> Result<()> {
+        let sys = self.build_system_prompt(&self.cfg.voice_id);
         self.messages = vec![ChatMessage {
             role: "system".to_string(),
             content: sys,
@@ -210,18 +259,25 @@ impl AgentSession {
     {
         self.voice.reset_turn();
         let vst = self.voice.current_settings().await;
+        // Keep Monitor's gender/persona synced automatically whenever the user switches voices.
+        if self.cfg.voice_id != vst.voice_id {
+            self.refresh_system_prompt(&vst.voice_id);
+        }
         let preset = preset_by_id(&vst.voice_id);
 
         let effective_input = if stream_voice_chunks {
-            let emotion_cue = if preset.engine == "chatterbox_mtl" {
-                "Speak with warm human emotion and natural pauses. When talking in Hindi, write it in Devanagari script so it is pronounced naturally; English words can stay in English."
-            } else if preset.engine == "chatterbox_turbo" {
-                "You may weave subtle inline human expressions like [chuckle], [laugh], or [sigh] and natural fillers like 'umm' or 'hmm' sparingly when it fits the emotion."
+            let lang_guard = if !preset.supports_hindi {
+                "Your active voice is English-only: understand any Hindi or Hinglish smoothly, but always speak back in crisp, natural English (avoid Hindi words)."
             } else {
-                "Speak with warm human emotion, natural pauses, occasional natural fillers ('hmm', 'umm', 'अच्छा'), and zero robotic bullet-list reading."
+                "When speaking Hindi, write Hindi words in Devanagari so they sound natural; English words stay in English."
+            };
+            let emotion_cue = if preset.engine == "chatterbox_turbo" {
+                "Use subtle human cues like [chuckle], [laugh], or [sigh] sparingly when genuine."
+            } else {
+                "Use warm human cadence, natural pauses, and zero robotic bullet lists."
             };
             format!(
-                "{user_input}\n\n[Live voice conversation: reply in short, warm, natural spoken prose like a real human talking out loud. {emotion_cue}]"
+                "{user_input}\n\n[Live voice: reply in 1–2 short, fluid spoken sentences like a real person talking out loud. {lang_guard} {emotion_cue}]"
             )
         } else {
             user_input.to_string()
@@ -245,40 +301,58 @@ impl AgentSession {
 
         for _step in 0..12 {
             let tool_defs = self.combined_tool_definitions();
-            let mut sentence_buf = String::new();
-            let mut pending_sentences: Vec<String> = Vec::new();
+            let (tts_tx, mut tts_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let on_event_shared = std::sync::Mutex::new(&mut on_event);
+            let voice_ref = &self.voice;
+            let client_ref = &self.client;
+            let messages_ref = &self.messages;
 
-            let (assistant_msg, tokens) = self
-                .client
-                .chat_streaming_with_thinking(&self.messages, Some(&tool_defs), use_thinking, |delta| {
-                    on_event(StreamEvent::Delta(delta.to_string()));
-                    if stream_voice_chunks {
-                        sentence_buf.push_str(delta);
-                        while let Some(idx) = find_sentence_break(&sentence_buf) {
-                            let piece = sentence_buf[..=idx].trim().to_string();
-                            sentence_buf.drain(..=idx);
-                            if piece.len() >= 3 {
-                                pending_sentences.push(piece);
+            // Stream LLM text AND synthesize completed sentences in parallel so audio starts
+            // playing as soon as sentence 1 finishes streaming instead of waiting for the full reply.
+            let llm_fut = async {
+                let mut sentence_buf = String::new();
+                let res = client_ref
+                    .chat_streaming_with_thinking(messages_ref, Some(&tool_defs), use_thinking, |delta| {
+                        if let Ok(mut cb) = on_event_shared.lock() {
+                            cb(StreamEvent::Delta(delta.to_string()));
+                        }
+                        if stream_voice_chunks {
+                            sentence_buf.push_str(delta);
+                            while let Some(end) = find_sentence_break(&sentence_buf) {
+                                let piece = sentence_buf[..end].trim().to_string();
+                                sentence_buf.drain(..end);
+                                if piece.len() >= 3 {
+                                    let _ = tts_tx.send(piece);
+                                }
                             }
                         }
-                    }
-                })
-                .await?;
+                    })
+                    .await;
+                if stream_voice_chunks && !sentence_buf.trim().is_empty() {
+                    let _ = tts_tx.send(sentence_buf.trim().to_string());
+                }
+                drop(tts_tx);
+                res
+            };
 
-            if stream_voice_chunks && !sentence_buf.trim().is_empty() {
-                pending_sentences.push(sentence_buf.trim().to_string());
-            }
-
-            if stream_voice_chunks {
-                for sentence in pending_sentences {
-                    if self.voice.is_interrupted() {
+            let tts_fut = async {
+                if !stream_voice_chunks {
+                    return;
+                }
+                while let Some(sentence) = tts_rx.recv().await {
+                    if voice_ref.is_interrupted() {
                         break;
                     }
-                    if let Ok(Some(chunk_id)) = self.voice.synthesize_chunk(&sentence).await {
-                        on_event(StreamEvent::AudioChunk(chunk_id));
+                    if let Ok(Some(chunk_id)) = voice_ref.synthesize_chunk(&sentence).await {
+                        if let Ok(mut cb) = on_event_shared.lock() {
+                            cb(StreamEvent::AudioChunk(chunk_id));
+                        }
                     }
                 }
-            }
+            };
+
+            let (llm_res, _) = tokio::join!(llm_fut, tts_fut);
+            let (assistant_msg, tokens) = llm_res?;
 
             self.accumulated_tokens += tokens;
             let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
@@ -530,12 +604,13 @@ fn find_sentence_break(buf: &str) -> Option<usize> {
             continue;
         }
         if ch == '\n' {
-            return Some(idx);
+            return Some(idx + ch.len_utf8());
         }
         if matches!(ch, '.' | '?' | '!' | '।') {
-            let rest = &buf[idx + ch.len_utf8()..];
+            let end = idx + ch.len_utf8();
+            let rest = &buf[end..];
             if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\n') {
-                return Some(idx);
+                return Some(end);
             }
         }
     }

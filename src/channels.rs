@@ -324,6 +324,8 @@ pub fn build_router(state: AppState) -> Router {
                             "engine": v.engine,
                             "hf_repo": v.hf_repo,
                             "languages": v.languages,
+                            "gender": v.gender,
+                            "supports_hindi": v.supports_hindi,
                             "traits": v.traits,
                             "size_label": v.size_label,
                             "min_ram_gb": v.min_ram_gb,
@@ -507,7 +509,11 @@ pub fn build_router(state: AppState) -> Router {
                         let mut g = st.cfg.write().await;
                         *g = disk_cfg;
                     }
-                    st.voice.update_settings(target_id, speed).await;
+                    st.voice.update_settings(target_id.clone(), speed).await;
+                    {
+                        let mut ag = st.agent.lock().await;
+                        ag.refresh_system_prompt(&target_id);
+                    }
                     Json(json!({ "ok": true, "downloading": false }))
                 } else {
                     let _ = save_config(&disk_cfg);
