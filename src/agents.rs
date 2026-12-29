@@ -149,9 +149,9 @@ impl AgentRegistry {
         let client = AiplugClient::from_config(&cfg);
         let mem = load_memory_bundle().unwrap_or_default();
         let sys = format!(
-            "You are sub-agent `{name}` (Role: {role}), spawned by Cortex inside Freewill.\n\
+            "You are background agent `{name}` (Role: {role}), running inside Freewill.\n\
              Complete your assigned task thoroughly and return a clear, concise Markdown report.\n\
-             You have read/research tools (`read_file`, `search_files`, `web_search`, `web_fetch`, `github_cli`, and safe `run_shell`).\n\n\
+             You have read/research tools (`read_file`, `search_files`, `web_search`, `web_fetch`, `github_cli`, `mac_screen_see`, and safe `run_shell`).\n\n\
              Shared Context:\n{mem}"
         );
 

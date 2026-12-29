@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub coordinator_name: String,
-    pub wake_words: Vec<String>,
+    pub onboarded: bool,
+    pub user_name: String,
+    pub default_language: String,
+    pub wake_phrase: String,
     pub aiplug_url: String,
     pub aiplug_entry: Option<String>,
     pub auto_start_aiplug: bool,
@@ -17,10 +19,9 @@ pub struct Config {
     pub planner_dir: Option<String>,
     pub max_context_tokens: usize,
     pub rebirth_threshold_pct: usize,
-    pub pulse_interval_secs: u64,
+    pub schedule_interval_secs: u64,
     pub auto_speak_macos: bool,
-    pub tts_engine: String,
-    pub tts_voice: String,
+    pub voice_id: String,
     pub tts_speed: f32,
     pub whisper_port: u16,
     pub whisper_server_bin: Option<String>,
@@ -58,8 +59,10 @@ impl Default for Config {
             .map(|p| p.to_string_lossy().to_string());
 
         Self {
-            coordinator_name: "Cortex".to_string(),
-            wake_words: vec!["cortex".to_string(), "freewill".to_string()],
+            onboarded: false,
+            user_name: "Ghazi".to_string(),
+            default_language: "hinglish".to_string(),
+            wake_phrase: "hey will".to_string(),
             aiplug_url: "http://127.0.0.1:3711".to_string(),
             aiplug_entry: default_aiplug,
             auto_start_aiplug: true,
@@ -68,10 +71,9 @@ impl Default for Config {
             planner_dir: default_planner,
             max_context_tokens: 32_000,
             rebirth_threshold_pct: 80,
-            pulse_interval_secs: 30,
+            schedule_interval_secs: 30,
             auto_speak_macos: false,
-            tts_engine: "kokoro".to_string(),
-            tts_voice: "af_heart".to_string(),
+            voice_id: "tara_in".to_string(),
             tts_speed: 1.0,
             whisper_port: 3712,
             whisper_server_bin: None,
@@ -101,25 +103,36 @@ pub fn ensure_layout() -> Result<PathBuf> {
         fs::write(&cfg_path, toml_str)?;
     }
 
-    let founder_path = root.join("founder.md");
-    if !founder_path.exists() {
-        fs::write(
-            &founder_path,
-            "# Founder Profile\n\nAdd persistent context about yourself, priorities, and operating rules here.\n",
-        )?;
+    // Migrate legacy founder.md -> profile.md if present
+    let profile_path = root.join("profile.md");
+    let legacy_founder = root.join("founder.md");
+    if !profile_path.exists() {
+        if legacy_founder.exists() {
+            let _ = fs::rename(&legacy_founder, &profile_path);
+        } else {
+            fs::write(
+                &profile_path,
+                "# About You\n\nAdd personal context, preferences, and active priorities here.\n",
+            )?;
+        }
     }
 
     let mem_path = root.join("memory.md");
     if !mem_path.exists() {
         fs::write(
             &mem_path,
-            "# Working Memory\n\nKey decisions, active tasks, and distilled session context live here.\n",
+            "# Working Memory\n\nKey decisions, active tasks, and session notes live here.\n",
         )?;
     }
 
-    let pulse_path = root.join("pulse.json");
-    if !pulse_path.exists() {
-        fs::write(&pulse_path, "{\n  \"jobs\": []\n}\n")?;
+    let sched_path = root.join("schedules.json");
+    let legacy_pulse = root.join("pulse.json");
+    if !sched_path.exists() {
+        if legacy_pulse.exists() {
+            let _ = fs::rename(&legacy_pulse, &sched_path);
+        } else {
+            fs::write(&sched_path, "{\n  \"jobs\": []\n}\n")?;
+        }
     }
 
     Ok(root)
@@ -136,11 +149,6 @@ pub fn load_config() -> Result<Config> {
     if cfg.planner_dir.is_none() {
         cfg.planner_dir = Config::default().planner_dir;
     }
-    // Upgrade legacy default macOS `Samantha` voice to open-source Kokoro `af_heart` if Kokoro is present
-    if cfg.tts_voice == "Samantha" && kokoro_installed(&root) {
-        cfg.tts_voice = "af_heart".to_string();
-        cfg.tts_engine = "kokoro".to_string();
-    }
     Ok(cfg)
 }
 
@@ -149,12 +157,6 @@ pub fn save_config(cfg: &Config) -> Result<()> {
     let toml_str = toml::to_string_pretty(cfg)?;
     fs::write(root.join("config.toml"), toml_str)?;
     Ok(())
-}
-
-pub fn kokoro_installed(root: &Path) -> bool {
-    root.join("tts-venv/bin/python").exists()
-        && root.join("models/kokoro-v1.0.int8.onnx").exists()
-        && root.join("models/voices-v1.0.bin").exists()
 }
 
 pub fn import_markdown_dir(src_dir: &Path, namespace: &str) -> Result<usize> {
@@ -179,9 +181,9 @@ pub fn load_memory_bundle() -> Result<String> {
     let root = ensure_layout()?;
     let mut out = String::new();
 
-    if let Ok(founder) = fs::read_to_string(root.join("founder.md")) {
-        out.push_str("## Founder Context\n");
-        out.push_str(founder.trim());
+    if let Ok(profile) = fs::read_to_string(root.join("profile.md")) {
+        out.push_str("## User Profile\n");
+        out.push_str(profile.trim());
         out.push_str("\n\n");
     }
     if let Ok(mem) = fs::read_to_string(root.join("memory.md")) {
@@ -208,7 +210,7 @@ fn collect_markdown_notes(base: &Path, dir: &Path, out: &mut String) -> Result<(
         } else if path.extension().and_then(|s| s.to_str()) == Some("md") {
             let rel = path.strip_prefix(base).unwrap_or(&path);
             if let Ok(text) = fs::read_to_string(&path) {
-                out.push_str(&format!("## Vault Note: {}\n{}\n\n", rel.display(), text.trim()));
+                out.push_str(&format!("## Note: {}\n{}\n\n", rel.display(), text.trim()));
             }
         }
     }

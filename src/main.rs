@@ -4,6 +4,7 @@ mod channels;
 mod config;
 mod engine;
 mod gatekeeper;
+mod hardware;
 mod mcp;
 mod pulse;
 mod tools;
@@ -15,17 +16,18 @@ use channels::AppState;
 use clap::{Parser, Subcommand};
 use engine::{AgentSession, GatePolicy};
 use gatekeeper::ApprovalHub;
+use hardware::SystemProfile;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, RwLock};
 use voice::VoiceEngine;
 
 #[derive(Parser)]
 #[command(
     name = "freewill",
     version,
-    about = "Minimal local-first personal AI autopilot and multi-agent daemon powered by aiplug"
+    about = "Minimal local-first personal AI assistant and voice daemon powered by aiplug"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -43,7 +45,7 @@ enum Commands {
     SyncPlanner {
         path: Option<PathBuf>,
     },
-    /// Check ~/.freewill/ layout, active aiplug model, local voice engines, and pulse jobs
+    /// Show hardware capability profile, active aiplug model, voice engine, and schedules
     Status,
     /// Run a fast single-turn instruction from the terminal
     Ask {
@@ -60,7 +62,7 @@ enum Commands {
         #[arg(long)]
         speak: bool,
     },
-    /// Run the local daemon (Web UI + Live Voice + Cortex Multi-Agent + Pulse + MCP + Telegram)
+    /// Run the local daemon (Web UI + Floating Wave HUD + Live Voice + Agents + MCP + Telegram)
     Serve {
         #[arg(long)]
         bind: Option<String>,
@@ -96,6 +98,7 @@ async fn main() -> Result<()> {
         Commands::Status => {
             let root = config::ensure_layout()?;
             let cfg = config::load_config()?;
+            let sys = SystemProfile::detect();
             let client = aiplug::AiplugClient::from_config(&cfg);
             let voice = VoiceEngine::from_config(&cfg);
             let info = client.runtime_info().await;
@@ -107,25 +110,20 @@ async fn main() -> Result<()> {
                 .get("model")
                 .and_then(|v| v.as_str())
                 .unwrap_or("default");
-            let pulse_state = pulse::load_state()?;
-            println!("Coordinator: {}", cfg.coordinator_name);
-            println!("Wake words:  {}", cfg.wake_words.join(", "));
+            let schedules = pulse::load_state()?;
+            println!(
+                "System:      {} ({} GB RAM, {} GB free disk, tier={})",
+                sys.chip, sys.ram_gb, sys.free_disk_gb, sys.recommended_tier
+            );
+            println!("Onboarded:   {} (user={}, lang={})", cfg.onboarded, cfg.user_name, cfg.default_language);
+            println!("Wake phrase: {}", cfg.wake_phrase);
             println!("Home:        {}", root.display());
             println!("AIPlug:      {} -> {} / {}", cfg.aiplug_url, transport, model);
             println!("Voice STT:   {}", voice.local_model_label());
             println!("Voice TTS:   {}", voice.tts_label().await);
             println!("Web/Daemon:  http://{}", cfg.bind_addr);
-            println!("Planner dir: {}", cfg.planner_dir.as_deref().unwrap_or("none"));
             println!("MCP servers: {}", cfg.mcp_servers.len());
-            println!("Pulse jobs:  {}", pulse_state.jobs.len());
-            println!(
-                "Telegram:    {}",
-                if cfg.telegram.bot_token.is_some() {
-                    "configured"
-                } else {
-                    "not configured"
-                }
-            );
+            println!("Schedules:   {}", schedules.jobs.len());
         }
         Commands::Ask {
             prompt,
@@ -156,7 +154,7 @@ async fn main() -> Result<()> {
                 GatePolicy::CliPrompt
             };
             println!(
-                "freewill interactive mode ({} MCP tools loaded; `exit` to quit)",
+                "Freewill interactive mode ({} MCP tools loaded; `exit` to quit)",
                 session.mcp_tool_count()
             );
             loop {
@@ -181,16 +179,16 @@ async fn main() -> Result<()> {
         }
         Commands::Serve { bind, trusted } => {
             let cfg = config::load_config()?;
+            let system = SystemProfile::detect();
             let addr = bind.unwrap_or_else(|| cfg.bind_addr.clone());
             let tg_cfg = cfg.telegram.clone();
-            let tick_secs = cfg.pulse_interval_secs;
+            let tick_secs = cfg.schedule_interval_secs;
 
             let voice = VoiceEngine::from_config(&cfg);
             {
                 let v_warm = voice.clone();
                 tokio::spawn(async move {
                     let _ = v_warm.ensure_whisper_server().await;
-                    v_warm.warm_up_kokoro().await;
                 });
             }
 
@@ -205,14 +203,14 @@ async fn main() -> Result<()> {
             let (alert_tx, mut alert_rx) = mpsc::channel::<String>(32);
             tokio::spawn(pulse::run_loop(tick_secs, Arc::new(alert_tx)));
 
-            let pulse_agent = Arc::clone(&shared);
-            let pulse_approvals = approvals.clone();
+            let sched_agent = Arc::clone(&shared);
+            let sched_approvals = approvals.clone();
             tokio::spawn(async move {
-                let policy = GatePolicy::AsyncQueue(pulse_approvals);
+                let policy = GatePolicy::AsyncQueue(sched_approvals);
                 while let Some(alert) = alert_rx.recv().await {
-                    let mut guard = pulse_agent.lock().await;
+                    let mut guard = sched_agent.lock().await;
                     if let Ok(reply) = guard.turn(&alert, &policy, false).await {
-                        println!("\n[Pulse Alert] {reply}");
+                        println!("\n[Schedule] {reply}");
                     }
                 }
             });
@@ -228,14 +226,15 @@ async fn main() -> Result<()> {
             }
 
             let app = channels::build_router(AppState {
-                cfg,
+                cfg: Arc::new(RwLock::new(cfg)),
+                system,
                 agent: shared,
                 agents,
                 approvals,
                 voice,
             });
             let listener = tokio::net::TcpListener::bind(&addr).await?;
-            println!("freewill daemon listening on http://{addr}");
+            println!("Freewill daemon listening on http://{addr}");
             axum::serve(listener, app).await?;
         }
     }

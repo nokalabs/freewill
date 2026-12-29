@@ -1,41 +1,202 @@
 use crate::aiplug::AiplugClient;
-use crate::config::{home_dir, kokoro_installed, Config};
+use crate::config::{home_dir, Config};
 use anyhow::{bail, Context, Result};
 use reqwest::multipart::{Form, Part};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::{sleep, Duration};
 
 #[derive(Debug, Clone, Serialize)]
-pub struct VoiceOption {
+pub struct VoicePreset {
     pub id: &'static str,
     pub label: &'static str,
-    pub accent: &'static str,
-    pub gender: &'static str,
+    pub engine: &'static str,
+    pub hf_repo: &'static str,
+    pub languages: &'static str,
+    pub traits: &'static str,
+    pub size_label: &'static str,
+    pub min_ram_gb: u64,
+    pub min_disk_gb: u64,
+    pub requires_apple_silicon: bool,
 }
 
-/// Curated top-tier Kokoro-82M voices selected strictly for natural human warmth and prosody.
-pub const KOKORO_VOICES: &[VoiceOption] = &[
-    VoiceOption { id: "af_heart", label: "Heart", accent: "Warm & Natural", gender: "Female" },
-    VoiceOption { id: "af_bella", label: "Bella", accent: "Clear & Expressive", gender: "Female" },
-    VoiceOption { id: "am_michael", label: "Michael", accent: "Calm & Grounded", gender: "Male" },
-    VoiceOption { id: "bf_emma", label: "Emma", accent: "Soft British", gender: "Female" },
+pub const VOICE_CATALOG: &[VoicePreset] = &[
+    VoicePreset {
+        id: "tara_in",
+        label: "Tara (Balanced)",
+        engine: "svara_mlx",
+        hf_repo: "mlx-community/svara-tts-v1-4bit",
+        languages: "Indian English & Fluent Hindi",
+        traits: "Warm expressive Indian female voice, fluent Hindi & Hinglish emotions",
+        size_label: "~1.9 GB (4-bit MLX)",
+        min_ram_gb: 12,
+        min_disk_gb: 4,
+        requires_apple_silicon: true,
+    },
+    VoicePreset {
+        id: "kabir_in",
+        label: "Kabir (Balanced)",
+        engine: "svara_mlx",
+        hf_repo: "mlx-community/svara-tts-v1-4bit",
+        languages: "Indian English & Fluent Hindi",
+        traits: "Natural Indian male voice, fluent Hindi & English code-switching",
+        size_label: "~1.9 GB (shared with Tara)",
+        min_ram_gb: 12,
+        min_disk_gb: 4,
+        requires_apple_silicon: true,
+    },
+    VoicePreset {
+        id: "tara_in_studio",
+        label: "Tara Studio (High Precision)",
+        engine: "svara_mlx",
+        hf_repo: "mlx-community/svara-tts-v1-8bit",
+        languages: "Indian English & Fluent Hindi",
+        traits: "8-bit studio fidelity Indian female voice for 20 GB+ Apple Silicon Macs",
+        size_label: "~3.6 GB (8-bit Studio MLX)",
+        min_ram_gb: 20,
+        min_disk_gb: 7,
+        requires_apple_silicon: true,
+    },
+    VoicePreset {
+        id: "kabir_in_studio",
+        label: "Kabir Studio (High Precision)",
+        engine: "svara_mlx",
+        hf_repo: "mlx-community/svara-tts-v1-8bit",
+        languages: "Indian English & Fluent Hindi",
+        traits: "8-bit studio fidelity Indian male voice (shared weights with Tara Studio)",
+        size_label: "~3.6 GB (shared with Tara Studio)",
+        min_ram_gb: 20,
+        min_disk_gb: 7,
+        requires_apple_silicon: true,
+    },
+    VoicePreset {
+        id: "aria_en",
+        label: "Aria (Expressive)",
+        engine: "chatterbox_mlx",
+        hf_repo: "mlx-community/chatterbox-turbo-4bit",
+        languages: "English",
+        traits: "Natural paralinguistics: real [laugh], [chuckle], [sigh], breaths & umm",
+        size_label: "~450 MB (Chatterbox-Turbo 4-bit)",
+        min_ram_gb: 8,
+        min_disk_gb: 2,
+        requires_apple_silicon: true,
+    },
+    VoicePreset {
+        id: "aria_en_studio",
+        label: "Aria Studio (Full fp16)",
+        engine: "chatterbox_mlx",
+        hf_repo: "mlx-community/chatterbox-turbo-fp16",
+        languages: "English",
+        traits: "Unquantized fp16 emotional richness ([laugh], [sigh], [chuckle])",
+        size_label: "~900 MB (Chatterbox-Turbo fp16)",
+        min_ram_gb: 16,
+        min_disk_gb: 3,
+        requires_apple_silicon: true,
+    },
+    VoicePreset {
+        id: "maya_lite",
+        label: "Maya (Compact)",
+        engine: "kokoro_onnx",
+        hf_repo: "",
+        languages: "English",
+        traits: "Ultra-lightweight instant voice for low-RAM or older systems",
+        size_label: "~115 MB (ONNX Int8)",
+        min_ram_gb: 4,
+        min_disk_gb: 1,
+        requires_apple_silicon: false,
+    },
 ];
 
-const KOKORO_WORKER_PY: &str = r#"
-import sys, json, tempfile, os
-import soundfile as sf
-from kokoro_onnx import Kokoro
+pub fn preset_by_id(id: &str) -> &'static VoicePreset {
+    VOICE_CATALOG
+        .iter()
+        .find(|v| v.id == id)
+        .unwrap_or(&VOICE_CATALOG[0])
+}
 
-model_path = sys.argv[1]
-voices_path = sys.argv[2]
-kokoro = Kokoro(model_path, voices_path)
+pub fn is_voice_installed(id: &str) -> bool {
+    let preset = preset_by_id(id);
+    match preset.engine {
+        "kokoro_onnx" => home_dir()
+            .map(|r| {
+                r.join("models/kokoro-v1.0.int8.onnx").exists()
+                    && r.join("models/voices-v1.0.bin").exists()
+            })
+            .unwrap_or(false),
+        "svara_mlx" | "chatterbox_mlx" => hf_repo_cached(preset.hf_repo),
+        _ => false,
+    }
+}
+
+fn hf_repo_cached(repo_id: &str) -> bool {
+    if repo_id.is_empty() {
+        return false;
+    }
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let folder = format!("models--{}", repo_id.replace('/', "--"));
+    let snapshots = home.join(".cache/huggingface/hub").join(folder).join("snapshots");
+    if !snapshots.exists() {
+        return false;
+    }
+    std::fs::read_dir(&snapshots)
+        .ok()
+        .map(|mut d| d.any(|e| {
+            e.ok()
+                .map(|entry| {
+                    std::fs::read_dir(entry.path())
+                        .ok()
+                        .map(|mut f| f.any(|x| {
+                            x.ok()
+                                .and_then(|fi| fi.file_name().into_string().ok())
+                                .map(|n| n.ends_with(".safetensors"))
+                                .unwrap_or(false)
+                        }))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false)
+        }))
+        .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadStatus {
+    pub state: String, // "idle" | "downloading" | "ready" | "error"
+    pub percent: u8,
+    pub detail: String,
+    pub target_voice: String,
+}
+
+impl Default for DownloadStatus {
+    fn default() -> Self {
+        Self {
+            state: "idle".to_string(),
+            percent: 0,
+            detail: String::new(),
+            target_voice: String::new(),
+        }
+    }
+}
+
+const UNIFIED_TTS_WORKER_PY: &str = r#"
+import sys, json, tempfile, os
+import numpy as np
+import soundfile as sf
+
+kokoro_inst = None
+mlx_models = {}
+
+def has_devanagari(text):
+    return any('\u0900' <= ch <= '\u097F' for ch in text)
+
 sys.stdout.write(json.dumps({"ready": True}) + "\n")
 sys.stdout.flush()
 
@@ -45,14 +206,68 @@ for line in sys.stdin:
         continue
     try:
         req = json.loads(line)
-        text = req.get("text", "")
-        voice = req.get("voice", "af_heart")
+        engine = req.get("engine", "kokoro_onnx")
+        hf_repo = req.get("hf_repo", "")
+        voice_id = req.get("voice_id", "tara_in")
+        text = req.get("text", "").strip()
         speed = float(req.get("speed", 1.0))
-        lang = "en-gb" if voice.startswith("b") else "en-us"
-        samples, sr = kokoro.create(text, voice=voice, speed=speed, lang=lang)
+        root = req.get("root", "")
+
         fd, out_path = tempfile.mkstemp(prefix="fw_tts_", suffix=".wav")
         os.close(fd)
-        sf.write(out_path, samples, sr)
+
+        if engine == "svara_mlx":
+            from mlx_audio.tts.utils import load_model
+            import mlx.core as mx
+            repo = hf_repo or "mlx-community/svara-tts-v1-4bit"
+            if repo not in mlx_models:
+                mlx_models[repo] = load_model(repo)
+            mdl = mlx_models[repo]
+            is_hi = has_devanagari(text)
+            if voice_id.startswith("kabir"):
+                spk = "Hindi (Male)" if is_hi else "English (Indian) (Male)"
+            else:
+                spk = "Hindi (Female)" if is_hi else "English (Indian) (Female)"
+            chunks = []
+            for res in mdl.generate(
+                text=text,
+                voice=spk,
+                temperature=0.75,
+                top_p=0.9,
+                repetition_penalty=1.1,
+                max_tokens=1400,
+            ):
+                chunks.append(res.audio)
+            if not chunks:
+                raise RuntimeError("Svara generated empty audio")
+            audio = mx.concatenate(chunks, axis=0)
+            sf.write(out_path, np.asarray(audio), getattr(mdl, "sample_rate", 24000))
+
+        elif engine == "chatterbox_mlx":
+            from mlx_audio.tts.utils import load_model
+            import mlx.core as mx
+            repo = hf_repo or "mlx-community/chatterbox-turbo-4bit"
+            if repo not in mlx_models:
+                mlx_models[repo] = load_model(repo)
+            mdl = mlx_models[repo]
+            chunks = []
+            for res in mdl.generate(text=text):
+                chunks.append(res.audio)
+            if not chunks:
+                raise RuntimeError("Chatterbox generated empty audio")
+            audio = mx.concatenate(chunks, axis=0)
+            sf.write(out_path, np.asarray(audio), getattr(mdl, "sample_rate", 24000))
+
+        else:
+            from kokoro_onnx import Kokoro
+            if kokoro_inst is None:
+                kokoro_inst = Kokoro(
+                    os.path.join(root, "models/kokoro-v1.0.int8.onnx"),
+                    os.path.join(root, "models/voices-v1.0.bin"),
+                )
+            samples, sr = kokoro_inst.create(text, voice="af_heart", speed=speed, lang="en-us")
+            sf.write(out_path, samples, sr)
+
         sys.stdout.write(json.dumps({"wav": out_path}) + "\n")
         sys.stdout.flush()
     except Exception as e:
@@ -60,7 +275,7 @@ for line in sys.stdin:
         sys.stdout.flush()
 "#;
 
-struct KokoroWorker {
+struct PythonTtsWorker {
     _child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -68,12 +283,10 @@ struct KokoroWorker {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VoiceSettings {
-    pub engine: String,
-    pub voice: String,
+    pub voice_id: String,
     pub speed: f32,
 }
 
-/// Manages local Apple Silicon `whisper.cpp` (STT) + open-source `Kokoro-82M` neural TTS with `<2ms` barge-in.
 #[derive(Clone)]
 pub struct VoiceEngine {
     http: reqwest::Client,
@@ -81,12 +294,13 @@ pub struct VoiceEngine {
     whisper_bin: Option<PathBuf>,
     whisper_model: Option<PathBuf>,
     settings: Arc<RwLock<VoiceSettings>>,
-    kokoro: Arc<Mutex<Option<KokoroWorker>>>,
+    worker: Arc<Mutex<Option<PythonTtsWorker>>>,
+    audio_chunks: Arc<Mutex<HashMap<u64, PathBuf>>>,
+    chunk_seq: Arc<AtomicU64>,
+    download_status: Arc<RwLock<DownloadStatus>>,
     speaking: Arc<AtomicBool>,
     interrupted: Arc<AtomicBool>,
     active_player: Arc<Mutex<Option<Child>>>,
-    speech_queue: Arc<Mutex<Vec<String>>>,
-    draining: Arc<AtomicBool>,
 }
 
 impl VoiceEngine {
@@ -105,29 +319,22 @@ impl VoiceEngine {
             .filter(|p| p.exists())
             .or_else(discover_whisper_model);
 
-        let root = home_dir().unwrap_or_default();
-        let engine = if kokoro_installed(&root) && cfg.tts_engine != "macos" {
-            "kokoro".to_string()
-        } else {
-            "macos".to_string()
-        };
-
         Self {
             http: reqwest::Client::new(),
             whisper_url: format!("http://127.0.0.1:{}", cfg.whisper_port),
             whisper_bin,
             whisper_model,
             settings: Arc::new(RwLock::new(VoiceSettings {
-                engine,
-                voice: cfg.tts_voice.clone(),
+                voice_id: cfg.voice_id.clone(),
                 speed: cfg.tts_speed,
             })),
-            kokoro: Arc::new(Mutex::new(None)),
+            worker: Arc::new(Mutex::new(None)),
+            audio_chunks: Arc::new(Mutex::new(HashMap::new())),
+            chunk_seq: Arc::new(AtomicU64::new(1)),
+            download_status: Arc::new(RwLock::new(DownloadStatus::default())),
             speaking: Arc::new(AtomicBool::new(false)),
             interrupted: Arc::new(AtomicBool::new(false)),
             active_player: Arc::new(Mutex::new(None)),
-            speech_queue: Arc::new(Mutex::new(Vec::new())),
-            draining: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -135,21 +342,18 @@ impl VoiceEngine {
         self.whisper_bin.is_some() && self.whisper_model.is_some()
     }
 
-    pub fn has_kokoro(&self) -> bool {
-        home_dir().map(|r| kokoro_installed(&r)).unwrap_or(false)
-    }
-
     pub async fn current_settings(&self) -> VoiceSettings {
         self.settings.read().await.clone()
     }
 
-    pub async fn update_settings(&self, voice: String, speed: f32) {
+    pub async fn update_settings(&self, voice_id: String, speed: f32) {
         let mut guard = self.settings.write().await;
-        guard.voice = voice;
-        guard.speed = speed.clamp(0.75, 1.45);
-        if self.has_kokoro() {
-            guard.engine = "kokoro".to_string();
-        }
+        guard.voice_id = voice_id;
+        guard.speed = speed.clamp(0.8, 1.3);
+    }
+
+    pub async fn download_progress(&self) -> DownloadStatus {
+        self.download_status.read().await.clone()
     }
 
     pub fn local_model_label(&self) -> String {
@@ -164,11 +368,8 @@ impl VoiceEngine {
 
     pub async fn tts_label(&self) -> String {
         let st = self.settings.read().await;
-        if st.engine == "kokoro" && self.has_kokoro() {
-            format!("Kokoro-82M ONNX ({})", st.voice)
-        } else {
-            format!("macOS fallback ({})", st.voice)
-        }
+        let p = preset_by_id(&st.voice_id);
+        format!("{} ({}, installed={})", p.label, p.engine, is_voice_installed(p.id))
     }
 
     pub fn is_speaking(&self) -> bool {
@@ -177,10 +378,6 @@ impl VoiceEngine {
 
     pub async fn interrupt(&self) {
         self.interrupted.store(true, Ordering::Relaxed);
-        {
-            let mut q = self.speech_queue.lock().await;
-            q.clear();
-        }
         {
             let mut guard = self.active_player.lock().await;
             if let Some(mut child) = guard.take() {
@@ -195,138 +392,242 @@ impl VoiceEngine {
         self.interrupted.store(false, Ordering::Relaxed);
     }
 
-    pub async fn warm_up_kokoro(&self) {
-        if !self.has_kokoro() {
-            return;
-        }
-        let mut guard = self.kokoro.lock().await;
-        if guard.is_none() {
-            *guard = spawn_kokoro_worker().ok();
-        }
+    pub fn is_interrupted(&self) -> bool {
+        self.interrupted.load(Ordering::Relaxed)
     }
 
-    pub async fn enqueue_sentence(&self, text: &str) {
-        if self.interrupted.load(Ordering::Relaxed) {
-            return;
+    /// Synthesizes a sentence into a temporary `.wav` file and registers a streamable chunk ID
+    /// so the Web/HUD UI plays it through WebAudio AnalyserNode (driving real-time voice waves!).
+    pub async fn synthesize_chunk(&self, text: &str) -> Result<Option<u64>> {
+        if self.is_interrupted() {
+            return Ok(None);
         }
-        let cleaned = clean_for_speech(text);
+        let st = self.settings.read().await.clone();
+        let preset = preset_by_id(&st.voice_id);
+        let cleaned = clean_for_speech(text, preset.engine);
         if cleaned.is_empty() {
-            return;
+            return Ok(None);
         }
-        {
-            let mut q = self.speech_queue.lock().await;
-            q.push(cleaned);
+
+        let effective = if is_voice_installed(preset.id) {
+            preset
+        } else if is_voice_installed("maya_lite") {
+            preset_by_id("maya_lite")
+        } else {
+            bail!("Selected voice model is not downloaded yet")
+        };
+
+        let wav_path = self
+            .run_worker_synthesis(effective.engine, effective.hf_repo, effective.id, &cleaned, st.speed)
+            .await?;
+
+        if self.is_interrupted() {
+            let _ = std::fs::remove_file(&wav_path);
+            return Ok(None);
         }
-        if self
-            .draining
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
-            let engine = self.clone();
-            tokio::spawn(async move {
-                engine.drain_speech_loop().await;
-            });
+
+        let id = self.chunk_seq.fetch_add(1, Ordering::Relaxed);
+        let mut map = self.audio_chunks.lock().await;
+        map.insert(id, wav_path);
+        // Prune older chunks so /tmp stays clean
+        if id > 24 {
+            if let Some(old) = map.remove(&(id - 24)) {
+                let _ = std::fs::remove_file(old);
+            }
         }
+        Ok(Some(id))
     }
 
-    async fn drain_speech_loop(&self) {
-        loop {
-            if self.interrupted.load(Ordering::Relaxed) {
-                let mut q = self.speech_queue.lock().await;
-                q.clear();
-                break;
-            }
-            let next = {
-                let mut q = self.speech_queue.lock().await;
-                if q.is_empty() {
-                    None
-                } else {
-                    Some(q.remove(0))
-                }
-            };
-            let Some(sentence) = next else {
-                break;
-            };
+    pub async fn read_chunk_bytes(&self, id: u64) -> Option<Vec<u8>> {
+        let path = {
+            let map = self.audio_chunks.lock().await;
+            map.get(&id).cloned()?
+        };
+        std::fs::read(path).ok()
+    }
 
-            self.speaking.store(true, Ordering::Relaxed);
-            let st = self.settings.read().await.clone();
-
-            let mut wav_to_cleanup: Option<PathBuf> = None;
-            let spawned = if st.engine == "kokoro" && self.has_kokoro() {
-                match self.synthesize_kokoro(&sentence, &st.voice, st.speed).await {
-                    Ok(wav_path) => {
-                        if self.interrupted.load(Ordering::Relaxed) {
-                            let _ = std::fs::remove_file(&wav_path);
+    /// Local CLI playback (`afplay`) when chatting directly from terminal (`freewill chat --speak`).
+    pub async fn speak_local_cli(&self, text: &str) {
+        if let Ok(Some(id)) = self.synthesize_chunk(text).await {
+            let path = {
+                let map = self.audio_chunks.lock().await;
+                map.get(&id).cloned()
+            };
+            if let Some(wav) = path {
+                self.speaking.store(true, Ordering::Relaxed);
+                if let Ok(child) = Command::new("afplay").arg(&wav).spawn() {
+                    {
+                        let mut g = self.active_player.lock().await;
+                        *g = Some(child);
+                    }
+                    loop {
+                        sleep(Duration::from_millis(25)).await;
+                        let mut g = self.active_player.lock().await;
+                        let Some(c) = g.as_mut() else { break };
+                        if let Ok(Some(_)) = c.try_wait() {
+                            *g = None;
                             break;
                         }
-                        let cmd = Command::new("afplay")
-                            .arg(&wav_path)
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn();
-                        wav_to_cleanup = Some(wav_path);
-                        cmd
-                    }
-                    Err(_) => spawn_macos_say(&sentence),
-                }
-            } else {
-                spawn_macos_say(&sentence)
-            };
-
-            if let Ok(child) = spawned {
-                {
-                    let mut guard = self.active_player.lock().await;
-                    *guard = Some(child);
-                }
-                loop {
-                    sleep(Duration::from_millis(25)).await;
-                    let mut guard = self.active_player.lock().await;
-                    let Some(c) = guard.as_mut() else {
-                        break;
-                    };
-                    if let Ok(Some(_)) = c.try_wait() {
-                        *guard = None;
-                        break;
                     }
                 }
-            }
-            if let Some(p) = wav_to_cleanup {
-                let _ = std::fs::remove_file(p);
+                self.speaking.store(false, Ordering::Relaxed);
             }
         }
-        self.speaking.store(false, Ordering::Relaxed);
-        self.draining.store(false, Ordering::SeqCst);
     }
 
-    async fn synthesize_kokoro(&self, text: &str, voice: &str, speed: f32) -> Result<PathBuf> {
-        let mut guard = self.kokoro.lock().await;
+    async fn run_worker_synthesis(
+        &self,
+        engine: &str,
+        hf_repo: &str,
+        voice_id: &str,
+        text: &str,
+        speed: f32,
+    ) -> Result<PathBuf> {
+        let root = home_dir()?;
+        let mut guard = self.worker.lock().await;
         if guard.is_none() {
-            *guard = Some(spawn_kokoro_worker()?);
+            *guard = Some(spawn_python_worker(&root)?);
         }
-        let worker = guard.as_mut().context("Kokoro worker missing")?;
+        let w = guard.as_mut().context("TTS worker unavailable")?;
         let req = json!({
+            "engine": engine,
+            "hf_repo": hf_repo,
+            "voice_id": voice_id,
             "text": text,
-            "voice": voice,
             "speed": speed,
+            "root": root.to_string_lossy(),
         });
-        if writeln!(worker.stdin, "{req}").is_err() || worker.stdin.flush().is_err() {
+        if writeln!(w.stdin, "{req}").is_err() || w.stdin.flush().is_err() {
             *guard = None;
-            bail!("Kokoro stdin write failed");
+            bail!("TTS worker stdin failed");
         }
         let mut line = String::new();
-        if worker.stdout.read_line(&mut line).unwrap_or(0) == 0 {
+        if w.stdout.read_line(&mut line).unwrap_or(0) == 0 {
             *guard = None;
-            bail!("Kokoro worker closed stdout");
+            bail!("TTS worker exited unexpectedly");
         }
         let val: Value = serde_json::from_str(line.trim())?;
-        if let Some(wav) = val.get("wav").and_then(|w| w.as_str()) {
+        if let Some(wav) = val.get("wav").and_then(|p| p.as_str()) {
             return Ok(PathBuf::from(wav));
         }
         bail!(
-            "Kokoro error: {}",
+            "TTS error: {}",
             val.get("error").and_then(|e| e.as_str()).unwrap_or("unknown")
         )
+    }
+
+    /// Downloads ONLY the model assets needed for the user's chosen `voice_id` (plus Whisper STT if missing).
+    pub fn start_selective_download(&self, voice_id: String) {
+        let status_lock = Arc::clone(&self.download_status);
+        let has_whisper = self.has_local_whisper();
+
+        tokio::spawn(async move {
+            let preset = preset_by_id(&voice_id);
+            {
+                let mut st = status_lock.write().await;
+                st.state = "downloading".to_string();
+                st.percent = 8;
+                st.target_voice = preset.id.to_string();
+                st.detail = format!("Checking assets for {}...", preset.label);
+            }
+
+            let Ok(root) = home_dir() else {
+                let mut st = status_lock.write().await;
+                st.state = "error".to_string();
+                st.detail = "Could not open ~/.freewill".to_string();
+                return;
+            };
+
+            // 1. Ensure Whisper STT model exists if local whisper binary is present
+            if !has_whisper {
+                let target_whisper = root.join("models/ggml-small.bin");
+                if !target_whisper.exists() {
+                    {
+                        let mut st = status_lock.write().await;
+                        st.percent = 18;
+                        st.detail = "Downloading Whisper ggml-small.bin speech recognition model...".to_string();
+                    }
+                    let _ = Command::new("curl")
+                        .args([
+                            "-sL",
+                            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+                            "-o",
+                            &target_whisper.to_string_lossy(),
+                        ])
+                        .status();
+                }
+            }
+
+            // 2. Download ONLY the selected voice's model assets
+            if is_voice_installed(preset.id) {
+                let mut st = status_lock.write().await;
+                st.state = "ready".to_string();
+                st.percent = 100;
+                st.detail = format!("{} is ready.", preset.label);
+                return;
+            }
+
+            match preset.engine {
+                "kokoro_onnx" => {
+                    {
+                        let mut st = status_lock.write().await;
+                        st.percent = 35;
+                        st.detail = "Downloading compact ONNX voice weights (~115 MB)...".to_string();
+                    }
+                    let m1 = root.join("models/kokoro-v1.0.int8.onnx");
+                    let m2 = root.join("models/voices-v1.0.bin");
+                    let _ = Command::new("curl")
+                        .args([
+                            "-sL",
+                            "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx",
+                            "-o",
+                            &m1.to_string_lossy(),
+                        ])
+                        .status();
+                    let _ = Command::new("curl")
+                        .args([
+                            "-sL",
+                            "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
+                            "-o",
+                            &m2.to_string_lossy(),
+                        ])
+                        .status();
+                }
+                "svara_mlx" | "chatterbox_mlx" => {
+                    let py = root.join("tts-venv/bin/python");
+                    {
+                        let mut st = status_lock.write().await;
+                        st.percent = 30;
+                        st.detail = format!("Downloading {} ({})...", preset.label, preset.hf_repo);
+                    }
+                    let dl_script = format!(
+                        "from huggingface_hub import snapshot_download; snapshot_download(repo_id={:?})",
+                        preset.hf_repo
+                    );
+                    let res = Command::new(&py).args(["-c", &dl_script]).output();
+                    if let Ok(out) = res {
+                        if !out.status.success() {
+                            let err = String::from_utf8_lossy(&out.stderr).to_string();
+                            let mut st = status_lock.write().await;
+                            st.state = "error".to_string();
+                            st.detail = format!("Model download failed: {}", err.lines().last().unwrap_or("unknown"));
+                            return;
+                        }
+                    }
+                }
+                _ => {}
+            }
+
+            let mut st = status_lock.write().await;
+            if is_voice_installed(preset.id) {
+                st.state = "ready".to_string();
+                st.percent = 100;
+                st.detail = format!("{} downloaded and ready.", preset.label);
+            } else {
+                st.state = "error".to_string();
+                st.detail = format!("Could not verify {} weights after download.", preset.label);
+            }
+        });
     }
 
     async fn whisper_online(&self) -> bool {
@@ -364,6 +665,8 @@ impl VoiceEngine {
                 "-nt",
                 "-t",
                 "4",
+                "-l",
+                "auto",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -421,50 +724,30 @@ impl VoiceEngine {
     }
 }
 
-fn spawn_kokoro_worker() -> Result<KokoroWorker> {
-    let root = home_dir()?;
+fn spawn_python_worker(root: &Path) -> Result<PythonTtsWorker> {
     let py = root.join("tts-venv/bin/python");
-    let model = root.join("models/kokoro-v1.0.int8.onnx");
-    let voices = root.join("models/voices-v1.0.bin");
-    if !py.exists() || !model.exists() || !voices.exists() {
-        bail!("Kokoro ONNX assets not installed in ~/.freewill");
+    if !py.exists() {
+        bail!("Local TTS runtime ~/.freewill/tts-venv not initialized");
     }
-
     let mut child = Command::new(py)
-        .args([
-            "-u",
-            "-c",
-            KOKORO_WORKER_PY,
-            &model.to_string_lossy(),
-            &voices.to_string_lossy(),
-        ])
+        .args(["-u", "-c", UNIFIED_TTS_WORKER_PY])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
 
-    let stdin = child.stdin.take().context("No Kokoro stdin")?;
-    let mut stdout = BufReader::new(child.stdout.take().context("No Kokoro stdout")?);
+    let stdin = child.stdin.take().context("No TTS worker stdin")?;
+    let mut stdout = BufReader::new(child.stdout.take().context("No TTS worker stdout")?);
     let mut ready_line = String::new();
     stdout.read_line(&mut ready_line)?;
     if !ready_line.contains("ready") {
-        bail!("Kokoro worker failed startup: {ready_line}");
+        bail!("TTS worker failed startup: {ready_line}");
     }
-
-    Ok(KokoroWorker {
+    Ok(PythonTtsWorker {
         _child: child,
         stdin,
         stdout,
     })
-}
-
-fn spawn_macos_say(sentence: &str) -> std::io::Result<Child> {
-    Command::new("say")
-        .args(["-v", "Samantha", "-r", "190", sentence])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
 }
 
 fn strip_whisper_artifacts(s: &str) -> String {
@@ -478,15 +761,26 @@ fn strip_whisper_artifacts(s: &str) -> String {
     trimmed.to_string()
 }
 
-fn clean_for_speech(s: &str) -> String {
+/// Preserves paralinguistic emotion tags (`[laugh]`, `[chuckle]`, `[sigh]`, `<happy>`, `<sigh>`)
+/// when targeting Chatterbox-Turbo or Svara-Orpheus, while stripping markdown formatting symbols.
+fn clean_for_speech(s: &str, engine: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
-        if matches!(ch, '`' | '*' | '#' | '~' | '>' | '_') {
+        if matches!(ch, '`' | '*' | '#' | '~') {
+            continue;
+        }
+        if engine == "kokoro_onnx" && matches!(ch, '[' | ']' | '<' | '>') {
             continue;
         }
         out.push(ch);
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if engine == "kokoro_onnx" {
+        for tag in ["laugh", "chuckle", "sigh", "gasp", "happy", "clear"] {
+            cleaned = cleaned.replace(tag, "");
+        }
+    }
+    cleaned.trim().to_string()
 }
 
 fn convert_to_wav_16k(input: &[u8]) -> Result<Vec<u8>> {

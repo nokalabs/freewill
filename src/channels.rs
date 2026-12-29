@@ -2,12 +2,13 @@ use crate::agents::AgentRegistry;
 use crate::config::{load_config, load_memory_bundle, save_config, Config, TelegramConfig};
 use crate::engine::{AgentSession, GatePolicy, StreamEvent};
 use crate::gatekeeper::ApprovalHub;
+use crate::hardware::SystemProfile;
 use crate::pulse;
-use crate::voice::{VoiceEngine, KOKORO_VOICES};
+use crate::voice::{is_voice_installed, VoiceEngine, VOICE_CATALOG};
 use anyhow::Result;
 use axum::{
     extract::{Multipart, Path, State},
-    http::{header, HeaderMap},
+    http::{header, HeaderMap, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse,
@@ -18,8 +19,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::convert::Infallible;
+use std::process::Command;
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio::time::{sleep, Duration};
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -30,7 +32,8 @@ pub type SharedAgent = Arc<Mutex<AgentSession>>;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub cfg: Config,
+    pub cfg: Arc<RwLock<Config>>,
+    pub system: SystemProfile,
     pub agent: SharedAgent,
     pub agents: AgentRegistry,
     pub approvals: ApprovalHub,
@@ -62,11 +65,24 @@ struct AutopilotReq {
 }
 
 #[derive(Deserialize)]
-struct VoiceUpdateReq {
-    voice: String,
-    speed: f32,
+struct SetupSaveReq {
+    user_name: String,
+    default_language: String,
+    wake_phrase: String,
+    voice_id: String,
+    tts_speed: f32,
+    auto_allow: bool,
     #[serde(default)]
-    preview: bool,
+    download_assets: bool,
+}
+
+#[derive(Deserialize)]
+struct AiplugConnectReq {
+    provider: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    model: String,
 }
 
 #[derive(Deserialize)]
@@ -94,23 +110,137 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/runtime",
             get(|State(st): State<AppState>| async move {
+                let cfg = st.cfg.read().await.clone();
                 let client = {
                     let g = st.agent.lock().await;
                     g.client().clone()
                 };
                 let aiplug_info = client.runtime_info().await;
+                let transports = list_aiplug_transports(&cfg);
                 let vst = st.voice.current_settings().await;
+
+                let voices: Vec<Value> = VOICE_CATALOG
+                    .iter()
+                    .map(|v| {
+                        let (supported, reason) = st.system.supports(
+                            v.min_ram_gb,
+                            v.min_disk_gb,
+                            v.requires_apple_silicon,
+                        );
+                        json!({
+                            "id": v.id,
+                            "label": v.label,
+                            "engine": v.engine,
+                            "hf_repo": v.hf_repo,
+                            "languages": v.languages,
+                            "traits": v.traits,
+                            "size_label": v.size_label,
+                            "min_ram_gb": v.min_ram_gb,
+                            "installed": is_voice_installed(v.id),
+                            "supported": supported,
+                            "disabled_reason": reason,
+                        })
+                    })
+                    .collect();
+
                 Json(json!({
-                    "coordinator": st.cfg.coordinator_name,
-                    "wake_words": st.cfg.wake_words,
+                    "onboarded": cfg.onboarded,
+                    "user_name": cfg.user_name,
+                    "default_language": cfg.default_language,
+                    "wake_phrase": cfg.wake_phrase,
+                    "auto_allow": st.approvals.is_autopilot(),
+                    "system": st.system,
                     "aiplug": aiplug_info,
+                    "aiplug_transports": transports,
                     "stt": st.voice.local_model_label(),
-                    "tts_engine": vst.engine,
-                    "tts_voice": vst.voice,
+                    "voice_id": vst.voice_id,
                     "tts_speed": vst.speed,
-                    "kokoro_ready": st.voice.has_kokoro(),
-                    "voices": KOKORO_VOICES,
+                    "voices": voices,
                 }))
+            }),
+        )
+        .route(
+            "/api/aiplug/connect",
+            post(|State(st): State<AppState>, Json(req): Json<AiplugConnectReq>| async move {
+                let cfg = st.cfg.read().await.clone();
+                let res = configure_aiplug_provider(&cfg, &req.provider, &req.api_key, &req.model);
+                // Restart local aiplug serve so it picks up the newly selected active transport
+                let _ = Command::new("pkill").args(["-f", "aiplug.*serve"]).status();
+                sleep(Duration::from_millis(250)).await;
+                let client = {
+                    let g = st.agent.lock().await;
+                    g.client().clone()
+                };
+                let _ = client.ensure_online().await;
+                Json(res)
+            }),
+        )
+        .route(
+            "/api/onboarding/setup",
+            post(|State(st): State<AppState>, Json(req): Json<SetupSaveReq>| async move {
+                let mut disk_cfg = load_config().unwrap_or_default();
+                disk_cfg.onboarded = true;
+                disk_cfg.user_name = req.user_name.trim().to_string();
+                disk_cfg.default_language = req.default_language;
+                disk_cfg.wake_phrase = req.wake_phrase.trim().to_lowercase();
+                disk_cfg.voice_id = req.voice_id.clone();
+                disk_cfg.tts_speed = req.tts_speed;
+                let _ = save_config(&disk_cfg);
+
+                {
+                    let mut cfg_guard = st.cfg.write().await;
+                    *cfg_guard = disk_cfg.clone();
+                }
+                st.approvals.set_autopilot(req.auto_allow);
+                st.voice
+                    .update_settings(req.voice_id.clone(), req.tts_speed)
+                    .await;
+
+                {
+                    let mut ag = st.agent.lock().await;
+                    let _ = ag.update_config(disk_cfg);
+                }
+
+                if req.download_assets {
+                    st.voice.start_selective_download(req.voice_id);
+                }
+
+                Json(json!({ "ok": true }))
+            }),
+        )
+        .route(
+            "/api/onboarding/progress",
+            get(|State(st): State<AppState>| async move {
+                Json(st.voice.download_progress().await)
+            }),
+        )
+        .route(
+            "/api/voice/preview",
+            post(|State(st): State<AppState>| async move {
+                let cfg = st.cfg.read().await.clone();
+                let sample = if cfg.default_language == "hi" {
+                    "नमस्ते, मैं फ़्रीविल हूँ। बताइए आज हम किस चीज़ पर काम करें?"
+                } else {
+                    "Hey! Good to connect with you. Tell me what's on your mind."
+                };
+                match st.voice.synthesize_chunk(sample).await {
+                    Ok(Some(id)) => Json(json!({ "ok": true, "url": format!("/api/voice/chunk/{id}") })),
+                    Ok(None) => Json(json!({ "ok": false, "error": "Voice interrupted" })),
+                    Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+                }
+            }),
+        )
+        .route(
+            "/api/voice/chunk/{id}",
+            get(|State(st): State<AppState>, Path(id): Path<u64>| async move {
+                match st.voice.read_chunk_bytes(id).await {
+                    Some(bytes) => {
+                        let mut headers = HeaderMap::new();
+                        headers.insert(header::CONTENT_TYPE, "audio/wav".parse().unwrap());
+                        (StatusCode::OK, headers, bytes).into_response()
+                    }
+                    None => (StatusCode::NOT_FOUND, "Chunk expired").into_response(),
+                }
             }),
         )
         .route(
@@ -119,7 +249,6 @@ pub fn build_router(state: AppState) -> Router {
                 let list = st.agents.list().await;
                 let active = st.agents.active_count().await;
                 Json(json!({
-                    "coordinator": st.cfg.coordinator_name,
                     "active_count": active,
                     "agents": list,
                 }))
@@ -128,10 +257,8 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/agents",
             post(|State(st): State<AppState>, Json(req): Json<SpawnAgentReq>| async move {
-                let rec = st
-                    .agents
-                    .spawn_worker(st.cfg.clone(), req.name, req.role, req.task)
-                    .await;
+                let cfg = st.cfg.read().await.clone();
+                let rec = st.agents.spawn_worker(cfg, req.name, req.role, req.task).await;
                 Json(rec)
             }),
         )
@@ -147,14 +274,14 @@ pub fn build_router(state: AppState) -> Router {
             get(|| async { load_memory_bundle().unwrap_or_default() }),
         )
         .route(
-            "/api/pulse",
+            "/api/schedules",
             get(|| async {
                 let st = pulse::load_state().unwrap_or_default();
                 Json(st)
             }),
         )
         .route(
-            "/api/pulse/{id}",
+            "/api/schedules/{id}",
             delete(|Path(id): Path<String>| async move {
                 let ok = pulse::remove_job(&id).unwrap_or(false);
                 Json(json!({ "removed": ok }))
@@ -168,29 +295,10 @@ pub fn build_router(state: AppState) -> Router {
                 Json(json!({
                     "speaking": st.voice.is_speaking(),
                     "local_whisper": st.voice.has_local_whisper(),
-                    "voice": vst.voice,
+                    "voice_id": vst.voice_id,
                     "speed": vst.speed,
                     "active_agents": active_agents,
                 }))
-            }),
-        )
-        .route(
-            "/api/voice/settings",
-            post(|State(st): State<AppState>, Json(req): Json<VoiceUpdateReq>| async move {
-                st.voice.update_settings(req.voice.clone(), req.speed).await;
-                if let Ok(mut disk_cfg) = load_config() {
-                    disk_cfg.tts_voice = req.voice.clone();
-                    disk_cfg.tts_speed = req.speed;
-                    let _ = save_config(&disk_cfg);
-                }
-                if req.preview {
-                    st.voice.interrupt().await;
-                    st.voice.reset_turn();
-                    st.voice
-                        .enqueue_sentence("Hi Ghazi, Cortex is online and ready whenever you want to talk.")
-                        .await;
-                }
-                Json(json!({ "ok": true }))
             }),
         )
         .route(
@@ -295,6 +403,9 @@ pub fn build_router(state: AppState) -> Router {
                             let payload = match ev {
                                 StreamEvent::Delta(d) => json!({ "type": "delta", "delta": d }),
                                 StreamEvent::Tool(t) => json!({ "type": "tool", "name": t }),
+                                StreamEvent::AudioChunk(id) => {
+                                    json!({ "type": "audio", "url": format!("/api/voice/chunk/{id}") })
+                                }
                             };
                             let _ = tx_events.try_send(Ok(Event::default().data(payload.to_string())));
                         })
@@ -316,6 +427,62 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .with_state(state)
+}
+
+fn run_aiplug_cli(cfg: &Config, args: &[&str]) -> (bool, String) {
+    let out = if let Some(entry) = &cfg.aiplug_entry {
+        Command::new("node").arg(entry).args(args).output()
+    } else {
+        Command::new("aiplug").args(args).output()
+    };
+    match out {
+        Ok(o) => {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            (o.status.success(), if s.is_empty() { e } else { s })
+        }
+        Err(e) => (false, e.to_string()),
+    }
+}
+
+fn list_aiplug_transports(cfg: &Config) -> Value {
+    let (ok, raw) = run_aiplug_cli(cfg, &["transport", "list", "--json"]);
+    if ok {
+        serde_json::from_str(&raw).unwrap_or_else(|_| json!([]))
+    } else {
+        json!([])
+    }
+}
+
+fn configure_aiplug_provider(cfg: &Config, provider: &str, api_key: &str, model: &str) -> Value {
+    let slug = provider.trim();
+    if slug.is_empty() {
+        return json!({ "ok": false, "message": "Provider name is required" });
+    }
+    if !api_key.trim().is_empty() || !model.trim().is_empty() {
+        let _ = run_aiplug_cli(cfg, &["transport", "remove", slug, "--yes"]);
+        let mut add_args = vec!["transport", "add", slug, "--yes"];
+        let key_flag;
+        let model_flag;
+        if !api_key.trim().is_empty() {
+            key_flag = format!("--api-key={}", api_key.trim());
+            add_args.push(&key_flag);
+        }
+        if !model.trim().is_empty() {
+            model_flag = format!("--model={}", model.trim());
+            add_args.push(&model_flag);
+        }
+        let (added, msg) = run_aiplug_cli(cfg, &add_args);
+        if !added {
+            return json!({ "ok": false, "message": msg });
+        }
+    }
+    let _ = run_aiplug_cli(cfg, &["transport", "use", slug, "--yes"]);
+    let (tested, test_msg) = run_aiplug_cli(cfg, &["transport", "test", slug]);
+    json!({
+        "ok": tested,
+        "message": test_msg,
+    })
 }
 
 pub async fn run_telegram_loop(
@@ -365,10 +532,10 @@ pub async fn run_telegram_loop(
                         let ok = cmd == "/approve";
                         let note = match approvals.resolve_latest(ok).await {
                             Some(id) => format!(
-                                "Gatekeeper #{id}: {}",
-                                if ok { "approved" } else { "denied" }
+                                "Request #{id}: {}",
+                                if ok { "allowed" } else { "denied" }
                             ),
-                            None => "No pending Gatekeeper request.".to_string(),
+                            None => "No pending permission request.".to_string(),
                         };
                         let _ = send_tg(&http, &base, chat_id, &note).await;
                         continue;

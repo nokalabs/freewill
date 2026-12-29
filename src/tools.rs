@@ -16,10 +16,11 @@ pub fn worker_safe_tool_definitions() -> Vec<Value> {
         def_web_search(),
         def_web_fetch(),
         def_github_cli(),
+        def_mac_screen_see(),
     ]
 }
 
-/// Complete high-frequency tool suite available to Cortex.
+/// Complete high-frequency tool suite available to Freewill.
 pub fn cortex_tool_definitions() -> Vec<Value> {
     vec![
         def_spawn_agent(),
@@ -33,6 +34,8 @@ pub fn cortex_tool_definitions() -> Vec<Value> {
         def_web_search(),
         def_web_fetch(),
         def_github_cli(),
+        def_mac_screen_see(),
+        def_mac_screen_act(),
         def_mac_system(),
         def_mac_personal(),
         def_update_memory(),
@@ -55,6 +58,7 @@ pub async fn execute_worker_safe_tool(name: &str, args: &Value) -> String {
         "search_files" => tool_search_files(args),
         "web_search" => tool_web_search(args).await,
         "web_fetch" => tool_web_fetch(args).await,
+        "mac_screen_see" => tool_mac_screen_see(),
         "github_cli" => {
             let gh_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("");
             if !is_safe_gh(gh_args) {
@@ -179,6 +183,7 @@ pub async fn execute_cortex_tool(
         "search_files" => tool_search_files(args),
         "web_search" => tool_web_search(args).await,
         "web_fetch" => tool_web_fetch(args).await,
+        "mac_screen_see" => tool_mac_screen_see(),
         "github_cli" => {
             let gh_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("");
             let full = format!("gh {gh_args}");
@@ -189,6 +194,7 @@ pub async fn execute_cortex_tool(
         }
         "mac_system" => tool_mac_system(args, gate).await,
         "mac_personal" => tool_mac_personal(args, gate).await,
+        "mac_screen_act" => tool_mac_screen_act(args, gate).await,
         "update_memory" => {
             let content = args.get("markdown").and_then(|v| v.as_str()).unwrap_or("");
             let topic = args.get("topic").and_then(|v| v.as_str());
@@ -463,6 +469,91 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
         }
         _ => format!("Unknown mac_personal action `{action}`"),
     }
+}
+
+fn mac_ui_bin() -> String {
+    dirs::home_dir()
+        .map(|h| h.join(".cargo/bin/freewill-mac-ui"))
+        .filter(|p| p.exists())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "freewill-mac-ui".to_string())
+}
+
+fn tool_mac_screen_see() -> String {
+    match Command::new(mac_ui_bin()).arg("screen-elements").output() {
+        Ok(o) => {
+            let s = String::from_utf8_lossy(&o.stdout).to_string();
+            if s.trim().is_empty() {
+                "No visible screen text detected.".to_string()
+            } else {
+                truncate(&s, 7000)
+            }
+        }
+        Err(e) => format!("freewill-mac-ui error: {e}"),
+    }
+}
+
+async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy) -> String {
+    let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let x = args.get("x").and_then(|v| v.as_i64()).unwrap_or(0);
+    let y = args.get("y").and_then(|v| v.as_i64()).unwrap_or(0);
+    let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+
+    let desc = match action {
+        "click" | "double_click" => format!("{action} screen at ({x}, {y})"),
+        "type" => format!("type text on screen ({} chars)", text.len()),
+        "hotkey" => format!("press hotkey `{text}`"),
+        "open_url" => format!("open URL `{text}`"),
+        _ => format!("mac_screen_act `{action}`"),
+    };
+    if !check_gate(&desc, false, gate).await {
+        return format!("Denied by permission check: {desc}");
+    }
+
+    let bin = mac_ui_bin();
+    let out = match action {
+        "click" => Command::new(bin).args(["click", &x.to_string(), &y.to_string()]).output(),
+        "double_click" => Command::new(bin).args(["double-click", &x.to_string(), &y.to_string()]).output(),
+        "type" => Command::new(bin).args(["type", text]).output(),
+        "hotkey" => Command::new(bin).args(["hotkey", text]).output(),
+        "open_url" => Command::new("open").arg(text).output(),
+        _ => return format!("Unknown mac_screen_act `{action}`"),
+    };
+    match out {
+        Ok(o) => {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if s.is_empty() { "Done".to_string() } else { s }
+        }
+        Err(e) => format!("Screen action failed: {e}"),
+    }
+}
+
+fn def_mac_screen_see() -> Value {
+    json!({
+        "name": "mac_screen_see",
+        "description": "Inspect the live macOS screen using Apple Vision OCR: returns the frontmost app name and `[x, y] label` pixel coordinates for visible buttons, links, tabs, and fields on screen.",
+        "parameters": { "type": "object", "properties": {} }
+    })
+}
+
+fn def_mac_screen_act() -> Value {
+    json!({
+        "name": "mac_screen_act",
+        "description": "Interact with apps and browsers on screen: open a URL, click or double-click at `[x, y]` coordinates returned by `mac_screen_see`, type text into the active input, or press keyboard shortcuts (`cmd+l`, `cmd+t`, `enter`, `tab`). Never enter passwords or bypass CAPTCHAs/2FA—pause and ask the user to complete sensitive auth steps.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["open_url", "click", "double_click", "type", "hotkey"]
+                },
+                "x": { "type": "integer", "description": "Screen X coordinate for click/double_click" },
+                "y": { "type": "integer", "description": "Screen Y coordinate for click/double_click" },
+                "text": { "type": "string", "description": "URL for open_url, text for type, or key combo like 'cmd+l' / 'enter' for hotkey" }
+            },
+            "required": ["action"]
+        }
+    })
 }
 
 fn run_osascript(script: &str) -> String {

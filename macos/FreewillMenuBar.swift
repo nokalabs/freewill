@@ -10,17 +10,30 @@ private func hotKeyHandler(
     userData: UnsafeMutableRawPointer?
 ) -> OSStatus {
     DispatchQueue.main.async {
-        globalAppDelegate?.togglePopoverFromHotkey()
+        globalAppDelegate?.toggleFloatingWaveHUD()
     }
     return noErr
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+/// Borderless, non-activating floating wave HUD anchored at bottom-left.
+/// Automatically fades to near-transparent + click-through when hovered so nothing behind it is blocked.
+final class FloatingWavePanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
     private var statusItem: NSStatusItem!
-    private let popover = NSPopover()
+    private var hudPanel: FloatingWavePanel!
+    private var hudWebView: WKWebView!
+    private var mainWindow: NSWindow?
+    private var mainWebView: WKWebView?
     private var daemonProcess: Process?
     private var hotKeyRef: EventHotKeyRef?
-    private let daemonURL = URL(string: "http://127.0.0.1:3777")!
+    private var mouseTimer: Timer?
+    private var hudFadedByHover = false
+
+    private let baseURL = "http://127.0.0.1:3777"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         globalAppDelegate = self
@@ -28,30 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         ensureDaemonRunning()
 
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let btn = statusItem.button {
-            if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Freewill") {
-                img.isTemplate = true
-                btn.image = img
-            } else {
-                btn.title = "FW"
-            }
-            btn.toolTip = "Freewill (Option+Space to summon, Right-click for menu)"
-            btn.action = #selector(handleStatusClick(_:))
-            btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            btn.target = self
-        }
-
-        let vc = WebPopoverController(url: daemonURL)
-        popover.contentViewController = vc
-        popover.behavior = .transient
-        popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentSize = NSSize(width: 460, height: 600)
-
+        setupStatusItem()
+        setupFloatingWaveHUD()
         registerGlobalHotKey()
+        checkFirstRunOnboarding()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        mouseTimer?.invalidate()
         if let hk = hotKeyRef {
             UnregisterEventHotKey(hk)
         }
@@ -60,34 +57,171 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func handleStatusClick(_ sender: NSStatusBarButton) {
-        guard let event = NSApp.currentEvent else { return }
-        if event.type == .rightMouseUp {
-            let menu = NSMenu()
-            menu.addItem(NSMenuItem(title: "Summon Freewill (⌥Space)", action: #selector(togglePopover), keyEquivalent: ""))
-            menu.addItem(NSMenuItem(title: "Open in Browser", action: #selector(openBrowser), keyEquivalent: "o"))
-            menu.addItem(NSMenuItem.separator())
-            menu.addItem(NSMenuItem(title: "Quit Freewill", action: #selector(quitApp), keyEquivalent: "q"))
-            statusItem.menu = menu
-            statusItem.button?.performClick(nil)
-            statusItem.menu = nil
-        } else {
-            togglePopover()
+    private func setupStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let btn = statusItem.button {
+            if let img = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Freewill") {
+                img.isTemplate = true
+                btn.image = img
+            } else {
+                btn.title = "FW"
+            }
+            btn.toolTip = "Freewill (Option+Space for voice wave, click for app & settings)"
+            btn.action = #selector(showStatusMenu)
+            btn.target = self
         }
     }
 
-    func togglePopoverFromHotkey() {
-        togglePopover()
+    @objc private func showStatusMenu() {
+        let menu = NSMenu()
+        let hudTitle = hudPanel.isVisible ? "Hide Voice Wave (⌥Space)" : "Voice Wave (⌥Space)"
+        menu.addItem(NSMenuItem(title: hudTitle, action: #selector(toggleFloatingWaveHUD), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Open Freewill...", action: #selector(openMainWindow), keyEquivalent: "o"))
+        menu.addItem(NSMenuItem(title: "Settings...", action: #selector(openSettingsWindow), keyEquivalent: ","))
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(NSMenuItem(title: "Quit Freewill", action: #selector(quitApp), keyEquivalent: "q"))
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
     }
 
-    @objc private func togglePopover() {
-        guard let btn = statusItem.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
+    private func setupFloatingWaveHUD() {
+        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let width: CGFloat = 248
+        let height: CGFloat = 68
+        let rect = NSRect(
+            x: screenFrame.minX + 20,
+            y: screenFrame.minY + 20,
+            width: width,
+            height: height
+        )
+
+        hudPanel = FloatingWavePanel(
+            contentRect: rect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        hudPanel.level = .floating
+        hudPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        hudPanel.isOpaque = false
+        hudPanel.backgroundColor = .clear
+        hudPanel.hasShadow = false
+        hudPanel.alphaValue = 0.80
+
+        let cfg = WKWebViewConfiguration()
+        hudWebView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: cfg)
+        hudWebView.uiDelegate = self
+        hudWebView.setValue(false, forKey: "drawsBackground")
+        hudWebView.wantsLayer = true
+        hudWebView.layer?.cornerRadius = 22
+        hudWebView.layer?.masksToBounds = true
+        hudPanel.contentView = hudWebView
+
+        // Poll mouse cursor lightly at 25Hz while HUD is visible so hover auto-fades & passes clicks through
+        mouseTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
+            self?.updateHoverFade()
+        }
+    }
+
+    private func updateHoverFade() {
+        guard hudPanel != nil, hudPanel.isVisible else { return }
+        let mouseLoc = NSEvent.mouseLocation
+        let inside = hudPanel.frame.insetBy(dx: -6, dy: -6).contains(mouseLoc)
+        if inside && !hudFadedByHover {
+            hudFadedByHover = true
+            hudPanel.ignoresMouseEvents = true
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                hudPanel.animator().alphaValue = 0.14
+            }
+        } else if !inside && hudFadedByHover {
+            hudFadedByHover = false
+            hudPanel.ignoresMouseEvents = false
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                hudPanel.animator().alphaValue = 0.80
+            }
+        }
+    }
+
+    @objc func toggleFloatingWaveHUD() {
+        ensureDaemonRunning()
+        if hudPanel.isVisible {
+            hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice();", completionHandler: nil)
+            hudPanel.orderOut(nil)
+            hudFadedByHover = false
+            hudPanel.ignoresMouseEvents = false
         } else {
-            ensureDaemonRunning()
-            popover.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
+            if let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+                hudPanel.setFrameOrigin(NSPoint(x: screenFrame.minX + 20, y: screenFrame.minY + 20))
+            }
+            hudPanel.alphaValue = 0.80
+            hudPanel.orderFrontRegardless()
+            let target = URL(string: "\(baseURL)/?hud=1")!
+            if hudWebView.url == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.hudWebView.load(URLRequest(url: target))
+                }
+            } else {
+                hudWebView.evaluateJavaScript("window.startHudVoice && window.startHudVoice();", completionHandler: nil)
+            }
+        }
+    }
+
+    @objc private func openMainWindow() {
+        showFullWindow(hash: "")
+    }
+
+    @objc private func openSettingsWindow() {
+        showFullWindow(hash: "#settings")
+    }
+
+    private func showFullWindow(hash: String) {
+        ensureDaemonRunning()
+        if mainWindow == nil {
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 920, height: 650),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "Freewill"
+            win.titlebarAppearsTransparent = true
+            win.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.04, blue: 0.05, alpha: 1.0)
+            win.appearance = NSAppearance(named: .darkAqua)
+            win.center()
+            win.isReleasedWhenClosed = false
+
+            let web = WKWebView(frame: win.contentView!.bounds, configuration: WKWebViewConfiguration())
+            web.autoresizingMask = [.width, .height]
+            web.uiDelegate = self
+            web.setValue(false, forKey: "drawsBackground")
+            win.contentView = web
+
+            mainWindow = win
+            mainWebView = web
+        }
+
+        let url = URL(string: "\(baseURL)/\(hash)")!
+        mainWebView?.load(URLRequest(url: url))
+        mainWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func checkFirstRunOnboarding() {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self = self, let url = URL(string: "\(self.baseURL)/api/runtime") else { return }
+            URLSession.shared.dataTask(with: url) { data, _, _ in
+                guard let data = data,
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let onboarded = obj["onboarded"] as? Bool else { return }
+                if !onboarded {
+                    DispatchQueue.main.async {
+                        self.showFullWindow(hash: "#onboarding")
+                    }
+                }
+            }.resume()
         }
     }
 
@@ -104,8 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             nil,
             nil
         )
-        let hotKeyID = EventHotKeyID(signature: OSType(0x46574C4C), id: 1) // 'FWLL'
-        // Option + Space (kVK_Space = 49, optionKey = 2048)
+        let hotKeyID = EventHotKeyID(signature: OSType(0x46574C4C), id: 1)
         RegisterEventHotKey(
             UInt32(kVK_Space),
             UInt32(optionKey),
@@ -116,16 +249,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    @objc private func openBrowser() {
-        NSWorkspace.shared.open(daemonURL)
-    }
-
     @objc private func quitApp() {
         NSApp.terminate(nil)
     }
 
     private func ensureDaemonRunning() {
-        let healthURL = URL(string: "http://127.0.0.1:3777/healthz")!
+        let healthURL = URL(string: "\(baseURL)/healthz")!
         var req = URLRequest(url: healthURL)
         req.timeoutInterval = 0.5
         let sem = DispatchSemaphore(value: 0)
@@ -153,38 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? proc.run()
         daemonProcess = proc
     }
-}
 
-final class WebPopoverController: NSViewController, WKUIDelegate {
-    private let targetURL: URL
-    private var webView: WKWebView!
-
-    init(url: URL) {
-        self.targetURL = url
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func loadView() {
-        let cfg = WKWebViewConfiguration()
-        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 460, height: 600), configuration: cfg)
-        webView.uiDelegate = self
-        webView.setValue(false, forKey: "drawsBackground")
-        self.view = webView
-    }
-
-    override func viewWillAppear() {
-        super.viewWillAppear()
-        if webView.url == nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self = self else { return }
-                self.webView.load(URLRequest(url: self.targetURL))
-            }
-        }
-    }
-
-    // Automatically grant microphone capture permission inside Freewill's local HUD
     func webView(
         _ webView: WKWebView,
         requestMediaCapturePermissionFor origin: WKSecurityOrigin,

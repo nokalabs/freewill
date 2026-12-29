@@ -33,7 +33,7 @@ pub struct PulseState {
 }
 
 pub fn load_state() -> Result<PulseState> {
-    let path = home_dir()?.join("pulse.json");
+    let path = home_dir()?.join("schedules.json");
     if !path.exists() {
         return Ok(PulseState::default());
     }
@@ -42,7 +42,7 @@ pub fn load_state() -> Result<PulseState> {
 }
 
 pub fn save_state(state: &PulseState) -> Result<()> {
-    let path = home_dir()?.join("pulse.json");
+    let path = home_dir()?.join("schedules.json");
     fs::write(path, serde_json::to_string_pretty(state)?)?;
     Ok(())
 }

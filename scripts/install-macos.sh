@@ -7,6 +7,11 @@ cd "$ROOT"
 echo "==> Installing freewill Rust binary to ~/.cargo/bin/freewill..."
 cargo install --path . --quiet
 
+echo "==> Compiling native Apple Vision screen-OCR & UI automation helper (~/.cargo/bin/freewill-mac-ui)..."
+swiftc -O "$ROOT/macos/FreewillMacUI.swift" \
+  -framework AppKit -framework Vision -framework CoreGraphics \
+  -o "$HOME/.cargo/bin/freewill-mac-ui"
+
 APP_DIR="$HOME/Applications/Freewill.app/Contents"
 mkdir -p "$APP_DIR/MacOS"
 
@@ -28,18 +33,19 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
   <key>LSUIElement</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Freewill uses microphone input for voice-activated conversation.</string>
+  <string>Freewill uses microphone input for live voice conversation.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Freewill uses speech recognition for hands-free voice prompts.</string>
 </dict>
 </plist>
 PLIST
 
-echo "==> Compiling native macOS Menu Bar app (~/Applications/Freewill.app)..."
+echo "==> Compiling native macOS Menu Bar & Floating Wave HUD app (~/Applications/Freewill.app)..."
 swiftc -O "$ROOT/macos/FreewillMenuBar.swift" \
-  -framework AppKit -framework WebKit \
+  -framework AppKit -framework WebKit -framework Carbon \
   -o "$APP_DIR/MacOS/FreewillMenuBar"
 
 echo "==> Installed:"
-echo "    CLI: ~/.cargo/bin/freewill"
-echo "    App: ~/Applications/Freewill.app"
+echo "    CLI:    ~/.cargo/bin/freewill"
+echo "    Mac UI: ~/.cargo/bin/freewill-mac-ui"
+echo "    App:    ~/Applications/Freewill.app"
