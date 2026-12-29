@@ -24,6 +24,7 @@ pub struct VoicePreset {
     pub languages: &'static str,
     pub traits: &'static str,
     pub size_label: &'static str,
+    pub expected_mb: u64,
     pub min_ram_gb: u64,
     pub min_disk_gb: u64,
     pub requires_apple_silicon: bool,
@@ -39,6 +40,7 @@ pub const VOICE_CATALOG: &[VoicePreset] = &[
         languages: "English",
         traits: "Warm and expressive. Laughs, sighs and says \"um\" the way people do.",
         size_label: "~420 MB",
+        expected_mb: 420,
         min_ram_gb: 8,
         min_disk_gb: 2,
         requires_apple_silicon: true,
@@ -52,6 +54,7 @@ pub const VOICE_CATALOG: &[VoicePreset] = &[
         languages: "English",
         traits: "Same voice as Aria at higher precision. Slightly smoother, needs more memory.",
         size_label: "~710 MB",
+        expected_mb: 710,
         min_ram_gb: 12,
         min_disk_gb: 3,
         requires_apple_silicon: true,
@@ -65,6 +68,7 @@ pub const VOICE_CATALOG: &[VoicePreset] = &[
         languages: "Hindi and English",
         traits: "Female voice. Switches between Hindi (Devanagari) and English mid-conversation.",
         size_label: "~610 MB",
+        expected_mb: 610,
         min_ram_gb: 8,
         min_disk_gb: 2,
         requires_apple_silicon: true,
@@ -78,6 +82,7 @@ pub const VOICE_CATALOG: &[VoicePreset] = &[
         languages: "Hindi and English",
         traits: "Male voice. Switches between Hindi (Devanagari) and English mid-conversation.",
         size_label: "~610 MB (shared with Meera)",
+        expected_mb: 610,
         min_ram_gb: 8,
         min_disk_gb: 2,
         requires_apple_silicon: true,
@@ -91,6 +96,7 @@ pub const VOICE_CATALOG: &[VoicePreset] = &[
         languages: "English",
         traits: "Small and instant, but plainer. For Macs with little memory.",
         size_label: "~115 MB",
+        expected_mb: 115,
         min_ram_gb: 4,
         min_disk_gb: 1,
         requires_apple_silicon: false,
@@ -130,36 +136,75 @@ pub fn voice_ref_path(id: &str) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("/nonexistent"))
 }
 
-fn hf_repo_cached(repo_id: &str) -> bool {
+fn hf_repo_dir(repo_id: &str) -> Option<PathBuf> {
     if repo_id.is_empty() {
-        return false;
+        return None;
     }
-    let Some(home) = dirs::home_dir() else {
+    let home = dirs::home_dir()?;
+    let folder = format!("models--{}", repo_id.replace('/', "--"));
+    Some(home.join(".cache/huggingface/hub").join(folder))
+}
+
+fn hf_repo_cached(repo_id: &str) -> bool {
+    let Some(repo_dir) = hf_repo_dir(repo_id) else {
         return false;
     };
-    let folder = format!("models--{}", repo_id.replace('/', "--"));
-    let snapshots = home.join(".cache/huggingface/hub").join(folder).join("snapshots");
+    let snapshots = repo_dir.join("snapshots");
     if !snapshots.exists() {
         return false;
     }
+    // HuggingFace symlinks `model.safetensors` into `snapshots/<rev>/` ONLY after the full
+    // multi-hundred-MB weight blob finishes downloading and verifies. Checking `>= 50 MB`
+    // avoids false positives from tiny auxiliary files like `conds.safetensors` (161 KB).
     std::fs::read_dir(&snapshots)
         .ok()
-        .map(|mut d| d.any(|e| {
-            e.ok()
-                .map(|entry| {
-                    std::fs::read_dir(entry.path())
-                        .ok()
-                        .map(|mut f| f.any(|x| {
-                            x.ok()
-                                .and_then(|fi| fi.file_name().into_string().ok())
-                                .map(|n| n.ends_with(".safetensors"))
-                                .unwrap_or(false)
-                        }))
-                        .unwrap_or(false)
-                })
-                .unwrap_or(false)
-        }))
+        .map(|mut d| {
+            d.any(|e| {
+                e.ok()
+                    .map(|entry| {
+                        let model_path = entry.path().join("model.safetensors");
+                        if let Ok(meta) = std::fs::metadata(&model_path) {
+                            if meta.len() >= 50_000_000 {
+                                return true;
+                            }
+                        }
+                        std::fs::read_dir(entry.path())
+                            .ok()
+                            .map(|mut f| {
+                                f.any(|x| {
+                                    x.ok()
+                                        .map(|fi| {
+                                            let p = fi.path();
+                                            p.file_name()
+                                                .and_then(|n| n.to_str())
+                                                .map(|n| n.ends_with(".safetensors"))
+                                                .unwrap_or(false)
+                                                && std::fs::metadata(&p)
+                                                    .map(|m| m.len() >= 50_000_000)
+                                                    .unwrap_or(false)
+                                        })
+                                        .unwrap_or(false)
+                                })
+                            })
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+            })
+        })
         .unwrap_or(false)
+}
+
+fn dir_bytes(path: &Path) -> u64 {
+    std::fs::read_dir(path)
+        .ok()
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| e.metadata().ok())
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -536,18 +581,29 @@ impl VoiceEngine {
     }
 
     /// Downloads ONLY the model assets needed for the user's chosen `voice_id` (plus Whisper STT if missing).
-    pub fn start_selective_download(&self, voice_id: String) {
+    /// Only activates `voice_id` in config & live settings once the full weights verify on disk.
+    pub fn start_selective_download(
+        &self,
+        voice_id: String,
+        tts_speed: f32,
+        cfg_lock: Arc<RwLock<Config>>,
+    ) {
         let status_lock = Arc::clone(&self.download_status);
+        let settings_lock = Arc::clone(&self.settings);
         let has_whisper = self.has_local_whisper();
 
         tokio::spawn(async move {
             let preset = preset_by_id(&voice_id);
             {
                 let mut st = status_lock.write().await;
+                if st.state == "downloading" && st.target_voice == preset.id {
+                    // Already downloading this exact voice — don't spawn a duplicate download.
+                    return;
+                }
                 st.state = "downloading".to_string();
-                st.percent = 8;
+                st.percent = 5;
                 st.target_voice = preset.id.to_string();
-                st.detail = format!("Checking assets for {}...", preset.label);
+                st.detail = format!("Preparing {} ({})…", preset.label, preset.size_label);
             }
 
             let Ok(root) = home_dir() else {
@@ -563,98 +619,169 @@ impl VoiceEngine {
                 if !target_whisper.exists() {
                     {
                         let mut st = status_lock.write().await;
-                        st.percent = 18;
-                        st.detail = "Downloading Whisper ggml-small.bin speech recognition model...".to_string();
+                        st.percent = 10;
+                        st.detail = "Downloading Whisper speech recognition model…".to_string();
                     }
-                    let _ = Command::new("curl")
-                        .args([
-                            "-sL",
-                            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
-                            "-o",
-                            &target_whisper.to_string_lossy(),
-                        ])
-                        .status();
+                    let tw = target_whisper.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        Command::new("curl")
+                            .args([
+                                "-sL",
+                                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+                                "-o",
+                                &tw.to_string_lossy(),
+                            ])
+                            .status()
+                    })
+                    .await;
                 }
             }
 
-            // 2. Download ONLY the selected voice's model assets
+            // 2. Download ONLY the selected voice's model assets (blocking I/O runs on spawn_blocking
+            // while a lightweight watcher polls live bytes on disk so the progress bar moves smoothly).
+            if !is_voice_installed(preset.id) {
+                let stop_watch = Arc::new(AtomicBool::new(false));
+                let watch_flag = Arc::clone(&stop_watch);
+                let watch_status = Arc::clone(&status_lock);
+                let watch_root = root.clone();
+                let watch_preset = preset;
+                let watcher = tokio::spawn(async move {
+                    let expected_bytes = (watch_preset.expected_mb.max(1) * 1024 * 1024) as f64;
+                    while !watch_flag.load(Ordering::Relaxed) {
+                        let bytes = match watch_preset.engine {
+                            "kokoro_onnx" => {
+                                let p1 = watch_root.join("models/kokoro-v1.0.int8.onnx");
+                                let p2 = watch_root.join("models/voices-v1.0.bin");
+                                std::fs::metadata(p1).map(|m| m.len()).unwrap_or(0)
+                                    + std::fs::metadata(p2).map(|m| m.len()).unwrap_or(0)
+                            }
+                            _ => hf_repo_dir(watch_preset.hf_repo)
+                                .map(|d| dir_bytes(&d.join("blobs")))
+                                .unwrap_or(0),
+                        };
+                        let mb = bytes / (1024 * 1024);
+                        let pct = (((bytes as f64 / expected_bytes) * 90.0) as u8).clamp(8, 95);
+                        {
+                            let mut st = watch_status.write().await;
+                            if st.state == "downloading" && st.target_voice == watch_preset.id {
+                                st.percent = pct;
+                                st.detail = if mb > 0 {
+                                    format!(
+                                        "Downloading {} — {} / {} MB ({}%)",
+                                        watch_preset.label, mb, watch_preset.expected_mb, pct
+                                    )
+                                } else {
+                                    format!("Downloading {} ({})…", watch_preset.label, watch_preset.size_label)
+                                };
+                            }
+                        }
+                        sleep(Duration::from_millis(500)).await;
+                    }
+                });
+
+                let dl_err: Option<String> = match preset.engine {
+                    "kokoro_onnx" => {
+                        let r_clone = root.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let m1 = r_clone.join("models/kokoro-v1.0.int8.onnx");
+                            let m2 = r_clone.join("models/voices-v1.0.bin");
+                            let s1 = Command::new("curl")
+                                .args([
+                                    "-sfL",
+                                    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx",
+                                    "-o",
+                                    &m1.to_string_lossy(),
+                                ])
+                                .status();
+                            let s2 = Command::new("curl")
+                                .args([
+                                    "-sfL",
+                                    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
+                                    "-o",
+                                    &m2.to_string_lossy(),
+                                ])
+                                .status();
+                            if s1.map(|s| s.success()).unwrap_or(false) && s2.map(|s| s.success()).unwrap_or(false) {
+                                None
+                            } else {
+                                Some("Failed downloading Kokoro model files.".to_string())
+                            }
+                        })
+                        .await
+                        .unwrap_or_else(|e| Some(e.to_string()))
+                    }
+                    "chatterbox_turbo" | "chatterbox_mtl" => {
+                        let py = root.join("tts-venv/bin/python");
+                        let dl_script = format!(
+                            "from huggingface_hub import snapshot_download; snapshot_download(repo_id={:?})",
+                            preset.hf_repo
+                        );
+                        let ref_url = preset.ref_url;
+                        let preset_id = preset.id.to_string();
+                        tokio::task::spawn_blocking(move || {
+                            if !ref_url.is_empty() {
+                                let ref_path = voice_ref_path(&preset_id);
+                                if let Some(dir) = ref_path.parent() {
+                                    let _ = std::fs::create_dir_all(dir);
+                                }
+                                let _ = Command::new("curl")
+                                    .args(["-sfL", ref_url, "-o", &ref_path.to_string_lossy()])
+                                    .status();
+                            }
+                            match Command::new(&py)
+                                .env("HF_HUB_DISABLE_XET", "1")
+                                .args(["-c", &dl_script])
+                                .output()
+                            {
+                                Ok(out) if out.status.success() => None,
+                                Ok(out) => {
+                                    let err = String::from_utf8_lossy(&out.stderr).to_string();
+                                    Some(format!(
+                                        "Download failed: {}",
+                                        err.lines().last().unwrap_or("unknown error")
+                                    ))
+                                }
+                                Err(e) => Some(format!("Download failed: {e}")),
+                            }
+                        })
+                        .await
+                        .unwrap_or_else(|e| Some(e.to_string()))
+                    }
+                    _ => None,
+                };
+
+                stop_watch.store(true, Ordering::Relaxed);
+                let _ = watcher.await;
+
+                if let Some(msg) = dl_err {
+                    let mut st = status_lock.write().await;
+                    st.state = "error".to_string();
+                    st.detail = msg;
+                    return;
+                }
+            }
+
             if is_voice_installed(preset.id) {
+                // Download verified completely on disk — NOW activate this voice!
+                let mut disk_cfg = crate::config::load_config().unwrap_or_default();
+                disk_cfg.voice_id = preset.id.to_string();
+                disk_cfg.tts_speed = tts_speed.clamp(0.7, 1.4);
+                let _ = crate::config::save_config(&disk_cfg);
+                {
+                    let mut cg = cfg_lock.write().await;
+                    *cg = disk_cfg;
+                }
+                {
+                    let mut sg = settings_lock.write().await;
+                    sg.voice_id = preset.id.to_string();
+                    sg.speed = tts_speed.clamp(0.7, 1.4);
+                }
                 let mut st = status_lock.write().await;
                 st.state = "ready".to_string();
                 st.percent = 100;
-                st.detail = format!("{} is ready.", preset.label);
-                return;
-            }
-
-            match preset.engine {
-                "kokoro_onnx" => {
-                    {
-                        let mut st = status_lock.write().await;
-                        st.percent = 35;
-                        st.detail = "Downloading compact ONNX voice weights (~115 MB)...".to_string();
-                    }
-                    let m1 = root.join("models/kokoro-v1.0.int8.onnx");
-                    let m2 = root.join("models/voices-v1.0.bin");
-                    let _ = Command::new("curl")
-                        .args([
-                            "-sL",
-                            "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx",
-                            "-o",
-                            &m1.to_string_lossy(),
-                        ])
-                        .status();
-                    let _ = Command::new("curl")
-                        .args([
-                            "-sL",
-                            "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
-                            "-o",
-                            &m2.to_string_lossy(),
-                        ])
-                        .status();
-                }
-                "chatterbox_turbo" | "chatterbox_mtl" => {
-                    let py = root.join("tts-venv/bin/python");
-                    {
-                        let mut st = status_lock.write().await;
-                        st.percent = 30;
-                        st.detail = format!("Downloading {} ({})...", preset.label, preset.hf_repo);
-                    }
-                    let dl_script = format!(
-                        "from huggingface_hub import snapshot_download; snapshot_download(repo_id={:?})",
-                        preset.hf_repo
-                    );
-                    if !preset.ref_url.is_empty() {
-                        let ref_path = voice_ref_path(preset.id);
-                        if let Some(dir) = ref_path.parent() {
-                            let _ = std::fs::create_dir_all(dir);
-                        }
-                        let _ = Command::new("curl")
-                            .args(["-sfL", preset.ref_url, "-o", &ref_path.to_string_lossy()])
-                            .status();
-                    }
-                    let res = Command::new(&py)
-                        .env("HF_HUB_DISABLE_XET", "1")
-                        .args(["-c", &dl_script])
-                        .output();
-                    if let Ok(out) = res {
-                        if !out.status.success() {
-                            let err = String::from_utf8_lossy(&out.stderr).to_string();
-                            let mut st = status_lock.write().await;
-                            st.state = "error".to_string();
-                            st.detail = format!("Model download failed: {}", err.lines().last().unwrap_or("unknown"));
-                            return;
-                        }
-                    }
-                }
-                _ => {}
-            }
-
-            let mut st = status_lock.write().await;
-            if is_voice_installed(preset.id) {
-                st.state = "ready".to_string();
-                st.percent = 100;
-                st.detail = format!("{} downloaded and ready.", preset.label);
+                st.detail = format!("{} downloaded and enabled.", preset.label);
             } else {
+                let mut st = status_lock.write().await;
                 st.state = "error".to_string();
                 st.detail = format!("Could not verify {} weights after download.", preset.label);
             }

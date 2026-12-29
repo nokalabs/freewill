@@ -639,6 +639,40 @@
     .status-dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; background: rgba(255, 255, 255, 0.06); color: var(--muted); }
     .status-dot.ok { background: rgba(74, 222, 128, 0.15); color: #4ade80; }
     .status-dot.bad { background: rgba(248, 113, 113, 0.15); color: #f87171; }
+    button.status-dot.check-btn {
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.03);
+      padding: 0;
+      cursor: pointer;
+      transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+    }
+    button.status-dot.check-btn .ghost-check { opacity: 0; transition: opacity 140ms ease; }
+    button.status-dot.check-btn:not(.ok):not(.busy):not(:disabled):hover {
+      border-color: rgba(74, 222, 128, 0.7);
+      background: rgba(74, 222, 128, 0.10);
+      color: rgba(74, 222, 128, 0.75);
+    }
+    button.status-dot.check-btn:not(.ok):not(.busy):not(:disabled):hover .ghost-check { opacity: 1; }
+    button.status-dot.check-btn.ok {
+      border-color: rgba(74, 222, 128, 0.35);
+      background: rgba(74, 222, 128, 0.15);
+      color: #4ade80;
+    }
+    button.status-dot.check-btn.bad {
+      border-color: rgba(248, 113, 113, 0.4);
+      background: rgba(248, 113, 113, 0.15);
+      color: #f87171;
+    }
+    button.status-dot.check-btn.busy {
+      border-color: rgba(255, 255, 255, 0.28);
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--fg);
+      cursor: wait;
+    }
+    button.status-dot.check-btn:disabled { opacity: 0.38; cursor: default; }
+    @keyframes spinArc { to { transform: rotate(360deg); } }
+    .spin-icon { width: 13px; height: 13px; animation: spinArc 0.9s linear infinite; }
+    @media (prefers-reduced-motion: reduce) { .spin-icon { animation: none; } }
     .prov-body { padding: 4px 14px 14px; border-top: 1px solid var(--divider); }
     .icon-btn.danger:hover { background: rgba(248, 113, 113, 0.14); color: #f87171; }
 
@@ -2004,15 +2038,18 @@
     document.getElementById('openSettingsBtn').onclick = () => openSettingsTab('general');
     document.getElementById('stCloseBtn').onclick = () => {
       stopSamplePreview();
+      stopVoicePoll();
       stModal.close();
     };
     stModal.addEventListener('click', (e) => {
-      if (e.target === stModal) { stopSamplePreview(); stModal.close(); }
+      if (e.target === stModal) { stopSamplePreview(); stopVoicePoll(); stModal.close(); }
     });
+    stModal.addEventListener('close', () => { stopSamplePreview(); stopVoicePoll(); });
 
     document.querySelectorAll('#stTabs button').forEach((b) => {
       b.onclick = () => {
         stopSamplePreview();
+        stopVoicePoll();
         activeStTab = b.dataset.sttab;
         document.querySelectorAll('#stTabs button').forEach(x => x.classList.toggle('active', x === b));
         renderSettingsTab();
@@ -2025,6 +2062,11 @@
         previewAudioEl = null;
       }
       previewingVoiceId = null;
+    }
+
+    let voicePollTimer = null;
+    function stopVoicePoll() {
+      if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null; }
     }
 
     async function renderSettingsTab() {
@@ -2161,6 +2203,8 @@
     const LOCAL_PROVIDERS = new Set(['ollama', 'lm-studio', 'llama-cpp', 'llamafile', 'vllm', 'localai']);
     const providerLabel = (slug) => PROVIDER_LABELS[slug] || slug;
     const CHECK_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:13px;height:13px;stroke-width:2.6"><polyline points="20 6 9 17 4 12"/></svg>';
+    const GHOST_CHECK_SVG = '<svg class="svg-icon ghost-check" viewBox="0 0 24 24" aria-hidden="true" style="width:13px;height:13px;stroke-width:2.6"><polyline points="20 6 9 17 4 12"/></svg>';
+    const SPIN_SVG = '<svg class="svg-icon spin-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>';
     const WARN_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:13px;height:13px;stroke-width:2.6"><path d="M12 8v5"/><path d="M12 17h.01"/></svg>';
     const PLUS_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>';
     const TRASH_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
@@ -2212,20 +2256,18 @@
       const listHtml = provs.length ? provs.map((p) => {
         const isOk = p.active && working;
         const dotCls = p.active ? (isOk ? 'ok' : 'bad') : '';
-        const dotIcon = p.active ? (isOk ? CHECK_SVG : WARN_SVG) : '';
+        const dotIcon = p.active ? (isOk ? CHECK_SVG : WARN_SVG) : GHOST_CHECK_SVG;
         const stateText = p.active ? (isOk ? 'Enabled' : 'Check config') : '';
         return `
           <details class="provider" data-prov-card="${escapeHtml(p.name)}">
             <summary>
-              <span class="status-dot ${dotCls}" ${p.active ? 'id="activeProvDot"' : ''}>${dotIcon}</span>
+              <button type="button" class="status-dot check-btn ${dotCls}" ${p.active ? 'id="activeProvDot"' : ''} data-activate="${escapeHtml(p.name)}" aria-pressed="${p.active ? 'true' : 'false'}" title="${p.active ? escapeHtml(providerLabel(p.name)) + ' is active' : 'Click to enable ' + escapeHtml(providerLabel(p.name))}">${dotIcon}</button>
               <span class="prov-main">
                 <div class="prov-name">${escapeHtml(providerLabel(p.name))}</div>
                 <div class="prov-model">${escapeHtml(p.model || 'No model set')}</div>
               </span>
               <span class="prov-actions">
-                ${p.active
-                  ? `<span class="prov-state ${dotCls}" id="activeProvState">${stateText}</span>`
-                  : `<button class="flat-btn" type="button" data-activate="${escapeHtml(p.name)}">Activate</button>`}
+                ${p.active ? `<span class="prov-state ${dotCls}" id="activeProvState">${stateText}</span>` : ''}
                 <button class="icon-btn danger" type="button" data-delete-prov="${escapeHtml(p.name)}" title="Delete ${escapeHtml(providerLabel(p.name))}" aria-label="Delete ${escapeHtml(providerLabel(p.name))}">${TRASH_SVG}</button>
               </span>
             </summary>
@@ -2243,8 +2285,7 @@
                   <span data-msg="${escapeHtml(p.name)}" style="font-size:12px"></span>
                   <span style="display:flex;gap:8px">
                     <button class="flat-btn" type="button" data-test-prov="${escapeHtml(p.name)}">Test</button>
-                    <button class="flat-btn ${p.active ? 'light' : ''}" type="button" data-save-prov="${escapeHtml(p.name)}" data-keep-active="${p.active ? 'true' : 'false'}">Save</button>
-                    ${p.active ? '' : `<button class="flat-btn light" type="button" data-save-activate="${escapeHtml(p.name)}">Save &amp; Activate</button>`}
+                    <button class="flat-btn light" type="button" data-save-prov="${escapeHtml(p.name)}" data-keep-active="${p.active ? 'true' : 'false'}">Save</button>
                   </span>
                 </div>
               </div>
@@ -2263,7 +2304,7 @@
           </div>
           <div class="setting-row">
             <span style="display:flex;align-items:center;gap:10px">
-              <span class="status-dot ${thinkOn ? 'ok' : ''}">${thinkOn ? CHECK_SVG : ''}</span>
+              <button id="aiChatThinkingDot" type="button" class="status-dot check-btn ${thinkOn ? 'ok' : ''}" aria-pressed="${thinkOn ? 'true' : 'false'}" title="Toggle thinking mode in text chat">${thinkOn ? CHECK_SVG : GHOST_CHECK_SVG}</button>
               <div class="setting-text">Thinking mode in text chat
                 <small>Off by default for snappy replies. Voice mode always keeps thinking off; background agents always keep thinking on.</small>
               </div>
@@ -2274,7 +2315,7 @@
         <div class="prov-toolbar">
           <div>
             <div class="panel-title">AI Providers</div>
-            <div class="prov-toolbar-sub">New providers are tested before being added. Changing only the model keeps your saved key.</div>
+            <div class="prov-toolbar-sub">Click the checkmark circle to switch active provider. Changing only the model keeps your saved key.</div>
           </div>
           <button id="toggleAddProvBtn" class="icon-btn" type="button" title="Add provider" aria-label="Add provider">${PLUS_SVG}</button>
         </div>
@@ -2282,14 +2323,16 @@
         ${listHtml}
       `;
 
-      document.getElementById('aiChatThinking').onchange = async (e) => {
+      const setThinkingMode = async (enabled) => {
         await fetch('/api/settings/advanced', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_thinking: e.target.checked })
+          body: JSON.stringify({ chat_thinking: enabled })
         });
         await loadRuntime();
         renderAiTab(st);
       };
+      document.getElementById('aiChatThinking').onchange = (e) => setThinkingMode(e.target.checked);
+      document.getElementById('aiChatThinkingDot').onclick = () => setThinkingMode(!thinkOn);
 
       document.getElementById('toggleAddProvBtn').onclick = () => {
         showAddProvider = !showAddProvider;
@@ -2358,8 +2401,10 @@
         btn.onclick = async (e) => {
           e.preventDefault();
           e.stopPropagation();
+          if (btn.getAttribute('aria-pressed') === 'true') return;
           btn.disabled = true;
-          btn.textContent = 'Switching…';
+          btn.classList.add('busy');
+          btn.innerHTML = SPIN_SVG;
           await fetch('/api/aiplug/connect', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2424,15 +2469,15 @@
       stBody.querySelectorAll('[data-save-prov]').forEach((btn) => {
         btn.onclick = () => saveExisting(btn.dataset.saveProv, btn.dataset.keepActive === 'true');
       });
-      stBody.querySelectorAll('[data-save-activate]').forEach((btn) => {
-        btn.onclick = () => saveExisting(btn.dataset.saveActivate, true);
-      });
     }
 
-    /* ---------------- Settings: Voice (unified green-check enabled indicator) ---------------- */
+    /* ---------------- Settings: Voice (clickable checkmarks + persistent live download progress) ---------------- */
     function renderVoiceTab(sys) {
+      stopVoicePoll();
       const curId = runtime.voice_id || '';
       const voices = runtime.voices || [];
+      const dl = runtime.download || { state: 'idle', percent: 0, detail: '', target_voice: '' };
+      const isAnyDownloading = dl.state === 'downloading' && !!dl.target_voice;
       const textOnlyActive = curId === '';
 
       stBody.innerHTML = `
@@ -2441,7 +2486,7 @@
             <span class="panel-title">Voice</span>
             <span class="tag">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB</span>
           </div>
-          <div style="margin-top:6px">Text chat always works. A voice is only needed for talking. Each one downloads once, and a preview plays from the real model on your Mac.</div>
+          <div style="margin-top:6px">Click any checkmark circle to switch voices. Models not yet on your Mac download first, then enable automatically when complete.</div>
           <div class="field-stack">
             <div class="field-group">
               <label class="field-label" for="vcWake">Wake phrase</label>
@@ -2451,47 +2496,61 @@
               </div>
             </div>
           </div>
-          <div id="vcProgressWrap" style="display:none;margin-top:10px">
-            <div id="vcProgressLabel" style="font-size:12px;color:var(--fg)">Downloading…</div>
-            <div class="progress-track"><div id="vcProgressFill" class="progress-fill"></div></div>
-          </div>
         </div>
 
         <div class="voice-card ${textOnlyActive ? 'selected' : ''}">
           <div class="panel-row">
             <span style="display:flex;align-items:center;gap:10px">
-              <span class="status-dot ${textOnlyActive ? 'ok' : ''}">${textOnlyActive ? CHECK_SVG : ''}</span>
+              <button id="disableVoiceDot" type="button" class="status-dot check-btn ${textOnlyActive ? 'ok' : ''}" aria-pressed="${textOnlyActive ? 'true' : 'false'}" title="${textOnlyActive ? 'Text only is active' : 'Click to use text only'}">${textOnlyActive ? CHECK_SVG : GHOST_CHECK_SVG}</button>
               <span class="panel-title">Text only</span>
             </span>
-            ${textOnlyActive
-              ? `<span class="status-pill ok">Enabled</span>`
-              : `<button class="flat-btn" type="button" id="disableVoiceBtn">Use text only</button>`}
+            ${textOnlyActive ? `<span class="status-pill ok">Enabled</span>` : ''}
           </div>
-          <div class="voice-meta" style="margin-left:34px">No voice model loaded. Everything else keeps working.</div>
+          <div class="voice-meta" style="margin-left:34px;margin-bottom:0">No voice model loaded. Everything else keeps working.</div>
         </div>
 
         ${voices.map((v) => {
-          const isSel = v.id === curId && v.installed;
+          const isDlThis = isAnyDownloading && dl.target_voice === v.id;
+          const isErrThis = dl.state === 'error' && dl.target_voice === v.id;
+          const isSel = !isDlThis && v.id === curId && v.installed;
           const locked = !v.supported;
+          const dotCls = isDlThis ? 'busy' : (isSel ? 'ok' : '');
+          const dotIcon = isDlThis ? SPIN_SVG : (isSel ? CHECK_SVG : GHOST_CHECK_SVG);
+          const dotTitle = locked
+            ? 'Not supported on this Mac'
+            : (isDlThis
+              ? 'Downloading…'
+              : (isSel
+                ? `${v.label} is enabled`
+                : (v.installed ? `Click to enable ${v.label}` : `Click to download & enable ${v.label} (${v.size_label})`)));
+          const statusRight = isDlThis
+            ? `<span class="tag" data-dl-pct="${escapeHtml(v.id)}">Downloading ${dl.percent || 5}%</span>`
+            : (isSel
+              ? `<span class="status-pill ok">Enabled</span>`
+              : (v.installed
+                ? `<span class="tag">Downloaded</span>`
+                : `<span class="tag" style="color:var(--muted)">Not downloaded · ${escapeHtml(v.size_label)}</span>`));
           return `
-            <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}">
+            <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}" data-voice-card="${escapeHtml(v.id)}">
               <div class="panel-row">
-                <span style="display:flex;align-items:center;gap:10px">
-                  <span class="status-dot ${isSel ? 'ok' : ''}">${isSel ? CHECK_SVG : ''}</span>
+                <span style="display:flex;align-items:center;gap:10px;min-width:0">
+                  <button type="button" class="status-dot check-btn ${dotCls}" data-pickvoice="${escapeHtml(v.id)}" data-installed="${v.installed}" aria-pressed="${isSel ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${locked || isDlThis ? 'disabled' : ''}>${dotIcon}</button>
                   <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small></span>
                 </span>
-                ${isSel
-                  ? `<span class="status-pill ok">Enabled</span>`
-                  : `<span class="tag">${v.installed ? 'Downloaded' : escapeHtml(v.size_label)}</span>`}
+                ${statusRight}
               </div>
-              <div class="voice-meta" style="margin-left:34px">${escapeHtml(v.traits)}</div>
+              <div class="voice-meta" style="margin-left:34px;margin-bottom:${v.installed || isDlThis || isErrThis || v.disabled_reason ? '8px' : '0'}">${escapeHtml(v.traits)}</div>
               ${v.disabled_reason ? `<div style="font-size:11.5px;color:#e8a89a;margin:0 0 8px 34px">${escapeHtml(v.disabled_reason)}</div>` : ''}
-              <div class="voice-actions" style="margin-left:34px">
-                ${v.installed ? `<button class="flat-btn" type="button" data-sample="${escapeHtml(v.id)}">▶ Preview</button>` : ''}
-                ${isSel ? '' : `<button class="flat-btn light" type="button" data-pickvoice="${escapeHtml(v.id)}" data-installed="${v.installed}" ${locked ? 'disabled' : ''}>
-                  ${locked ? 'Not for this Mac' : (v.installed ? 'Enable' : 'Download & Enable')}
-                </button>`}
-              </div>
+              ${isDlThis ? `
+                <div style="margin:6px 0 4px 34px" data-dl-box="${escapeHtml(v.id)}">
+                  <div data-dl-label="${escapeHtml(v.id)}" style="font-size:12px;color:var(--fg)">${escapeHtml(dl.detail || 'Downloading…')}</div>
+                  <div class="progress-track"><div data-dl-fill="${escapeHtml(v.id)}" class="progress-fill" style="width:${dl.percent || 5}%"></div></div>
+                </div>` : ''}
+              ${isErrThis ? `<div style="font-size:12px;color:#f87171;margin:4px 0 4px 34px">${escapeHtml(dl.detail || 'Download failed')}</div>` : ''}
+              ${v.installed ? `
+                <div class="voice-actions" style="margin-left:34px">
+                  <button class="flat-btn" type="button" data-sample="${escapeHtml(v.id)}">▶ Preview</button>
+                </div>` : ''}
             </div>`;
         }).join('')}
       `;
@@ -2508,16 +2567,43 @@
         btn.textContent = 'Saved';
         setTimeout(() => { btn.textContent = 'Save'; }, 1200);
       };
-      const disBtn = document.getElementById('disableVoiceBtn');
-      if (disBtn) {
-        disBtn.onclick = async () => {
+
+      const disDot = document.getElementById('disableVoiceDot');
+      if (disDot && !textOnlyActive) {
+        disDot.onclick = async () => {
+          disDot.disabled = true;
+          disDot.classList.add('busy');
+          disDot.innerHTML = SPIN_SVG;
           await fetch('/api/settings/voice', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ voice_id: '', tts_speed: 1.0, wake_phrase: wake(), download_assets: false })
+            body: JSON.stringify({ voice_id: '', tts_speed: runtime.tts_speed || 1.0, wake_phrase: wake(), download_assets: false })
           });
-          renderSettingsTab();
+          await renderSettingsTab();
         };
       }
+
+      function ensureVoiceDownloadPolling() {
+        stopVoicePoll();
+        voicePollTimer = setInterval(async () => {
+          if (!stModal.open || activeStTab !== 'voice') { stopVoicePoll(); return; }
+          const st = await fetch('/api/onboarding/progress').then((r) => r.json()).catch(() => null);
+          if (!st) return;
+          runtime.download = st;
+          const vid = st.target_voice || '';
+          const lbl = stBody.querySelector(`[data-dl-label="${CSS.escape(vid)}"]`);
+          const fill = stBody.querySelector(`[data-dl-fill="${CSS.escape(vid)}"]`);
+          const pctTag = stBody.querySelector(`[data-dl-pct="${CSS.escape(vid)}"]`);
+          if (lbl) lbl.textContent = st.detail || 'Downloading…';
+          if (fill) fill.style.width = (st.percent || 5) + '%';
+          if (pctTag) pctTag.textContent = `Downloading ${st.percent || 5}%`;
+          if (st.state === 'ready' || st.state === 'error' || st.state === 'idle') {
+            stopVoicePoll();
+            await renderSettingsTab();
+          }
+        }, 650);
+      }
+
+      if (isAnyDownloading) ensureVoiceDownloadPolling();
 
       stBody.querySelectorAll('[data-sample]').forEach((btn) => {
         btn.onclick = () => {
@@ -2537,26 +2623,17 @@
 
       stBody.querySelectorAll('[data-pickvoice]').forEach((btn) => {
         btn.onclick = async () => {
+          if (btn.getAttribute('aria-pressed') === 'true') return;
           const vid = btn.dataset.pickvoice;
           const had = btn.dataset.installed === 'true';
+          btn.disabled = true;
+          btn.classList.add('busy');
+          btn.innerHTML = SPIN_SVG;
           await fetch('/api/settings/voice', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ voice_id: vid, tts_speed: 1.0, wake_phrase: wake(), download_assets: !had })
+            body: JSON.stringify({ voice_id: vid, tts_speed: runtime.tts_speed || 1.0, wake_phrase: wake(), download_assets: !had })
           });
-          if (had) { await renderSettingsTab(); return; }
-          const wrap = document.getElementById('vcProgressWrap');
-          const lbl = document.getElementById('vcProgressLabel');
-          const fill = document.getElementById('vcProgressFill');
-          wrap.style.display = 'block'; btn.disabled = true;
-          const timer = setInterval(async () => {
-            const st = await fetch('/api/onboarding/progress').then((r) => r.json());
-            lbl.textContent = st.detail || 'Downloading…';
-            fill.style.width = (st.percent || 20) + '%';
-            if (st.state === 'ready' || st.state === 'error') {
-              clearInterval(timer);
-              if (st.state === 'ready') await renderSettingsTab();
-            }
-          }, 700);
+          await renderSettingsTab();
         };
       });
     }
@@ -2568,7 +2645,7 @@
         <div class="panel-block">
           <div class="setting-row">
             <span style="display:flex;align-items:center;gap:10px">
-              <span class="status-dot ${autoOn ? 'ok' : ''}">${autoOn ? CHECK_SVG : ''}</span>
+              <button id="permAutoDot" type="button" class="status-dot check-btn ${autoOn ? 'ok' : ''}" aria-pressed="${autoOn ? 'true' : 'false'}" title="Toggle allow actions without asking">${autoOn ? CHECK_SVG : GHOST_CHECK_SVG}</button>
               <div class="setting-text">Allow actions without asking
                 <small>Shell commands, file edits and screen clicks run straight away. Passwords, 2FA and CAPTCHAs always wait for you.</small>
               </div>
@@ -2581,14 +2658,16 @@
             <small>Press Option + Space anywhere (or say "Hey ${escapeHtml(monitorName())}" / "${escapeHtml(monitorName())}") to talk. The floating Monitor wave appears at the bottom left and fades when your pointer goes near it.</small>
           </div>
         </div>`;
-      document.getElementById('permAuto').onchange = async (e) => {
+      const setPerm = async (enabled) => {
         await fetch('/api/autopilot', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: e.target.checked })
+          body: JSON.stringify({ enabled })
         });
         await loadRuntime();
         renderPermissionsTab();
       };
+      document.getElementById('permAuto').onchange = (e) => setPerm(e.target.checked);
+      document.getElementById('permAutoDot').onclick = () => setPerm(!autoOn);
     }
 
     /* ---------------- Settings: Advanced (Keep Mac Awake, System Prompt & Lazy Tool Directory) ---------------- */
@@ -2605,7 +2684,7 @@
         <div class="panel-block">
           <div class="setting-row">
             <span style="display:flex;align-items:center;gap:10px">
-              <span class="status-dot ${awakeOn ? 'ok' : ''}">${awakeOn ? CHECK_SVG : ''}</span>
+              <button id="advKeepAwakeDot" type="button" class="status-dot check-btn ${awakeOn ? 'ok' : ''}" aria-pressed="${awakeOn ? 'true' : 'false'}" title="Toggle keep Mac awake">${awakeOn ? CHECK_SVG : GHOST_CHECK_SVG}</button>
               <div class="setting-text">Keep Mac awake when lid closed (AC power)
                 <small>Runs macOS <code>caffeinate -s</code> while Freewill is open so Monitor stays reachable on Telegram &amp; Pulse when plugged in. Avoid closing the lid inside a bag.</small>
               </div>
@@ -2661,14 +2740,16 @@
         </details>
       `;
 
-      document.getElementById('advKeepAwake').onchange = async (e) => {
+      const setAwake = async (enabled) => {
         await fetch('/api/settings/advanced', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ keep_awake: e.target.checked })
+          body: JSON.stringify({ keep_awake: enabled })
         });
         await loadRuntime();
         renderAdvancedTab();
       };
+      document.getElementById('advKeepAwake').onchange = (e) => setAwake(e.target.checked);
+      document.getElementById('advKeepAwakeDot').onclick = () => setAwake(!awakeOn);
       document.getElementById('advResetBtn').onclick = async () => {
         document.getElementById('advPrompt').value = runtime.default_system_prompt || '';
         await fetch('/api/settings/advanced', {

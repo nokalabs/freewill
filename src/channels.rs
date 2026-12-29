@@ -304,6 +304,7 @@ pub fn build_router(state: AppState) -> Router {
                 let aiplug_info = client.runtime_info().await;
                 let transports = list_aiplug_transports(&cfg);
                 let vst = st.voice.current_settings().await;
+                let dl_status = st.voice.download_progress().await;
                 let voice_ready = !vst.voice_id.trim().is_empty() && is_voice_installed(&vst.voice_id);
 
                 let voices: Vec<Value> = VOICE_CATALOG
@@ -314,6 +315,9 @@ pub fn build_router(state: AppState) -> Router {
                             v.min_disk_gb,
                             v.requires_apple_silicon,
                         );
+                        let is_downloading =
+                            dl_status.state == "downloading" && dl_status.target_voice == v.id;
+                        let installed = !is_downloading && is_voice_installed(v.id);
                         json!({
                             "id": v.id,
                             "label": v.label,
@@ -323,7 +327,8 @@ pub fn build_router(state: AppState) -> Router {
                             "traits": v.traits,
                             "size_label": v.size_label,
                             "min_ram_gb": v.min_ram_gb,
-                            "installed": is_voice_installed(v.id),
+                            "installed": installed,
+                            "downloading": is_downloading,
                             "supported": supported,
                             "disabled_reason": reason,
                         })
@@ -367,6 +372,7 @@ pub fn build_router(state: AppState) -> Router {
                     "voice_ready": voice_ready,
                     "tts_speed": vst.speed,
                     "voices": voices,
+                    "download": dl_status,
                     "telegram_configured": cfg.telegram.bot_token.is_some(),
                     "telegram_chat_id": cfg.telegram.allowed_chat_id,
                     "mcp_count": cfg.mcp_servers.len(),
@@ -483,21 +489,41 @@ pub fn build_router(state: AppState) -> Router {
             "/api/settings/voice",
             post(|State(st): State<AppState>, Json(req): Json<VoiceSettingsReq>| async move {
                 let mut disk_cfg = load_config().unwrap_or_default();
-                disk_cfg.voice_id = req.voice_id.clone();
-                disk_cfg.tts_speed = req.tts_speed;
-                disk_cfg.wake_phrase = req.wake_phrase.trim().to_lowercase();
-                let _ = save_config(&disk_cfg);
-                {
-                    let mut g = st.cfg.write().await;
-                    *g = disk_cfg;
+                let target_id = req.voice_id.trim().to_string();
+                let already_installed = target_id.is_empty() || is_voice_installed(&target_id);
+                let speed = req.tts_speed.clamp(0.7, 1.4);
+
+                // Always persist wake phrase / speed immediately.
+                disk_cfg.tts_speed = speed;
+                if !req.wake_phrase.trim().is_empty() {
+                    disk_cfg.wake_phrase = req.wake_phrase.trim().to_lowercase();
                 }
-                st.voice
-                    .update_settings(req.voice_id.clone(), req.tts_speed)
-                    .await;
-                if req.download_assets && !req.voice_id.trim().is_empty() {
-                    st.voice.start_selective_download(req.voice_id);
+
+                // NEVER mark a voice active/enabled before its weights are completely downloaded on disk.
+                if already_installed {
+                    disk_cfg.voice_id = target_id.clone();
+                    let _ = save_config(&disk_cfg);
+                    {
+                        let mut g = st.cfg.write().await;
+                        *g = disk_cfg;
+                    }
+                    st.voice.update_settings(target_id, speed).await;
+                    Json(json!({ "ok": true, "downloading": false }))
+                } else {
+                    let _ = save_config(&disk_cfg);
+                    {
+                        let mut g = st.cfg.write().await;
+                        *g = disk_cfg;
+                    }
+                    if req.download_assets {
+                        st.voice.start_selective_download(
+                            target_id,
+                            speed,
+                            Arc::clone(&st.cfg),
+                        );
+                    }
+                    Json(json!({ "ok": true, "downloading": true }))
                 }
-                Json(json!({ "ok": true }))
             }),
         )
         .route(
