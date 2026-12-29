@@ -23,7 +23,7 @@ Conversation style:
 - You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and record short dated Memory diary entries (`memory_add` / `memory_edit` / `memory_delete`) for lasting decisions, preferences, or plans.
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
-- Tools & honesty: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. Never claim you opened an app, clicked, or saw the screen unless you actually called the tool in this turn and it succeeded. Never guess screen contents from earlier turns—if a tool fails or a permission is missing, say so plainly. You have full native cursor control (`mac_screen_see` + `mac_screen_act` for move/hover, click, double_click, right_click, drag, scroll, live typing, and hotkeys). Always pause and ask {{user_name}} before passwords, 2FA, or CAPTCHAs.";
+- Act directly & stay honest: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. When {{user_name}} asks you to do something on their Mac (open an app, check a site, click, scroll, type, run a command), load the needed tool and DO IT yourself right away—never tell {{user_name}} to go open or click it themselves unless a macOS permission is genuinely missing or sensitive password/2FA/CAPTCHA input is needed. Never claim you did something or saw the screen unless you actually called the tool in this turn and it succeeded; never guess screen contents from earlier turns. You have full native cursor control (`mac_screen_see` + `mac_screen_act` for move/hover, click, double_click, right_click, drag, scroll, live typing, and hotkeys).";
 
 const SAFE_PREFIXES: &[&str] = &[
     "ls",
@@ -278,7 +278,7 @@ impl AgentSession {
                 "Stay calm, warm, positive, and grounded—match the emotional tone of the moment naturally, with zero robotic bullet lists."
             };
             format!(
-                "{user_input}\n\n[Live voice: reply immediately in 1–2 short, natural spoken sentences (under ~28 words unless depth is needed). {lang_guard} {emotion_cue}]"
+                "{user_input}\n\n[Live voice: if the user asked you to perform an action on their Mac, load/call the tool and do it yourself right away instead of telling them to do it. Keep your spoken reply to 1–2 short, natural sentences (under ~28 words unless depth is needed). {lang_guard} {emotion_cue}]"
             )
         } else {
             user_input.to_string()

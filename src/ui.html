@@ -73,6 +73,11 @@
       -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 22%, #000 100%);
       mask-image: linear-gradient(to right, transparent 0%, #000 22%, #000 100%);
     }
+    .orb-pill-inner.centered {
+      justify-content: center;
+      -webkit-mask-image: none;
+      mask-image: none;
+    }
     .orb-pill-text {
       white-space: nowrap;
       font-size: 11.5px;
@@ -733,7 +738,7 @@
   <!-- Bottom-right borderless circular floating Monitor (?hud=1): thin solid pill centered over 56px circle -->
   <div id="hudRoot">
     <div id="hudTicker" class="orb-pill">
-      <div class="orb-pill-inner"><span id="hudLabel" class="orb-pill-text">Listening...</span></div>
+      <div id="hudTickerInner" class="orb-pill-inner centered"><span id="hudLabel" class="orb-pill-text">Listening...</span></div>
     </div>
     <div id="hudOrb" class="orb-circle" title="Click to stop voice">
       <canvas id="hudWaveCanvas" width="112" height="112"></canvas>
@@ -957,6 +962,7 @@
     const sendBtn = document.getElementById('sendBtn');
     const liveBtn = document.getElementById('liveBtn');
     const hudLabel = document.getElementById('hudLabel');
+    const hudTickerInner = document.getElementById('hudTickerInner');
     const runtimeMeta = document.getElementById('runtimeMeta');
     const wakeBtn = document.getElementById('wakeBtn');
     const autopilotBtn = document.getElementById('autopilotBtn');
@@ -1129,7 +1135,7 @@
         try {
           const audioBuf = await readyPromise;
           if (!audioBuf) continue;
-          setWaveState('speaking', isHudMode && lastSpokenText ? lastSpokenText : 'Speaking...');
+          setWaveState('speaking', isHudMode && lastSpokenText ? lastSpokenText : 'Speaking...', !!(isHudMode && lastSpokenText));
           await new Promise((resolve) => {
             const src = playbackCtx.createBufferSource();
             src.buffer = audioBuf;
@@ -1253,10 +1259,11 @@
         .trim();
     }
 
-    function setWaveState(next, caption) {
+    function setWaveState(next, caption, isLiveText) {
       mode = next;
       if (caption !== undefined && hudLabel) {
         hudLabel.textContent = cleanTickerText(caption);
+        if (hudTickerInner) hudTickerInner.classList.toggle('centered', !isLiveText);
       }
     }
 
@@ -1339,7 +1346,7 @@
                 rawAccum += ev.delta;
                 lastSpokenText = cleanTickerText(rawAccum);
                 if (liveMode && !activeVoiceApproval && lastSpokenText) {
-                  setWaveState(playingAudio ? 'speaking' : 'thinking', lastSpokenText);
+                  setWaveState(playingAudio ? 'speaking' : 'thinking', lastSpokenText, true);
                 }
                 if (isHudMode) {
                   try { voiceBus?.postMessage({ type: 'hud-delta', cid: currentConvId, text: rawAccum }); } catch (_) {}
