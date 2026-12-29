@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub onboarded: bool,
     pub user_name: String,
+    pub monitor_name: String,
     pub default_language: String,
     pub wake_phrase: String,
     pub system_prompt: Option<String>,
@@ -55,8 +56,9 @@ impl Default for Config {
             .map(|p| p.to_string_lossy().to_string());
 
         Self {
-            onboarded: true,
+            onboarded: false,
             user_name: "Ghazi".to_string(),
+            monitor_name: "Will".to_string(),
             default_language: "hinglish".to_string(),
             wake_phrase: "hey will".to_string(),
             system_prompt: None,

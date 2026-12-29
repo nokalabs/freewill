@@ -116,7 +116,11 @@ struct AutopilotReq {
 #[derive(Deserialize)]
 struct GeneralSettingsReq {
     user_name: String,
+    #[serde(default)]
+    monitor_name: String,
     default_language: String,
+    #[serde(default)]
+    complete_onboarding: bool,
 }
 
 #[derive(Deserialize)]
@@ -247,7 +251,7 @@ pub fn build_router(state: AppState) -> Router {
                     .iter()
                     .map(|t| {
                         let scope = match t.scope {
-                            ToolScope::WillOnly => "will",
+                            ToolScope::MonitorOnly => "monitor",
                             ToolScope::Shared => "shared",
                             ToolScope::AgentOnly => "agent",
                         };
@@ -260,7 +264,9 @@ pub fn build_router(state: AppState) -> Router {
                     .collect();
 
                 Json(json!({
+                    "onboarded": cfg.onboarded,
                     "user_name": cfg.user_name,
+                    "monitor_name": cfg.monitor_name,
                     "default_language": cfg.default_language,
                     "wake_phrase": cfg.wake_phrase,
                     "system_prompt": cfg.system_prompt.clone().unwrap_or_default(),
@@ -357,8 +363,24 @@ pub fn build_router(state: AppState) -> Router {
             "/api/settings/general",
             post(|State(st): State<AppState>, Json(req): Json<GeneralSettingsReq>| async move {
                 let mut disk_cfg = load_config().unwrap_or_default();
-                disk_cfg.user_name = req.user_name.trim().to_string();
+                if !req.user_name.trim().is_empty() {
+                    disk_cfg.user_name = req.user_name.trim().to_string();
+                }
+                if !req.monitor_name.trim().is_empty() {
+                    let prev_default_wake = format!("hey {}", disk_cfg.monitor_name.trim().to_lowercase());
+                    let next_monitor = req.monitor_name.trim().to_string();
+                    if disk_cfg.wake_phrase.trim().is_empty()
+                        || disk_cfg.wake_phrase.trim().eq_ignore_ascii_case(&prev_default_wake)
+                        || req.complete_onboarding
+                    {
+                        disk_cfg.wake_phrase = format!("hey {}", next_monitor.to_lowercase());
+                    }
+                    disk_cfg.monitor_name = next_monitor;
+                }
                 disk_cfg.default_language = req.default_language;
+                if req.complete_onboarding {
+                    disk_cfg.onboarded = true;
+                }
                 let _ = save_config(&disk_cfg);
                 {
                     let mut g = st.cfg.write().await;

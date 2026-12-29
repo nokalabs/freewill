@@ -742,6 +742,54 @@
     </section>
   </div>
 
+  <!-- Lightweight First-Run Onboarding Modal (Monitor Name + Profile; no forced voice download) -->
+  <dialog id="onboardingModal" class="modal" style="height:auto;max-height:88vh" aria-labelledby="obTitle">
+    <div class="modal-shell" tabindex="-1" autofocus>
+      <div class="modal-head">
+        <span style="display:flex;align-items:center;gap:9px">
+          <svg class="brand-mark" viewBox="0 0 64 40" fill="none" aria-hidden="true">
+            <path d="M 6 20 C 14.5 34, 23.5 34, 32 20 C 40.5 6, 49.5 6, 58 20" stroke="currentColor" stroke-opacity="0.45" stroke-width="5.2" stroke-linecap="round"/>
+            <path d="M 6 20 C 14.5 6, 23.5 6, 32 20 C 40.5 34, 49.5 34, 58 20" stroke="currentColor" stroke-width="5.2" stroke-linecap="round"/>
+          </svg>
+          <h2 id="obTitle">Welcome to Freewill</h2>
+        </span>
+        <button id="obCloseBtn" class="icon-btn" type="button" aria-label="Close setup">
+          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" style="overflow:visible">
+        <div class="panel-block" style="margin-bottom:0">
+          <div style="font-size:12.5px;line-height:1.5;margin-bottom:4px">
+            Your <strong style="color:var(--fg)">Monitor</strong> is the main AI you talk to. It keeps your memory diary and deploys dedicated background <strong style="color:var(--fg)">Agents</strong> whenever a task needs extra hands.
+          </div>
+          <div class="field-stack">
+            <div class="field-group">
+              <label class="field-label" for="obMonitorName">What would you like to call your Monitor?</label>
+              <input id="obMonitorName" class="field" value="Will" placeholder="e.g. Will" />
+              <span id="obWakePreview" style="font-size:12px;color:var(--muted);margin-left:2px">Voice trigger: "hey will"</span>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="obUserName">What should it call you?</label>
+              <input id="obUserName" class="field" value="Ghazi" placeholder="Your name" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="obLang">Default response language</label>
+              <select id="obLang" class="field">
+                <option value="hinglish">Indian English & Hindi (Hinglish)</option>
+                <option value="hi">Hindi (हिन्दी)</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+            <div class="panel-row" style="margin-top:4px">
+              <span style="font-size:12px">Voice &amp; AI providers can be configured anytime in Settings.</span>
+              <button id="obFinishBtn" class="flat-btn light" type="button">Start Chatting</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Inbuilt Centered Modal: Active agents (read-only status reports from Monitor's agents) -->
   <dialog id="agentsModal" class="modal" aria-labelledby="agentsTitle">
     <div class="modal-shell" tabindex="-1" autofocus>
@@ -828,6 +876,7 @@
     const autopilotBtn = document.getElementById('autopilotBtn');
     const agentCountTag = document.getElementById('agentCountTag');
     const approvalsEl = document.getElementById('approvals');
+    const onboardingModal = document.getElementById('onboardingModal');
     const agentsModal = document.getElementById('agentsModal');
     const libraryModal = document.getElementById('libraryModal');
     const stModal = document.getElementById('settingsModal');
@@ -840,7 +889,9 @@
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
     let runtime = {
+      onboarded: true,
       user_name: 'Ghazi',
+      monitor_name: 'Will',
       default_language: 'hinglish',
       wake_phrase: 'hey will',
       system_prompt: '',
@@ -853,6 +904,7 @@
       aiplug: {},
       voices: []
     };
+    const monitorName = () => (runtime.monitor_name && runtime.monitor_name.trim()) ? runtime.monitor_name.trim() : 'Will';
 
     let conversations = [];
     let currentConvId = null;
@@ -1404,13 +1456,53 @@
       };
     }
 
-    /* ---------------- Inbuilt Centered Modals: Active agents & Library ---------------- */
+    /* ---------------- Inbuilt Centered Modals: Onboarding, Active agents & Library ---------------- */
     function closeAllModals(except) {
       stopSamplePreview();
-      [agentsModal, libraryModal, stModal].forEach((m) => {
+      [onboardingModal, agentsModal, libraryModal, stModal].forEach((m) => {
         if (m && m !== except && m.open) m.close();
       });
     }
+
+    function openOnboardingModal() {
+      sidebar.classList.remove('open');
+      closeAllModals(onboardingModal);
+      const monIn = document.getElementById('obMonitorName');
+      const usrIn = document.getElementById('obUserName');
+      const langSel = document.getElementById('obLang');
+      const prev = document.getElementById('obWakePreview');
+      monIn.value = monitorName();
+      usrIn.value = runtime.user_name || 'Ghazi';
+      langSel.value = runtime.default_language || 'hinglish';
+      const syncPreview = () => {
+        const n = monIn.value.trim() || 'Will';
+        prev.textContent = `Voice trigger: "hey ${n.toLowerCase()}"`;
+      };
+      monIn.oninput = syncPreview;
+      syncPreview();
+      if (!onboardingModal.open) onboardingModal.showModal();
+    }
+
+    document.getElementById('obCloseBtn').onclick = () => onboardingModal.close();
+    onboardingModal.addEventListener('click', (e) => { if (e.target === onboardingModal) onboardingModal.close(); });
+    document.getElementById('obFinishBtn').onclick = async () => {
+      const mName = document.getElementById('obMonitorName').value.trim() || 'Will';
+      const uName = document.getElementById('obUserName').value.trim() || 'Ghazi';
+      const lang = document.getElementById('obLang').value;
+      await fetch('/api/settings/general', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_name: uName,
+          monitor_name: mName,
+          default_language: lang,
+          complete_onboarding: true
+        })
+      });
+      onboardingModal.close();
+      await loadRuntime();
+      promptInput.focus();
+    };
 
     function openAgentsModal() {
       sidebar.classList.remove('open');
@@ -1457,8 +1549,9 @@
       document.getElementById('agentsSummary').textContent =
         workingCount ? `${workingCount} working` : (live.length ? `${live.length} on standby` : 'All quiet');
       const box = document.getElementById('agentsList');
+      const mon = monitorName();
       if (!all.length) {
-        box.innerHTML = `<div class="empty-line">No agents running. Will deploys agents automatically when a task needs extra hands, and each one reports back here in a single line.</div>`;
+        box.innerHTML = `<div class="empty-line">No agents running. ${escapeHtml(mon)} (Monitor) deploys background agents automatically when a task needs extra hands, and each one reports back here in a single line.</div>`;
         return;
       }
       const row = (a, cls) => `
@@ -1466,7 +1559,7 @@
           <div class="who">
             <span class="live-dot ${a.status === 'active' ? '' : 'idle'}"></span>
             ${escapeHtml(a.name)}
-            <small>${escapeHtml(a.role)}${a.status === 'idle' ? ' · waiting for Will' : ''}</small>
+            <small>${escapeHtml(a.role)}${a.status === 'idle' ? ` · waiting for ${escapeHtml(mon)}` : ''}</small>
           </div>
           <div class="report">${escapeHtml(a.current_step)}</div>
           <div class="meta">${escapeHtml(oneLine(a.task, 90))} · ${ago(a.started_at)}</div>
@@ -1585,7 +1678,7 @@
           <div class="prov-toolbar">
             <div>
               <div class="panel-title">Memory Diary</div>
-              <div class="prov-toolbar-sub">Dated entries managed by Will (agents can read and suggest, only Will writes).</div>
+              <div class="prov-toolbar-sub">Dated entries managed by ${escapeHtml(monitorName())} (Monitor). Agents can read and suggest; only Monitor writes.</div>
             </div>
             <button id="toggleNewMemBtn" class="icon-btn" type="button" title="New memory entry" aria-label="New memory entry">${PLUS_SVG}</button>
           </div>
@@ -1710,6 +1803,7 @@
     }
 
     window.handleAppHash = (h) => {
+      if (h === '#onboarding') { openOnboardingModal(); return; }
       if (h === '#agents') { openAgentsModal(); return; }
       if (h === '#library') { openLibraryModal('memory'); return; }
       if (h === '#library-archived') { openLibraryModal('archived'); return; }
@@ -1754,8 +1848,15 @@
       if (activeStTab === 'general') {
         stBody.innerHTML = `
           <div class="panel-block">
-            <div class="panel-title">Profile & Language</div>
+            <div class="panel-row">
+              <span class="panel-title">Monitor &amp; Profile</span>
+              <button id="runOnboardingBtn" class="flat-btn" type="button">Run Setup</button>
+            </div>
             <div class="field-stack">
+              <div class="field-group">
+                <label class="field-label" for="genMonitor">Monitor name (your main AI)</label>
+                <input id="genMonitor" class="field" value="${escapeHtml(monitorName())}" placeholder="e.g. Will" />
+              </div>
               <div class="field-group">
                 <label class="field-label" for="genName">Your name</label>
                 <input id="genName" class="field" value="${escapeHtml(runtime.user_name || 'Ghazi')}" />
@@ -1780,12 +1881,14 @@
           </div>
         `;
         document.getElementById('genLang').value = runtime.default_language || 'hinglish';
+        document.getElementById('runOnboardingBtn').onclick = () => openOnboardingModal();
         document.getElementById('genSaveBtn').onclick = async () => {
           await fetch('/api/settings/general', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               user_name: document.getElementById('genName').value,
+              monitor_name: document.getElementById('genMonitor').value,
               default_language: document.getElementById('genLang').value
             })
           });
@@ -2282,22 +2385,22 @@
         : (runtime.default_system_prompt || '');
       const isCustom = !!(runtime.system_prompt && runtime.system_prompt.trim());
       const catalog = runtime.tool_catalog || [];
-      const scopeLabel = (s) => s === 'will' ? 'Will only' : (s === 'agent' ? 'Agent only' : 'Shared');
+      const scopeLabel = (s) => s === 'monitor' ? 'Monitor only' : (s === 'agent' ? 'Agent only' : 'Shared');
 
       stBody.innerHTML = `
         <details class="provider">
           <summary>
             <span class="status-dot ok">${CHECK_SVG}</span>
             <span class="prov-main">
-              <div class="prov-name">System Prompt</div>
-              <div class="prov-model">${isCustom ? 'Custom prompt active' : 'Default Will preset active'}</div>
+              <div class="prov-name">Monitor System Prompt</div>
+              <div class="prov-model">${isCustom ? 'Custom prompt active' : `Preset active (${escapeHtml(monitorName())} as Monitor)`}</div>
             </span>
             <span class="prov-state ok">${isCustom ? 'Custom' : 'Preset'}</span>
           </summary>
           <div class="prov-body">
             <div class="field-stack">
               <div class="field-group">
-                <label class="field-label" for="advPrompt">Prompt loaded at the start of every new conversation (supports <code>{{user_name}}</code> and <code>{{language_hint}}</code>)</label>
+                <label class="field-label" for="advPrompt">Loaded for every new conversation (variables: <code>{{monitor_name}}</code>, <code>{{user_name}}</code>, <code>{{language_hint}}</code>)</label>
                 <textarea id="advPrompt" class="field">${escapeHtml(currentPrompt)}</textarea>
               </div>
               <div class="panel-row" style="margin-top:2px">
@@ -2363,6 +2466,7 @@
         const act = (runtime.aiplug_transports || []).find((t) => t.active === '*');
         const mdl = act?.model || '';
         if (runtimeMeta) runtimeMeta.textContent = mdl ? `${tr} · ${mdl}` : tr;
+        if (promptInput) promptInput.placeholder = `Message ${monitorName()}...`;
       } catch (_) {}
     }
 
@@ -2439,6 +2543,7 @@
       if (isChatView) {
         await refreshConversations(null);
         if (location.hash) window.handleAppHash(location.hash);
+        else if (runtime.onboarded === false) openOnboardingModal();
         pollLoop();
         // Pick up chats archived or restored from the Library window.
         setInterval(async () => {

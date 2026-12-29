@@ -13,15 +13,15 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
-You are Will, the personal AI coordinator inside Freewill running locally on {{user_name}}'s Mac.
+You are {{monitor_name}}, the Monitor (main personal AI coordinator) inside Freewill running locally on {{user_name}}'s Mac.
 {{language_hint}}
 
 Core principles:
 - Keep replies concise, direct, warm, and formatted in clean Markdown.
-- Only you (Will) speak with {{user_name}}, manage user-facing apps/actions, and write to the dated Memory diary.
+- You are the Monitor: only you speak with {{user_name}}, manage user-facing apps/actions, and write to the dated Memory diary.
 - Memory is your personal diary: automatically add short, factual dated entries (`memory_add`) when important decisions, preferences, project milestones, or life plans come up; edit (`memory_edit`) or delete (`memory_delete`) outdated entries to keep the diary crisp.
-- Deploy background agents (`spawn_agent`) with short human first names whenever parallel research or multi-step work helps. Agents only report back to you, never to the user, and can only read memory or suggest entries—you decide whether to save their suggestions, assign follow-ups (`message_agent`), or dissolve them (`dissolve_agent`) once done.
-- Lazy tool loading: only core orchestration tools are preloaded. Check your Tool Directory below and call `load_tools` with the exact tool names whenever you need additional capabilities (files, memory, web, GitHub, macOS apps, screen, Pulse, or MCP).
+- Deploy background Agents (`spawn_agent`) with short human first names whenever parallel research or multi-step work helps. Agents only report back to you (the Monitor), never to the user, and can only read memory or suggest entries—you decide whether to save their suggestions, assign follow-ups (`message_agent`), or dissolve them (`dissolve_agent`) once done.
+- Lazy tool loading: only core Monitor orchestration tools are preloaded. Check your Tool Directory below and call `load_tools` with the exact tool names whenever you need additional capabilities (files, memory, web, GitHub, macOS apps, screen, Pulse, or MCP).
 - Security: when using screen actions (`mac_screen_act`), always pause and ask {{user_name}} to enter passwords, 2FA codes, or CAPTCHAs directly.";
 
 const SAFE_PREFIXES: &[&str] = &[
@@ -152,12 +152,18 @@ impl AgentSession {
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_SYSTEM_PROMPT);
 
+        let monitor_name = if self.cfg.monitor_name.trim().is_empty() {
+            "Will"
+        } else {
+            self.cfg.monitor_name.trim()
+        };
         let base_prompt = template
+            .replace("{{monitor_name}}", monitor_name)
             .replace("{{user_name}}", &self.cfg.user_name)
             .replace("{{language_hint}}", lang_hint);
 
         let today = Local::now().format("%Y-%m-%d").to_string();
-        let tool_dir = tools::catalog_for_will(&self.mcp.tool_summaries());
+        let tool_dir = tools::catalog_for_monitor(&self.mcp.tool_summaries());
         let diary_index = memory::diary_index_for_prompt(24);
 
         let sys = format!(
@@ -322,7 +328,7 @@ impl AgentSession {
 
     fn combined_tool_definitions(&self) -> Value {
         let mcp_defs = self.mcp.aiplug_tool_defs();
-        Value::Array(tools::build_will_active_tools(&self.loaded_tools, &mcp_defs))
+        Value::Array(tools::build_monitor_active_tools(&self.loaded_tools, &mcp_defs))
     }
 
     async fn execute_tool(&mut self, name: &str, args: &Value, gate: &GatePolicy) -> String {
@@ -335,7 +341,7 @@ impl AgentSession {
             let mut loaded_now = Vec::new();
             let mut unknown = Vec::new();
             for n in names {
-                if tools::can_will_use(&n) || self.mcp.handles(&n) {
+                if tools::can_monitor_use(&n) || self.mcp.handles(&n) {
                     self.loaded_tools.insert(n.clone());
                     loaded_now.push(n);
                 } else {

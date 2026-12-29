@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolScope {
-    WillOnly,
+    MonitorOnly,
     Shared,
     AgentOnly,
 }
@@ -26,83 +26,83 @@ pub struct ToolCatalogEntry {
 /// Only this compact directory is placed in the system prompt; full JSON schemas are loaded
 /// on demand via `load_tools`.
 pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
-    // Will-only orchestration & user-facing capabilities
+    // Monitor-only orchestration & user-facing capabilities
     ToolCatalogEntry {
         name: "spawn_agent",
-        scope: ToolScope::WillOnly,
-        summary: "Deploy a dedicated background agent (human name, role, strict task brief) that reports back to Will",
+        scope: ToolScope::MonitorOnly,
+        summary: "Deploy a dedicated background agent (human name, role, strict task brief) that reports back to Monitor",
     },
     ToolCatalogEntry {
         name: "list_agents",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "Check live status, one-line reports, outputs, and memory suggestions from all agents",
     },
     ToolCatalogEntry {
         name: "message_agent",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "Send a follow-up task to a kept-alive idle agent in its existing context",
     },
     ToolCatalogEntry {
         name: "dissolve_agent",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "Stop and dissolve an agent when its work is no longer needed for this conversation",
     },
     ToolCatalogEntry {
         name: "memory_add",
-        scope: ToolScope::WillOnly,
-        summary: "Create a dated diary memory entry (Will-only write access)",
+        scope: ToolScope::MonitorOnly,
+        summary: "Create a dated diary memory entry (Monitor-only write access)",
     },
     ToolCatalogEntry {
         name: "memory_edit",
-        scope: ToolScope::WillOnly,
-        summary: "Edit an existing dated diary memory entry by ID (Will-only)",
+        scope: ToolScope::MonitorOnly,
+        summary: "Edit an existing dated diary memory entry by ID (Monitor-only)",
     },
     ToolCatalogEntry {
         name: "memory_delete",
-        scope: ToolScope::WillOnly,
-        summary: "Remove an outdated diary memory entry by ID (Will-only)",
+        scope: ToolScope::MonitorOnly,
+        summary: "Remove an outdated diary memory entry by ID (Monitor-only)",
     },
     ToolCatalogEntry {
         name: "write_file",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "Create or overwrite a local file (requires permission approval)",
     },
     ToolCatalogEntry {
         name: "edit_file",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "Patch exact text inside a local file (requires permission approval)",
     },
     ToolCatalogEntry {
         name: "mac_screen_act",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "Click, type, press hotkeys, or open URLs on macOS (never enter passwords/2FA/CAPTCHAs)",
     },
     ToolCatalogEntry {
         name: "mac_system",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "macOS controls: notifications, open apps, volume, dark mode, screenshot, clipboard, battery",
     },
     ToolCatalogEntry {
         name: "mac_personal",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "User personal apps: Apple Calendar, Reminders, Notes, Music, Shortcuts, AppleScript",
     },
     ToolCatalogEntry {
         name: "schedule_pulse",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "Create a recurring reminder or background check in Pulse",
     },
     ToolCatalogEntry {
         name: "list_pulse",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "List all active Pulse schedules",
     },
     ToolCatalogEntry {
         name: "remove_pulse",
-        scope: ToolScope::WillOnly,
+        scope: ToolScope::MonitorOnly,
         summary: "Remove a Pulse schedule by ID",
     },
-    // Shared tools (available on demand to both Will and background agents)
+    // Shared tools (available on demand to both Monitor and background agents)
     ToolCatalogEntry {
         name: "memory_list",
         scope: ToolScope::Shared,
@@ -126,7 +126,7 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
     ToolCatalogEntry {
         name: "run_shell",
         scope: ToolScope::Shared,
-        summary: "Run shell commands (agents: read-only commands only; Will: full with approval)",
+        summary: "Run shell commands (agents: read-only commands only; Monitor: full with approval)",
     },
     ToolCatalogEntry {
         name: "web_search",
@@ -148,19 +148,19 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
         scope: ToolScope::Shared,
         summary: "Inspect the current macOS screen text & element coordinates via Apple Vision OCR",
     },
-    // Agent-only reporting channel back to Will
+    // Agent-only reporting channel back to Monitor
     ToolCatalogEntry {
-        name: "report_to_will",
+        name: "report_to_monitor",
         scope: ToolScope::AgentOnly,
-        summary: "Send a one-line live status update (and optional memory suggestion) directly to Will",
+        summary: "Send a one-line live status update (and optional memory suggestion) directly to Monitor",
     },
 ];
 
-pub fn catalog_for_will(mcp_summaries: &[(String, String)]) -> String {
+pub fn catalog_for_monitor(mcp_summaries: &[(String, String)]) -> String {
     let mut lines = Vec::new();
     for t in TOOL_CATALOG {
-        if matches!(t.scope, ToolScope::WillOnly | ToolScope::Shared) {
-            let tag = if t.scope == ToolScope::WillOnly { "Will-only" } else { "shared" };
+        if matches!(t.scope, ToolScope::MonitorOnly | ToolScope::Shared) {
+            let tag = if t.scope == ToolScope::MonitorOnly { "Monitor-only" } else { "shared" };
             lines.push(format!("- `{}` ({tag}): {}", t.name, t.summary));
         }
     }
@@ -185,14 +185,14 @@ pub fn can_agent_use(name: &str) -> bool {
         .any(|t| t.name == name && matches!(t.scope, ToolScope::Shared | ToolScope::AgentOnly))
 }
 
-pub fn can_will_use(name: &str) -> bool {
+pub fn can_monitor_use(name: &str) -> bool {
     TOOL_CATALOG
         .iter()
-        .any(|t| t.name == name && matches!(t.scope, ToolScope::WillOnly | ToolScope::Shared))
+        .any(|t| t.name == name && matches!(t.scope, ToolScope::MonitorOnly | ToolScope::Shared))
 }
 
-/// Core minimal toolset loaded at the start of Will's conversation (lazy loading for everything else).
-pub fn will_core_tools() -> Vec<Value> {
+/// Core minimal toolset loaded at the start of Monitor's conversation (lazy loading for everything else).
+pub fn monitor_core_tools() -> Vec<Value> {
     vec![
         def_load_tools(),
         def_spawn_agent(),
@@ -203,12 +203,12 @@ pub fn will_core_tools() -> Vec<Value> {
 
 /// Core minimal toolset loaded at the start of an Agent's task.
 pub fn agent_core_tools() -> Vec<Value> {
-    vec![def_load_tools(), def_report_to_will()]
+    vec![def_load_tools(), def_report_to_monitor()]
 }
 
-/// Builds the active JSON tool schema list for Will from core + lazily loaded tool names.
-pub fn build_will_active_tools(loaded: &HashSet<String>, mcp_defs: &[Value]) -> Vec<Value> {
-    let mut out = will_core_tools();
+/// Builds the active JSON tool schema list for Monitor from core + lazily loaded tool names.
+pub fn build_monitor_active_tools(loaded: &HashSet<String>, mcp_defs: &[Value]) -> Vec<Value> {
+    let mut out = monitor_core_tools();
     let mut seen: HashSet<String> = out
         .iter()
         .filter_map(|v| v.get("name").and_then(|n| n.as_str()).map(String::from))
@@ -218,7 +218,7 @@ pub fn build_will_active_tools(loaded: &HashSet<String>, mcp_defs: &[Value]) -> 
             continue;
         }
         if let Some(schema) = definition_by_name(name) {
-            if can_will_use(name) {
+            if can_monitor_use(name) {
                 seen.insert(name.clone());
                 out.push(schema);
             }
@@ -259,7 +259,7 @@ pub fn definition_by_name(name: &str) -> Option<Value> {
         "list_agents" => Some(def_list_agents()),
         "message_agent" => Some(def_message_agent()),
         "dissolve_agent" | "stop_agent" => Some(def_dissolve_agent()),
-        "report_to_will" => Some(def_report_to_will()),
+        "report_to_monitor" | "report_to_will" => Some(def_report_to_monitor()),
         "memory_list" => Some(def_memory_list()),
         "memory_read" => Some(def_memory_read()),
         "memory_add" => Some(def_memory_add()),
@@ -307,7 +307,7 @@ pub async fn execute_worker_safe_tool(name: &str, args: &Value) -> String {
             }
             run_shell_raw(&format!("gh {gh_args}"))
         }
-        _ => format!("Tool `{name}` is restricted to Will only and unavailable in agent scope."),
+        _ => format!("Tool `{name}` is restricted to Monitor only and unavailable in agent scope."),
     }
 }
 
@@ -1032,15 +1032,15 @@ fn def_dissolve_agent() -> Value {
     })
 }
 
-fn def_report_to_will() -> Value {
+fn def_report_to_monitor() -> Value {
     json!({
-        "name": "report_to_will",
-        "description": "Report a concise one-line status update to Will. Optionally include a memory_suggestion for Will to decide whether to save in Will's diary.",
+        "name": "report_to_monitor",
+        "description": "Report a concise one-line status update to Monitor. Optionally include a memory_suggestion for Monitor to decide whether to save in the memory diary.",
         "parameters": {
             "type": "object",
             "properties": {
                 "status_line": { "type": "string", "description": "Single crisp line describing current progress or finding" },
-                "memory_suggestion": { "type": "string", "description": "Optional brief fact or decision you suggest Will save to memory" }
+                "memory_suggestion": { "type": "string", "description": "Optional brief fact or decision you suggest Monitor save to memory" }
             },
             "required": ["status_line"]
         }
@@ -1070,7 +1070,7 @@ fn def_memory_read() -> Value {
 fn def_memory_add() -> Value {
     json!({
         "name": "memory_add",
-        "description": "Add a dated entry to Will's memory diary (Will-only). Keep entries short, factual, and scannable.",
+        "description": "Add a dated entry to Monitor's memory diary (Monitor-only). Keep entries short, factual, and scannable.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -1087,7 +1087,7 @@ fn def_memory_add() -> Value {
 fn def_memory_edit() -> Value {
     json!({
         "name": "memory_edit",
-        "description": "Edit an existing dated memory entry by ID (Will-only).",
+        "description": "Edit an existing dated memory entry by ID (Monitor-only).",
         "parameters": {
             "type": "object",
             "properties": {
@@ -1105,7 +1105,7 @@ fn def_memory_edit() -> Value {
 fn def_memory_delete() -> Value {
     json!({
         "name": "memory_delete",
-        "description": "Delete an outdated memory entry by ID (Will-only).",
+        "description": "Delete an outdated memory entry by ID (Monitor-only).",
         "parameters": {
             "type": "object",
             "properties": { "id": { "type": "string" } },

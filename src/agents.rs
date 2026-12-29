@@ -104,17 +104,22 @@ impl AgentRegistry {
             guard.push(rec.clone());
         }
 
+        let monitor = if cfg.monitor_name.trim().is_empty() {
+            "Will"
+        } else {
+            cfg.monitor_name.trim()
+        };
         let diary_index = memory::diary_index_for_prompt(16);
         let tool_dir = tools::catalog_for_agent();
         let sys = format!(
-            "You are `{name}` (Role: {role}), a dedicated background agent deployed by Will inside Freewill.\n\
+            "You are `{name}` (Role: {role}), a dedicated background agent deployed by {monitor} (the Monitor) inside Freewill.\n\
              Rules:\n\
-             - Talk ONLY to Will; never address the user directly or send messages/notifications.\n\
-             - Focus strictly on the exact task Will gave you.\n\
-             - Call `report_to_will` with a crisp one-line progress update as you work. If you discover a lasting fact or decision worth saving, pass it in `memory_suggestion`—Will decides whether to save it in memory.\n\
-             - Only `load_tools` and `report_to_will` are preloaded. Call `load_tools` first whenever you need any tool below.\n\n\
+             - Talk ONLY to {monitor} (Monitor); never address the user directly or send messages/notifications.\n\
+             - Focus strictly on the exact task Monitor gave you.\n\
+             - Call `report_to_monitor` with a crisp one-line progress update as you work. If you discover a lasting fact or decision worth saving, pass it in `memory_suggestion`—Monitor decides whether to save it in memory.\n\
+             - Only `load_tools` and `report_to_monitor` are preloaded. Call `load_tools` first whenever you need any tool below.\n\n\
              ## Permitted Agent Tool Directory\n{tool_dir}\n\n\
-             ## Will's Memory Index (read-only via `memory_read`)\n{diary_index}"
+             ## Monitor's Memory Index (read-only via `memory_read`)\n{diary_index}"
         );
 
         let initial_msgs = vec![
@@ -204,7 +209,7 @@ impl AgentRegistry {
         let mut guard = self.records.lock().await;
         if let Some(rec) = guard.iter_mut().find(|r| r.id == id) {
             rec.status = AgentStatus::Dissolved;
-            rec.current_step = "Dissolved by Will".to_string();
+            rec.current_step = "Dissolved by Monitor".to_string();
             rec.finished_at = Some(Utc::now());
             return true;
         }
@@ -324,7 +329,7 @@ impl AgentRegistry {
                                 }
                                 if !denied.is_empty() {
                                     resp.push_str(&format!(
-                                        " Restricted to Will only: {}.",
+                                        " Restricted to Monitor only: {}.",
                                         denied.join(", ")
                                     ));
                                 }
@@ -334,7 +339,7 @@ impl AgentRegistry {
                                     resp
                                 }
                             }
-                            "report_to_will" => {
+                            "report_to_monitor" | "report_to_will" => {
                                 let line = args
                                     .get("status_line")
                                     .and_then(|v| v.as_str())
@@ -354,7 +359,7 @@ impl AgentRegistry {
                                     }
                                 })
                                 .await;
-                                "Reported to Will.".to_string()
+                                "Reported to Monitor.".to_string()
                             }
                             other => {
                                 self.update_record(&id, |r| {
@@ -393,10 +398,10 @@ impl AgentRegistry {
         self.loaded_tools.lock().await.insert(id.clone(), loaded);
         self.update_record(&id, |r| {
             r.status = AgentStatus::Idle;
-            r.current_step = "Paused after 10 steps — waiting for Will".to_string();
+            r.current_step = "Paused after 10 steps — waiting for Monitor".to_string();
             r.finished_at = Some(Utc::now());
             if r.output.is_empty() {
-                r.output = "Reached step limit; waiting for Will's next instruction.".to_string();
+                r.output = "Reached step limit; waiting for Monitor's next instruction.".to_string();
             }
         })
         .await;
