@@ -21,7 +21,7 @@ pub fn worker_safe_tool_definitions() -> Vec<Value> {
 }
 
 /// Complete high-frequency tool suite available to Freewill.
-pub fn cortex_tool_definitions() -> Vec<Value> {
+pub fn tool_definitions() -> Vec<Value> {
     vec![
         def_spawn_agent(),
         def_list_agents(),
@@ -70,7 +70,7 @@ pub async fn execute_worker_safe_tool(name: &str, args: &Value) -> String {
     }
 }
 
-pub async fn execute_cortex_tool(
+pub async fn execute_tool(
     name: &str,
     args: &Value,
     gate: &GatePolicy,
@@ -99,7 +99,7 @@ pub async fn execute_cortex_tool(
             }
             let rec = agents.spawn_worker(cfg.clone(), agent_name, role, task).await;
             format!(
-                "Spawned background agent `{}` (`{}` — {}). Check progress anytime via `list_agents` or the Agents panel.",
+                "Spawned background agent `{}` (`{}` — {}). Check progress anytime via `list_agents`.",
                 rec.id, rec.name, rec.role
             )
         }
@@ -137,7 +137,7 @@ pub async fn execute_cortex_tool(
                 return "Error: missing `command`".to_string();
             }
             if !check_gate(cmd, is_safe_command(cmd), gate).await {
-                return format!("Denied by Gatekeeper: `{cmd}`");
+                return format!("Denied by permission check: `{cmd}`");
             }
             run_shell_raw(cmd)
         }
@@ -147,7 +147,7 @@ pub async fn execute_cortex_tool(
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
             if !check_gate(&format!("write_file -> {path}"), is_in_freewill_home(&path), gate).await
             {
-                return format!("Denied by Gatekeeper: write `{path}`");
+                return format!("Denied by permission check: write `{path}`");
             }
             if let Some(parent) = Path::new(&path).parent() {
                 let _ = fs::create_dir_all(parent);
@@ -166,7 +166,7 @@ pub async fn execute_cortex_tool(
             }
             if !check_gate(&format!("edit_file -> {path}"), is_in_freewill_home(&path), gate).await
             {
-                return format!("Denied by Gatekeeper: edit `{path}`");
+                return format!("Denied by permission check: edit `{path}`");
             }
             let Ok(existing) = fs::read_to_string(&path) else {
                 return format!("Could not read `{path}`");
@@ -188,7 +188,7 @@ pub async fn execute_cortex_tool(
             let gh_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("");
             let full = format!("gh {gh_args}");
             if !check_gate(&full, is_safe_gh(gh_args), gate).await {
-                return format!("Denied by Gatekeeper: `{full}`");
+                return format!("Denied by permission check: `{full}`");
             }
             run_shell_raw(&full)
         }
@@ -378,7 +378,7 @@ async fn tool_mac_system(args: &Value, gate: &GatePolicy) -> String {
                 expand_tilde(value)
             };
             if !check_gate(&format!("screenshot -> {dest}"), false, gate).await {
-                return "Denied by Gatekeeper".to_string();
+                return "Denied by permission check".to_string();
             }
             match Command::new("screencapture").args(["-x", &dest]).status() {
                 Ok(_) => format!("Saved screenshot to {dest}"),
@@ -407,7 +407,7 @@ async fn tool_mac_system(args: &Value, gate: &GatePolicy) -> String {
         )),
         "open" => {
             if !check_gate(&format!("open {value}"), false, gate).await {
-                return "Denied by Gatekeeper".to_string();
+                return "Denied by permission check".to_string();
             }
             match Command::new("open").arg(value).status() {
                 Ok(_) => format!("Opened `{value}`"),
@@ -429,7 +429,7 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
         ),
         "reminders_add" => {
             if !check_gate(&format!("Add Reminder: {text}"), false, gate).await {
-                return "Denied by Gatekeeper".to_string();
+                return "Denied by permission check".to_string();
             }
             run_osascript(&format!(
                 "tell application \"Reminders\" to make new reminder with properties {{name:{:?}}}",
@@ -441,7 +441,7 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
         ),
         "notes_create" => {
             if !check_gate(&format!("Create Apple Note: {title}"), false, gate).await {
-                return "Denied by Gatekeeper".to_string();
+                return "Denied by permission check".to_string();
             }
             run_osascript(&format!(
                 "tell application \"Notes\" to make new note at folder \"Notes\" with properties {{name:{:?}, body:{:?}}}",
@@ -454,7 +454,7 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
         "music_play_pause" => run_osascript("tell application \"Music\" to playpause"),
         "shortcut" => {
             if !check_gate(&format!("shortcuts run {text}"), false, gate).await {
-                return "Denied by Gatekeeper".to_string();
+                return "Denied by permission check".to_string();
             }
             match Command::new("shortcuts").args(["run", text]).output() {
                 Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
@@ -463,7 +463,7 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
         }
         "osascript" => {
             if !check_gate(&format!("osascript: {text}"), false, gate).await {
-                return "Denied by Gatekeeper".to_string();
+                return "Denied by permission check".to_string();
             }
             run_osascript(text)
         }
@@ -651,11 +651,11 @@ fn expand_tilde(path: &str) -> String {
 fn def_spawn_agent() -> Value {
     json!({
         "name": "spawn_agent",
-        "description": "Spawn an autonomous background sub-agent with a distinct name, role, and task (e.g. repo research, web research, audit). Runs concurrently without blocking Cortex.",
+        "description": "Hand a dedicated task to a background agent that works while you keep talking to the user. Spawn several at once for independent tasks and stop them when no longer needed. Give each a short human first name (e.g. Maya, Arjun, Zoya) and a role. Each agent reports back to you in one line; the user sees them in the Active agents window.",
         "parameters": {
             "type": "object",
             "properties": {
-                "name": { "type": "string", "description": "Short display name, e.g. 'Sponsor Scout'" },
+                "name": { "type": "string", "description": "Short human first name, e.g. 'Maya'" },
                 "role": { "type": "string", "description": "2-5 word role title, e.g. 'GitHub & Web Researcher'" },
                 "task": { "type": "string", "description": "Complete task brief and expected output" }
             },
@@ -667,7 +667,7 @@ fn def_spawn_agent() -> Value {
 fn def_list_agents() -> Value {
     json!({
         "name": "list_agents",
-        "description": "List all background sub-agents spawned by Cortex, their live status, current step, and output.",
+        "description": "List background agents with their one-line status reports and final output.",
         "parameters": { "type": "object", "properties": {} }
     })
 }
@@ -687,7 +687,7 @@ fn def_stop_agent() -> Value {
 fn def_run_shell() -> Value {
     json!({
         "name": "run_shell",
-        "description": "Execute a shell command on macOS (read-only commands auto-run; mutating commands go through Gatekeeper).",
+        "description": "Execute a shell command on macOS (read-only commands auto-run; mutating commands need your approval).",
         "parameters": {
             "type": "object",
             "properties": { "command": { "type": "string" } },

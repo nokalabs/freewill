@@ -286,10 +286,10 @@
     .approval-cmd { font-family: var(--font-mono); font-size: 12px; color: #e8d5b5; word-break: break-all; }
 
     .flat-btn {
-      height: 30px;
-      padding: 0 12px;
+      height: 32px;
+      padding: 0 13px;
       border: 0;
-      border-radius: 8px;
+      border-radius: 9px;
       background: var(--surface-hover);
       color: var(--fg);
       font-family: inherit;
@@ -429,6 +429,7 @@
       background: #101014;
       color: var(--fg);
     }
+    .modal-shell:focus { outline: none; }
     dialog.modal::backdrop { background: rgba(0, 0, 0, 0.64); }
 
     .modal-shell { height: 100%; display: flex; flex-direction: column; gap: 12px; }
@@ -467,17 +468,136 @@
 
     .field-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
     .field-label { font-size: 12px; color: var(--fg); margin-bottom: -3px; }
-    .dark-input, .dark-select {
+
+    /* ---------- One set of form controls used everywhere ---------- */
+    .field {
       width: 100%;
-      background: var(--bg);
+      min-height: 36px;
+      padding: 0 12px;
       border: 0;
-      border-radius: 8px;
+      border-radius: 9px;
+      background: var(--bg);
       color: var(--fg);
       font-family: inherit;
       font-size: 13px;
-      padding: 9px 11px;
       outline: none;
     }
+    input.field::placeholder { color: #5f5f69; }
+    input.field:focus-visible, select.field:focus-visible { outline: 1.5px solid rgba(255, 255, 255, 0.3); outline-offset: 1px; }
+
+    select.field, select.field::picker(select) { appearance: base-select; }
+    select.field {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+    }
+    select.field::picker-icon { color: var(--muted); transition: rotate 160ms ease; }
+    select.field:open::picker-icon { rotate: 180deg; }
+    select.field::picker(select) {
+      padding: 5px;
+      margin-block: 4px;
+      border: 0;
+      border-radius: 11px;
+      background: #1c1c22;
+      color: var(--fg);
+    }
+    select.field option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    select.field option:hover, select.field option:focus-visible { background: rgba(255, 255, 255, 0.07); outline: none; }
+    select.field option::checkmark { order: 1; margin-left: auto; color: var(--muted); }
+
+    input.toggle {
+      appearance: none;
+      position: relative;
+      flex-shrink: 0;
+      width: 36px;
+      height: 22px;
+      margin: 0;
+      border-radius: 999px;
+      background: #2b2b34;
+      cursor: pointer;
+      transition: background 160ms ease;
+    }
+    input.toggle::before {
+      content: "";
+      position: absolute;
+      inset: 3px auto 3px 3px;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      background: #b9b9c2;
+      transition: translate 160ms ease, background 160ms ease;
+    }
+    input.toggle:checked { background: var(--fg); }
+    input.toggle:checked::before { translate: 14px 0; background: var(--bg); }
+    input.toggle:focus-visible { outline: 1.5px solid rgba(255, 255, 255, 0.4); outline-offset: 2px; }
+    @media (prefers-reduced-motion: reduce) {
+      input.toggle, input.toggle::before, select.field::picker-icon { transition: none; }
+    }
+
+    .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 0; }
+    .setting-row + .setting-row { margin-top: 10px; }
+    .setting-text { color: var(--fg); font-size: 13px; line-height: 1.4; }
+    .setting-text small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+    /* ---------- AI provider badge ---------- */
+    details.provider { border-radius: 12px; background: var(--surface); margin-bottom: 12px; }
+    details.provider > summary {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 13px 14px;
+      list-style: none;
+      cursor: pointer;
+    }
+    details.provider > summary::-webkit-details-marker { display: none; }
+    details.provider > summary::after {
+      content: "";
+      width: 14px;
+      height: 14px;
+      margin-left: 4px;
+      background-color: var(--muted);
+      mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>") no-repeat center / contain;
+      transition: rotate 160ms ease;
+    }
+    details.provider[open] > summary::after { rotate: 180deg; }
+    .prov-main { flex: 1; min-width: 0; }
+    .prov-name { color: var(--fg); font-size: 14px; font-weight: 590; }
+    .prov-model { color: var(--muted); font-size: 12px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .prov-state { font-size: 12px; color: var(--muted); }
+    .status-dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex-shrink: 0; background: rgba(255, 255, 255, 0.07); color: var(--muted); }
+    .status-dot.ok { background: rgba(74, 222, 128, 0.15); color: #4ade80; }
+    .status-dot.bad { background: rgba(248, 113, 113, 0.15); color: #f87171; }
+    .prov-body { padding: 2px 14px 14px; }
+
+    /* ---------- Standalone windows (Active agents, Library) ---------- */
+    body.view-agents .app-layout, body.view-library .app-layout { display: none !important; }
+    .window-view { display: none; height: 100dvh; flex-direction: column; padding: 14px 20px 18px; gap: 14px; background: var(--bg); }
+    body.view-agents #agentsView, body.view-library #libraryView { display: flex; }
+    .window-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+    .window-head h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.018em; }
+    .window-head span { font-size: 12px; color: var(--muted); }
+    .window-scroll { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--muted); }
+    .agent-row { padding: 12px 14px; border-radius: 12px; background: var(--surface); }
+    .agent-row .who { display: flex; align-items: center; gap: 9px; color: var(--fg); font-weight: 590; font-size: 13.5px; }
+    .agent-row .who small { color: var(--muted); font-weight: 400; font-size: 12px; }
+    .agent-row .report { margin: 5px 0 0 17px; color: var(--fg); font-size: 13px; line-height: 1.45; }
+    .agent-row .meta { margin: 3px 0 0 17px; color: var(--muted); font-size: 11.5px; }
+    .agent-row.finished { background: transparent; padding-block: 8px; }
+    .agent-row.finished .report { color: var(--muted); }
+    .live-dot { width: 8px; height: 8px; border-radius: 50%; background: #4ade80; flex-shrink: 0; }
+    .live-dot.idle { background: #55555f; }
+    .section-label { margin: 8px 2px 0; font-size: 11.5px; color: var(--muted); }
+    .empty-line { margin: auto; text-align: center; max-width: 34ch; line-height: 1.55; }
+    .conv-del svg { width: 13px; height: 13px; }
 
     .voice-card {
       padding: 12px 13px;
@@ -512,23 +632,17 @@
       <div id="convList" aria-label="Conversations"></div>
 
       <div class="side-footer">
-        <button class="nav-item" type="button" data-open-ws="agents">
+        <button id="openAgentsBtn" class="nav-item" type="button">
           <span class="nav-left">
-            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-            <span>Agents</span>
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="17.5" cy="9" r="2.4"/><path d="M16.5 14.2c2.4.1 4 1.6 4.5 4.3"/></svg>
+            <span>Active agents</span>
           </span>
           <span id="agentCountTag" class="tag" style="display:none">0</span>
         </button>
-        <button class="nav-item" type="button" data-open-ws="memory">
+        <button id="openLibraryBtn" class="nav-item" type="button">
           <span class="nav-left">
             <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-            <span>Memory</span>
-          </span>
-        </button>
-        <button class="nav-item" type="button" data-open-ws="schedules">
-          <span class="nav-left">
-            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
-            <span>Schedules</span>
+            <span>Library</span>
           </span>
         </button>
         <button id="openSettingsBtn" class="nav-item" type="button">
@@ -589,27 +703,26 @@
     </section>
   </div>
 
-  <!-- Workspace Modal (Agents · Memory · Schedules) -->
-  <dialog id="workspaceModal" class="modal" aria-labelledby="wsTitle">
-    <div class="modal-shell">
-      <div class="modal-head">
-        <h2 id="wsTitle">Workspace</h2>
-        <button id="wsCloseBtn" class="icon-btn" type="button" aria-label="Close">
-          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <div class="tab-strip" id="wsTabs">
-        <button data-wstab="agents" class="active" type="button">Agents</button>
-        <button data-wstab="memory" type="button">Memory</button>
-        <button data-wstab="schedules" type="button">Schedules</button>
-      </div>
-      <div id="wsBody" class="modal-body"></div>
+  <!-- Standalone window: Active agents (opened from the sidebar, separate from the chat) -->
+  <main id="agentsView" class="window-view" aria-labelledby="agentsTitle">
+    <div class="window-head"><h1 id="agentsTitle">Active agents</h1><span id="agentsSummary"></span></div>
+    <div id="agentsList" class="window-scroll" aria-live="polite"></div>
+  </main>
+
+  <!-- Standalone window: Library (Memory, Archived, Pulse) -->
+  <main id="libraryView" class="window-view" aria-labelledby="libraryTitle">
+    <div class="window-head"><h1 id="libraryTitle">Library</h1></div>
+    <div class="tab-strip" id="libTabs">
+      <button data-libtab="memory" class="active" type="button">Memory</button>
+      <button data-libtab="archived" type="button">Archived</button>
+      <button data-libtab="pulse" type="button">Pulse</button>
     </div>
-  </dialog>
+    <div id="libBody" class="window-scroll"></div>
+  </main>
 
   <!-- Dedicated Multi-Tab Settings Modal (General · AI Provider · Voice · Permissions · Integrations) -->
   <dialog id="settingsModal" class="modal" aria-labelledby="stTitle">
-    <div class="modal-shell">
+    <div class="modal-shell" tabindex="-1" autofocus>
       <div class="modal-head">
         <h2 id="stTitle">Settings</h2>
         <button id="stCloseBtn" class="icon-btn" type="button" aria-label="Close settings">
@@ -628,12 +741,16 @@
   </dialog>
 
   <script>
-    const isHudMode = new URLSearchParams(location.search).get('hud') === '1';
+    const params = new URLSearchParams(location.search);
+    const isHudMode = params.get('hud') === '1';
+    const view = params.get('view');
     if (isHudMode) document.body.classList.add('hud-mode');
+    if (view) document.body.classList.add('view-' + view);
+    const isChatView = !isHudMode && !view;
     if (window.marked) marked.setOptions({ breaks: true, gfm: true });
 
     function renderMarkdown(mdText) {
-      const src = String(mdText || '');
+      const src = String(mdText || '').replace(/\s?\[(laugh|chuckle|sigh|gasp|cough|groan|sniff|shush|clear throat)\]/gi, '');
       if (!window.marked) return escapeHtml(src).replace(/\n/g, '<br>');
       return marked.parse(src).replace(/<(script|iframe|object|embed)[^>]*>[\s\S]*?<\/\1>/gi, '');
     }
@@ -656,8 +773,6 @@
     const autopilotBtn = document.getElementById('autopilotBtn');
     const agentCountTag = document.getElementById('agentCountTag');
     const approvalsEl = document.getElementById('approvals');
-    const wsModal = document.getElementById('workspaceModal');
-    const wsBody = document.getElementById('wsBody');
     const stModal = document.getElementById('settingsModal');
     const stBody = document.getElementById('stBody');
 
@@ -681,8 +796,7 @@
 
     let conversations = [];
     let currentConvId = null;
-    let activeWsTab = 'agents';
-    let activeStTab = 'general';
+        let activeStTab = 'general';
     let liveMode = false;
     let wakeStandby = false;
     let mode = 'idle';
@@ -695,7 +809,7 @@
       if (isHudMode) return;
       const r = await fetch('/api/conversations');
       if (!r.ok) return;
-      conversations = await r.json();
+      conversations = (await r.json()).filter((c) => !c.archived);
       if (selectId) {
         currentConvId = selectId;
       } else if (!currentConvId || !conversations.some(c => c.id === currentConvId)) {
@@ -709,7 +823,7 @@
       convListEl.innerHTML = conversations.map((c) => `
         <div class="conv-tab ${c.id === currentConvId ? 'active' : ''}" data-cid="${escapeHtml(c.id)}">
           <span class="conv-title">${escapeHtml(c.title || 'New conversation')}</span>
-          <button class="conv-del" type="button" data-delcid="${escapeHtml(c.id)}" title="Delete conversation">×</button>
+          <button class="conv-del" type="button" data-delcid="${escapeHtml(c.id)}" title="Archive" aria-label="Archive conversation"><svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg></button>
         </div>
       `).join('');
 
@@ -725,7 +839,9 @@
         btn.onclick = async (e) => {
           e.stopPropagation();
           const delId = btn.dataset.delcid;
-          await fetch('/api/conversations/' + encodeURIComponent(delId), { method: 'DELETE' });
+          await fetch('/api/conversations/' + encodeURIComponent(delId) + '/archive', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived: true })
+          });
           if (currentConvId === delId) currentConvId = null;
           await refreshConversations(null);
         };
@@ -1243,131 +1359,149 @@
       };
     }
 
-    /* ---------------- Workspace Modal (Agents · Memory · Schedules) ---------------- */
-    document.querySelectorAll('[data-open-ws]').forEach((btn) => {
-      btn.onclick = () => {
-        sidebar.classList.remove('open');
-        activeWsTab = btn.dataset.openWs;
-        document.querySelectorAll('#wsTabs button').forEach(b => b.classList.toggle('active', b.dataset.wstab === activeWsTab));
-        wsModal.showModal();
-        renderWorkspaceTab();
-      };
-    });
-    document.getElementById('wsCloseBtn').onclick = () => wsModal.close();
-    wsModal.addEventListener('click', (e) => { if (e.target === wsModal) wsModal.close(); });
-    document.querySelectorAll('#wsTabs button').forEach((b) => {
+    /* ---------------- Separate windows: Active agents and Library ---------------- */
+    function openWindow(name, w, h) {
+      const win = window.open('/?view=' + name, 'fw-' + name, `popup,width=${w},height=${h}`);
+      if (win) win.focus();
+    }
+    document.getElementById('openAgentsBtn').onclick = () => { sidebar.classList.remove('open'); openWindow('agents', 440, 560); };
+    document.getElementById('openLibraryBtn').onclick = () => { sidebar.classList.remove('open'); openWindow('library', 560, 620); };
+
+    function ago(iso) {
+      const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+      if (s < 60) return s + 's';
+      if (s < 3600) return Math.floor(s / 60) + 'm';
+      return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm';
+    }
+    function oneLine(t, n) {
+      const flat = String(t || '').replace(/\s+/g, ' ').trim();
+      return flat.length > n ? flat.slice(0, n - 1) + '…' : flat;
+    }
+
+    async function renderAgentsView() {
+      const r = await fetch('/api/agents').catch(() => null);
+      if (!r || !r.ok) return;
+      const data = await r.json();
+      const all = data.agents || [];
+      const live = all.filter((a) => a.status === 'active');
+      const done = all.filter((a) => a.status !== 'active').slice(0, 5);
+      document.getElementById('agentsSummary').textContent =
+        live.length ? `${live.length} working` : 'All quiet';
+      const box = document.getElementById('agentsList');
+      if (!all.length) {
+        box.innerHTML = `<div class="empty-line">No agents running. Freewill brings them in when a task needs extra hands, and they show up here with a one-line report.</div>`;
+        return;
+      }
+      const row = (a, cls) => `
+        <div class="agent-row ${cls}">
+          <div class="who"><span class="live-dot ${cls ? 'idle' : ''}"></span>${escapeHtml(a.name)} <small>${escapeHtml(a.role)}</small></div>
+          <div class="report">${escapeHtml(a.current_step)}</div>
+          <div class="meta">${escapeHtml(oneLine(a.task, 90))} · ${ago(a.started_at)}</div>
+        </div>`;
+      box.innerHTML =
+        (live.length ? live.map((a) => row(a, '')).join('') : `<div class="empty-line">Nobody is working right now.</div>`) +
+        (done.length ? `<div class="section-label">Finished</div>` + done.map((a) => row(a, 'finished')).join('') : '');
+    }
+
+    let activeLibTab = 'memory';
+    document.querySelectorAll('#libTabs button').forEach((b) => {
       b.onclick = () => {
-        activeWsTab = b.dataset.wstab;
-        document.querySelectorAll('#wsTabs button').forEach(x => x.classList.toggle('active', x === b));
-        renderWorkspaceTab();
+        activeLibTab = b.dataset.libtab;
+        document.querySelectorAll('#libTabs button').forEach((x) => x.classList.toggle('active', x === b));
+        renderLibraryView();
       };
     });
 
-    async function renderWorkspaceTab() {
-      if (activeWsTab === 'agents') {
-        const r = await fetch('/api/agents');
-        const data = await r.json();
-        const list = data.agents || [];
-        let html = `
-          <div class="panel-block">
-            <div class="panel-row">
-              <span class="panel-title">Background Agents</span>
-              <span class="tag">${data.active_count || 0} active</span>
-            </div>
-            <div class="field-stack">
-              <input id="spName" class="dark-input" placeholder="Agent name (e.g. Repo Scout)" />
-              <input id="spRole" class="dark-input" placeholder="Role (e.g. Research & Summary)" />
-              <input id="spTask" class="dark-input" placeholder="Task instructions..." />
-              <button id="spBtn" class="flat-btn light" type="button">Start Agent</button>
-            </div>
-          </div>
-        `;
-        for (const ag of list) {
-          html += `
-            <div class="panel-block">
-              <div class="panel-row">
-                <span class="panel-title">${escapeHtml(ag.name)} <small style="color:var(--muted);font-weight:400">(${escapeHtml(ag.role)})</small></span>
-                <span class="tag">${escapeHtml(ag.status)}</span>
-              </div>
-              <div style="font-size:12px;margin:5px 0 8px">${escapeHtml(ag.current_step)} — ${escapeHtml(ag.task)}</div>
-              ${ag.status === 'active' ? `<button class="flat-btn" data-stop="${escapeHtml(ag.id)}">Stop</button>` : ''}
-              ${ag.output ? `<div class="md" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--divider);color:var(--fg)">${renderMarkdown(ag.output)}</div>` : ''}
-            </div>
-          `;
-        }
-        wsBody.innerHTML = html;
-        document.getElementById('spBtn').onclick = async () => {
-          const name = document.getElementById('spName').value.trim() || 'Worker';
-          const role = document.getElementById('spRole').value.trim() || 'Researcher';
-          const task = document.getElementById('spTask').value.trim();
-          if (!task) return;
-          await fetch('/api/agents', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, role, task })
-          });
-          renderWorkspaceTab();
-        };
-        wsBody.querySelectorAll('[data-stop]').forEach((b) => {
-          b.onclick = async () => {
-            await fetch('/api/agents/' + b.dataset.stop + '/stop', { method: 'POST' });
-            renderWorkspaceTab();
-          };
-        });
-      } else if (activeWsTab === 'memory') {
+    async function renderLibraryView() {
+      const body = document.getElementById('libBody');
+      if (activeLibTab === 'memory') {
         const r = await fetch('/api/memory');
         const md = r.ok ? await r.text() : '';
-        wsBody.innerHTML = `
-          <div style="margin-bottom:8px;display:flex;justify-content:flex-end">
-            <button id="syncMemBtn" class="flat-btn" type="button">Sync Planner Folder</button>
+        body.innerHTML = `
+          <div class="panel-row" style="color:var(--muted)">
+            <span>What Freewill remembers about you and your plans.</span>
+            <button id="syncMemBtn" class="flat-btn" type="button">Refresh</button>
           </div>
-          <div class="panel-block md" style="color:var(--fg)">${renderMarkdown(md || '*No memory notes yet.*')}</div>
-        `;
+          <div class="panel-block md" style="color:var(--fg)">${renderMarkdown(md || '*Nothing saved yet.*')}</div>`;
         document.getElementById('syncMemBtn').onclick = async () => {
           await fetch('/api/reset', { method: 'POST' });
-          renderWorkspaceTab();
+          renderLibraryView();
         };
-      } else if (activeWsTab === 'schedules') {
-        const r = await fetch('/api/schedules');
-        const data = r.ok ? await r.json() : { jobs: [] };
-        const jobs = data.jobs || [];
-        if (!jobs.length) {
-          wsBody.innerHTML = `<div class="panel-block">No recurring schedules yet. Ask Freewill in chat to schedule reminders or recurring checks.</div>`;
-        } else {
-          wsBody.innerHTML = jobs.map(j => {
-            const sched = j.schedule?.kind === 'cron' ? `Cron \`${j.schedule.expr}\`` : `Every ${j.schedule?.seconds || 0}s`;
-            return `
-              <div class="panel-block">
-                <div class="panel-row">
-                  <span class="panel-title">${escapeHtml(j.id)}</span>
-                  <button class="flat-btn" data-delsched="${escapeHtml(j.id)}">Remove</button>
-                </div>
-                <div class="md" style="margin-top:6px;color:var(--fg)">${renderMarkdown(`${sched}\n\n${j.prompt || j.command || ''}`)}</div>
-              </div>
-            `;
-          }).join('');
-          wsBody.querySelectorAll('[data-delsched]').forEach((b) => {
-            b.onclick = async () => {
-              await fetch('/api/schedules/' + encodeURIComponent(b.dataset.delsched), { method: 'DELETE' });
-              renderWorkspaceTab();
-            };
-          });
+      } else if (activeLibTab === 'archived') {
+        const r = await fetch('/api/conversations');
+        const list = (r.ok ? await r.json() : []).filter((c) => c.archived);
+        if (!list.length) {
+          body.innerHTML = `<div class="empty-line">Nothing archived. Archive a chat from the sidebar and it will wait here.</div>`;
+          return;
         }
+        body.innerHTML = list.map((c) => `
+          <div class="panel-block" style="margin:0">
+            <div class="panel-row">
+              <span class="panel-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(c.title)}</span>
+              <span style="display:flex;gap:6px;flex-shrink:0">
+                <button class="flat-btn" data-restore="${escapeHtml(c.id)}" type="button">Restore</button>
+                <button class="flat-btn" data-purge="${escapeHtml(c.id)}" type="button">Delete</button>
+              </span>
+            </div>
+            <div style="font-size:12px;margin-top:4px">${c.turn_count} messages · ${new Date(c.updated_at).toLocaleDateString()}</div>
+          </div>`).join('');
+        body.querySelectorAll('[data-restore]').forEach((b) => b.onclick = async () => {
+          await fetch('/api/conversations/' + encodeURIComponent(b.dataset.restore) + '/archive', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived: false })
+          });
+          renderLibraryView();
+        });
+        body.querySelectorAll('[data-purge]').forEach((b) => b.onclick = async () => {
+          await fetch('/api/conversations/' + encodeURIComponent(b.dataset.purge), { method: 'DELETE' });
+          renderLibraryView();
+        });
+      } else {
+        const r = await fetch('/api/schedules');
+        const jobs = (r.ok ? await r.json() : { jobs: [] }).jobs || [];
+        if (!jobs.length) {
+          body.innerHTML = `<div class="empty-line">No schedules yet. Ask Freewill in chat to remind you or check something on a repeat.</div>`;
+          return;
+        }
+        body.innerHTML = jobs.map((j) => {
+          const when = j.schedule?.kind === 'cron' ? `Cron ${j.schedule.expr}` : `Every ${j.schedule?.seconds || 0}s`;
+          return `
+          <div class="panel-block" style="margin:0">
+            <div class="panel-row">
+              <span class="panel-title">${escapeHtml(oneLine(j.prompt || j.command || j.id, 60))}</span>
+              <button class="flat-btn" data-delsched="${escapeHtml(j.id)}" type="button">Remove</button>
+            </div>
+            <div style="font-size:12px;margin-top:4px">${escapeHtml(when)}</div>
+          </div>`;
+        }).join('');
+        body.querySelectorAll('[data-delsched]').forEach((b) => b.onclick = async () => {
+          await fetch('/api/schedules/' + encodeURIComponent(b.dataset.delsched), { method: 'DELETE' });
+          renderLibraryView();
+        });
       }
     }
 
+    if (view === 'agents') {
+      renderAgentsView();
+      setInterval(renderAgentsView, 1000);
+    } else if (view === 'library') {
+      renderLibraryView();
+    }
+
     /* ---------------- Dedicated Multi-Tab Settings Modal ---------------- */
-    function openSettingsTab(tabName) {
+    async function openSettingsTab(tabName) {
       sidebar.classList.remove('open');
       activeStTab = tabName || 'general';
       document.querySelectorAll('#stTabs button').forEach(b => b.classList.toggle('active', b.dataset.sttab === activeStTab));
       if (!stModal.open) stModal.showModal();
-      renderSettingsTab();
+      await renderSettingsTab();
     }
 
     window.handleAppHash = (h) => {
-      if (h === '#settings-voice') openSettingsTab('voice');
-      else if (h === '#settings') openSettingsTab('general');
+      const m = /^#settings(?:-(general|ai|voice|permissions|integrations))?(-open)?$/.exec(h || '');
+      if (!m) return;
+      openSettingsTab(m[1] || 'general').then(() => {
+        if (m[2]) document.querySelector('#stBody details.provider')?.setAttribute('open', '');
+      });
     };
 
     document.getElementById('openSettingsBtn').onclick = () => openSettingsTab('general');
@@ -1406,9 +1540,9 @@
             <div class="panel-title">Profile & Language</div>
             <div class="field-stack">
               <label class="field-label">Your name</label>
-              <input id="genName" class="dark-input" value="${escapeHtml(runtime.user_name || 'Ghazi')}" />
+              <input id="genName" class="field" value="${escapeHtml(runtime.user_name || 'Ghazi')}" />
               <label class="field-label">Default response language</label>
-              <select id="genLang" class="dark-select">
+              <select id="genLang" class="field">
                 <option value="hinglish">Indian English & Hindi (Hinglish)</option>
                 <option value="hi">Hindi (हिन्दी)</option>
                 <option value="en">English</option>
@@ -1439,207 +1573,11 @@
         };
 
       } else if (activeStTab === 'ai') {
-        stBody.innerHTML = `
-          <div class="panel-block">
-            <div class="panel-row">
-              <span class="panel-title">AI Provider (via aiplug)</span>
-              <span class="tag">Active: ${escapeHtml(runtime.aiplug?.transport || 'none')}</span>
-            </div>
-            <div class="field-stack">
-              <label class="field-label">Provider</label>
-              <select id="aiProv" class="dark-select">
-                <option value="minimax">MiniMax</option>
-                <option value="anthropic">Anthropic (Claude)</option>
-                <option value="openai">OpenAI</option>
-                <option value="gemini">Google Gemini</option>
-                <option value="groq">Groq</option>
-                <option value="openrouter">OpenRouter</option>
-                <option value="deepseek">DeepSeek</option>
-                <option value="ollama">Ollama (Local)</option>
-              </select>
-              <label class="field-label">API Key (leave empty to keep existing configured key)</label>
-              <input id="aiKey" type="password" class="dark-input" placeholder="sk-..." />
-              <label class="field-label">Optional model override</label>
-              <input id="aiModel" class="dark-input" placeholder="e.g. MiniMax-M3" />
-              <div class="panel-row" style="margin-top:4px">
-                <span id="aiStatusMsg" style="font-size:12px"></span>
-                <button id="aiConnectBtn" class="flat-btn light" type="button">Connect & Test</button>
-              </div>
-            </div>
-          </div>
-        `;
-        if (runtime.aiplug?.transport) {
-          const sel = document.getElementById('aiProv');
-          if ([...sel.options].some(o => o.value === runtime.aiplug.transport)) sel.value = runtime.aiplug.transport;
-        }
-        document.getElementById('aiConnectBtn').onclick = async () => {
-          const msg = document.getElementById('aiStatusMsg');
-          msg.textContent = 'Testing connection...';
-          const r = await fetch('/api/aiplug/connect', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              provider: document.getElementById('aiProv').value,
-              api_key: document.getElementById('aiKey').value,
-              model: document.getElementById('aiModel').value
-            })
-          });
-          const d = await r.json();
-          msg.textContent = d.ok ? 'Connected' : ('Failed: ' + d.message);
-          await loadRuntime();
-        };
-
+        await renderAiTab();
       } else if (activeStTab === 'voice') {
-        const curId = runtime.voice_id || '';
-        const voices = runtime.voices || [];
-
-        stBody.innerHTML = `
-          <div class="panel-block" style="font-size:12.5px">
-            <div class="panel-row">
-              <span class="panel-title">Hands-Free Voice Models</span>
-              <span class="tag">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB RAM</span>
-            </div>
-            <div style="margin-top:5px">Preview any voice sample below before downloading. Text chat works anytime even with no voice model installed.</div>
-            <div class="field-stack">
-              <label class="field-label">Spoken wake phrase</label>
-              <input id="vcWake" class="dark-input" value="${escapeHtml(runtime.wake_phrase || 'hey will')}" />
-            </div>
-            <div id="vcProgressWrap" style="display:none;margin-top:10px">
-              <div id="vcProgressLabel" style="font-size:12px;color:var(--fg)">Downloading...</div>
-              <div class="progress-track"><div id="vcProgressFill" class="progress-fill"></div></div>
-            </div>
-          </div>
-
-          <div class="voice-card ${curId === '' ? 'selected' : ''}">
-            <div class="panel-row">
-              <span class="panel-title">Text-Only Mode (No voice model)</span>
-              <button class="flat-btn ${curId === '' ? 'light' : ''}" type="button" id="disableVoiceBtn">${curId === '' ? 'Active' : 'Use Text Only'}</button>
-            </div>
-            <div class="voice-meta">Zero voice memory footprint. All text conversations, tools, and background agents remain active.</div>
-          </div>
-
-          ${voices.map(v => {
-            const isSel = v.id === curId && v.installed;
-            const locked = !v.supported;
-            const actionLabel = locked
-              ? 'Disabled for system speed'
-              : (isSel ? 'Selected' : (v.installed ? 'Use Voice' : `Download (${v.size_label})`));
-            return `
-              <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}">
-                <div class="panel-row">
-                  <span class="panel-title">${escapeHtml(v.label)}</span>
-                  <span class="tag">${v.installed ? 'Downloaded' : escapeHtml(v.size_label)}</span>
-                </div>
-                <div class="voice-meta">${escapeHtml(v.languages)} — ${escapeHtml(v.traits)}</div>
-                ${v.disabled_reason ? `<div style="font-size:11.5px;color:#e8a89a;margin-bottom:8px">${escapeHtml(v.disabled_reason)}</div>` : ''}
-                <div class="voice-actions">
-                  <button class="flat-btn" type="button" data-sample="${escapeHtml(v.id)}">▶ Sample</button>
-                  <button class="flat-btn ${isSel ? '' : 'light'}" type="button" data-pickvoice="${escapeHtml(v.id)}" data-installed="${v.installed}" ${locked || isSel ? 'disabled' : ''}>${escapeHtml(actionLabel)}</button>
-                </div>
-              </div>
-            `;
-          }).join('')}
-        `;
-
-        document.getElementById('disableVoiceBtn').onclick = async () => {
-          await fetch('/api/settings/voice', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              voice_id: '',
-              tts_speed: 1.0,
-              wake_phrase: document.getElementById('vcWake').value,
-              download_assets: false
-            })
-          });
-          renderSettingsTab();
-        };
-
-        stBody.querySelectorAll('[data-sample]').forEach((btn) => {
-          btn.onclick = () => {
-            const vid = btn.dataset.sample;
-            if (previewingVoiceId === vid && previewAudioEl) {
-              stopSamplePreview();
-              btn.textContent = '▶ Sample';
-              return;
-            }
-            stopSamplePreview();
-            stBody.querySelectorAll('[data-sample]').forEach(b => b.textContent = '▶ Sample');
-            btn.textContent = 'Loading...';
-            const audio = new Audio('/api/voice/sample/' + encodeURIComponent(vid));
-            previewAudioEl = audio;
-            previewingVoiceId = vid;
-            audio.onloadeddata = () => { btn.textContent = '■ Stop'; };
-            audio.onended = () => { btn.textContent = '▶ Sample'; previewingVoiceId = null; };
-            audio.onerror = () => { btn.textContent = 'Unavailable'; previewingVoiceId = null; };
-            audio.play().catch(() => { btn.textContent = '▶ Sample'; });
-          };
-        });
-
-        stBody.querySelectorAll('[data-pickvoice]').forEach((btn) => {
-          btn.onclick = async () => {
-            const vid = btn.dataset.pickvoice;
-            const alreadyInstalled = btn.dataset.installed === 'true';
-            await fetch('/api/settings/voice', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                voice_id: vid,
-                tts_speed: 1.0,
-                wake_phrase: document.getElementById('vcWake').value,
-                download_assets: !alreadyInstalled
-              })
-            });
-            if (alreadyInstalled) {
-              await renderSettingsTab();
-              return;
-            }
-            const pWrap = document.getElementById('vcProgressWrap');
-            const pLbl = document.getElementById('vcProgressLabel');
-            const pFill = document.getElementById('vcProgressFill');
-            pWrap.style.display = 'block';
-            btn.disabled = true;
-            const timer = setInterval(async () => {
-              const pr = await fetch('/api/onboarding/progress');
-              const st = await pr.json();
-              pLbl.textContent = st.detail || 'Downloading...';
-              pFill.style.width = (st.percent || 20) + '%';
-              if (st.state === 'ready' || st.state === 'error') {
-                clearInterval(timer);
-                if (st.state === 'ready') await renderSettingsTab();
-              }
-            }, 600);
-          };
-        });
-
+        renderVoiceTab(sys);
       } else if (activeStTab === 'permissions') {
-        stBody.innerHTML = `
-          <div class="panel-block">
-            <div class="panel-title">Action Permissions</div>
-            <div style="margin-top:8px">
-              <label style="display:flex;align-items:center;gap:8px;color:var(--fg);cursor:pointer">
-                <input id="permAuto" type="checkbox" ${runtime.auto_allow ? 'checked' : ''} />
-                Automatically allow shell commands and screen clicks without confirmation prompts
-              </label>
-            </div>
-            <div style="margin-top:8px;font-size:12px">Passwords, 2FA, and CAPTCHAs always pause for manual user completion.</div>
-          </div>
-          <div class="panel-block">
-            <div class="panel-title">Hands-Free Shortcut</div>
-            <div style="margin-top:6px;font-size:12.5px">
-              Press <strong style="color:var(--fg)">Option + Space</strong> anywhere on macOS to summon the translucent bottom-left floating wave (auto-fades when hovered). Clicking the menu-bar icon opens this conversation window directly.
-            </div>
-          </div>
-        `;
-        document.getElementById('permAuto').onchange = async (e) => {
-          await fetch('/api/autopilot', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: e.target.checked })
-          });
-          await loadRuntime();
-        };
-
+        renderPermissionsTab();
       } else if (activeStTab === 'integrations') {
         stBody.innerHTML = `
           <div class="panel-block">
@@ -1649,9 +1587,9 @@
             </div>
             <div class="field-stack">
               <label class="field-label">Bot Token (from @BotFather)</label>
-              <input id="tgToken" type="password" class="dark-input" placeholder="123456:ABC-DEF..." />
+              <input id="tgToken" type="password" class="field" placeholder="123456:ABC-DEF..." />
               <label class="field-label">Your Allowed Telegram Chat ID</label>
-              <input id="tgChatId" type="number" class="dark-input" value="${runtime.telegram_chat_id || ''}" placeholder="e.g. 123456789" />
+              <input id="tgChatId" type="number" class="field" value="${runtime.telegram_chat_id || ''}" placeholder="e.g. 123456789" />
               <div class="panel-row">
                 <span id="tgMsg" style="font-size:12px"></span>
                 <button id="tgSaveBtn" class="flat-btn light" type="button">Save Telegram</button>
@@ -1682,6 +1620,232 @@
       }
     }
 
+    /* ---------------- Settings: AI provider ---------------- */
+    const PROVIDER_LABELS = {
+      anthropic: 'Anthropic (Claude)', openai: 'OpenAI', gemini: 'Google Gemini', openrouter: 'OpenRouter',
+      groq: 'Groq', deepseek: 'DeepSeek', minimax: 'MiniMax', mistral: 'Mistral', xai: 'xAI (Grok)', ollama: 'Ollama (local)'
+    };
+    const providerLabel = (slug) => PROVIDER_LABELS[slug] || slug;
+    const CHECK_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:13px;height:13px;stroke-width:2.6"><polyline points="20 6 9 17 4 12"/></svg>';
+    const WARN_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:13px;height:13px;stroke-width:2.6"><path d="M12 8v5"/><path d="M12 17h.01"/></svg>';
+
+    async function renderAiTab() {
+      stBody.innerHTML = `<div class="panel-block">Checking your AI connection…</div>`;
+      const st = await fetch('/api/aiplug/state').then((r) => r.json()).catch(() => ({ providers: [] }));
+      const provs = st.providers || [];
+      const active = st.active || null;
+      const working = !!st.working;
+      let fetchedModels = null;
+
+      const badgeClass = !active ? '' : (working ? 'ok' : 'bad');
+      const badgeIcon = !active ? '' : (working ? CHECK_SVG : WARN_SVG);
+      const stateText = !active ? 'Not connected' : (working ? 'Connected' : 'Not responding');
+      const configured = new Set(provs.map((p) => p.name));
+      const popularLeft = Object.keys(PROVIDER_LABELS).filter((k) => !configured.has(k));
+
+      stBody.innerHTML = `
+        <details class="provider" ${active ? '' : 'open'}>
+          <summary>
+            <span class="status-dot ${badgeClass}">${badgeIcon}</span>
+            <span class="prov-main">
+              <div class="prov-name">${escapeHtml(active ? providerLabel(active.name) : 'No provider yet')}</div>
+              <div class="prov-model">${escapeHtml(active?.model || 'Choose a provider to start')}</div>
+            </span>
+            <span class="prov-state">${stateText}</span>
+          </summary>
+          <div class="prov-body">
+            <div class="field-stack">
+              <label class="field-label" for="aiProv">Provider</label>
+              <select id="aiProv" class="field">
+                ${provs.map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(providerLabel(p.name))}</option>`).join('')}
+                ${popularLeft.map((k) => `<option value="${k}">${escapeHtml(PROVIDER_LABELS[k])} (new)</option>`).join('')}
+              </select>
+              <label class="field-label" for="aiModel">Model</label>
+              <select id="aiModel" class="field"></select>
+              <input id="aiModelCustom" class="field" placeholder="Model name" style="display:none" aria-label="Custom model name" />
+              <label class="field-label" for="aiKey">API key</label>
+              <input id="aiKey" type="password" class="field" autocomplete="off" />
+              <div class="panel-row" style="margin-top:4px">
+                <span id="aiStatusMsg" style="font-size:12px"></span>
+                <button id="aiConnectBtn" class="flat-btn light" type="button">Save</button>
+              </div>
+            </div>
+          </div>
+        </details>
+        <div style="font-size:12px;padding:0 2px">Keys stay on this Mac, handled by aiplug. Change only the model and your saved key is left untouched.</div>
+      `;
+
+      const provSel = document.getElementById('aiProv');
+      const modelSel = document.getElementById('aiModel');
+      const modelCustom = document.getElementById('aiModelCustom');
+      const keyInput = document.getElementById('aiKey');
+      provSel.value = active ? active.name : (provs[0]?.name || popularLeft[0]);
+
+      function syncProviderFields() {
+        const cur = provs.find((p) => p.name === provSel.value);
+        const ids = new Set();
+        if (cur?.model) ids.add(cur.model);
+        if (cur?.active && fetchedModels) fetchedModels.forEach((m) => ids.add(m));
+        modelSel.innerHTML = [...ids].map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('') +
+          `<option value="__custom__">${ids.size ? 'Other model…' : 'Enter a model name…'}</option>`;
+        modelSel.value = cur?.model || '__custom__';
+        modelCustom.style.display = modelSel.value === '__custom__' ? '' : 'none';
+        keyInput.placeholder = cur?.has_key ? 'Saved. Leave empty to keep it' : 'Paste your API key';
+        keyInput.value = '';
+      }
+      provSel.onchange = syncProviderFields;
+      modelSel.onchange = () => { modelCustom.style.display = modelSel.value === '__custom__' ? '' : 'none'; };
+      syncProviderFields();
+
+      fetch('/api/aiplug/models').then((r) => r.json()).then((d) => {
+        fetchedModels = d.models || [];
+        const keep = modelSel.value;
+        syncProviderFields();
+        if ([...modelSel.options].some((o) => o.value === keep)) modelSel.value = keep;
+        modelCustom.style.display = modelSel.value === '__custom__' ? '' : 'none';
+      }).catch(() => {});
+
+      document.getElementById('aiConnectBtn').onclick = async () => {
+        const msg = document.getElementById('aiStatusMsg');
+        const model = modelSel.value === '__custom__' ? modelCustom.value.trim() : modelSel.value;
+        msg.textContent = 'Saving and testing…';
+        const r = await fetch('/api/aiplug/connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: provSel.value, api_key: keyInput.value, model })
+        });
+        const d = await r.json();
+        if (d.ok) { await loadRuntime(); await renderAiTab(); }
+        else msg.textContent = 'Could not connect: ' + oneLine(d.message, 90);
+      };
+    }
+
+    /* ---------------- Settings: Voice ---------------- */
+    function renderVoiceTab(sys) {
+      const curId = runtime.voice_id || '';
+      const voices = runtime.voices || [];
+      stBody.innerHTML = `
+        <div class="panel-block" style="font-size:12.5px">
+          <div class="panel-row">
+            <span class="panel-title">Voice</span>
+            <span class="tag">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB</span>
+          </div>
+          <div style="margin-top:5px">Text chat always works. A voice is only needed for talking. Each one downloads once, and a preview plays from the real model on your Mac.</div>
+          <div class="field-stack">
+            <label class="field-label" for="vcWake">Wake phrase</label>
+            <input id="vcWake" class="field" value="${escapeHtml(runtime.wake_phrase || 'hey will')}" />
+          </div>
+          <div id="vcProgressWrap" style="display:none;margin-top:10px">
+            <div id="vcProgressLabel" style="font-size:12px;color:var(--fg)">Downloading…</div>
+            <div class="progress-track"><div id="vcProgressFill" class="progress-fill"></div></div>
+          </div>
+        </div>
+
+        <div class="voice-card ${curId === '' ? 'selected' : ''}">
+          <div class="panel-row">
+            <span class="panel-title">Text only</span>
+            <button class="flat-btn ${curId === '' ? '' : 'light'}" type="button" id="disableVoiceBtn" ${curId === '' ? 'disabled' : ''}>${curId === '' ? 'Selected' : 'Use text only'}</button>
+          </div>
+          <div class="voice-meta">No voice model loaded. Everything else keeps working.</div>
+        </div>
+
+        ${voices.map((v) => {
+          const isSel = v.id === curId && v.installed;
+          const locked = !v.supported;
+          return `
+            <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}">
+              <div class="panel-row">
+                <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small></span>
+                <span class="tag">${v.installed ? 'Downloaded' : escapeHtml(v.size_label)}</span>
+              </div>
+              <div class="voice-meta">${escapeHtml(v.traits)}</div>
+              ${v.disabled_reason ? `<div style="font-size:11.5px;color:#e8a89a;margin-bottom:8px">${escapeHtml(v.disabled_reason)}</div>` : ''}
+              <div class="voice-actions">
+                ${v.installed ? `<button class="flat-btn" type="button" data-sample="${escapeHtml(v.id)}">▶ Preview</button>` : ''}
+                <button class="flat-btn ${isSel ? '' : 'light'}" type="button" data-pickvoice="${escapeHtml(v.id)}" data-installed="${v.installed}" ${locked || isSel ? 'disabled' : ''}>
+                  ${locked ? 'Not for this Mac' : (isSel ? 'Selected' : (v.installed ? 'Use this voice' : 'Download and use'))}
+                </button>
+              </div>
+            </div>`;
+        }).join('')}
+      `;
+
+      const wake = () => document.getElementById('vcWake').value;
+      document.getElementById('disableVoiceBtn').onclick = async () => {
+        await fetch('/api/settings/voice', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ voice_id: '', tts_speed: 1.0, wake_phrase: wake(), download_assets: false })
+        });
+        renderSettingsTab();
+      };
+
+      stBody.querySelectorAll('[data-sample]').forEach((btn) => {
+        btn.onclick = () => {
+          const vid = btn.dataset.sample;
+          if (previewingVoiceId === vid && previewAudioEl) { stopSamplePreview(); btn.textContent = '▶ Preview'; return; }
+          stopSamplePreview();
+          stBody.querySelectorAll('[data-sample]').forEach((b) => b.textContent = '▶ Preview');
+          btn.textContent = 'Generating…';
+          const audio = new Audio('/api/voice/sample/' + encodeURIComponent(vid));
+          previewAudioEl = audio; previewingVoiceId = vid;
+          audio.onloadeddata = () => { btn.textContent = '■ Stop'; };
+          audio.onended = () => { btn.textContent = '▶ Preview'; previewingVoiceId = null; };
+          audio.onerror = () => { btn.textContent = 'Preview failed'; previewingVoiceId = null; };
+          audio.play().catch(() => { btn.textContent = '▶ Preview'; });
+        };
+      });
+
+      stBody.querySelectorAll('[data-pickvoice]').forEach((btn) => {
+        btn.onclick = async () => {
+          const vid = btn.dataset.pickvoice;
+          const had = btn.dataset.installed === 'true';
+          await fetch('/api/settings/voice', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ voice_id: vid, tts_speed: 1.0, wake_phrase: wake(), download_assets: !had })
+          });
+          if (had) { await renderSettingsTab(); return; }
+          const wrap = document.getElementById('vcProgressWrap');
+          const lbl = document.getElementById('vcProgressLabel');
+          const fill = document.getElementById('vcProgressFill');
+          wrap.style.display = 'block'; btn.disabled = true;
+          const timer = setInterval(async () => {
+            const st = await fetch('/api/onboarding/progress').then((r) => r.json());
+            lbl.textContent = st.detail || 'Downloading…';
+            fill.style.width = (st.percent || 20) + '%';
+            if (st.state === 'ready' || st.state === 'error') {
+              clearInterval(timer);
+              if (st.state === 'ready') await renderSettingsTab();
+            }
+          }, 700);
+        };
+      });
+    }
+
+    /* ---------------- Settings: Permissions ---------------- */
+    function renderPermissionsTab() {
+      stBody.innerHTML = `
+        <div class="panel-block">
+          <div class="setting-row">
+            <div class="setting-text">Allow actions without asking
+              <small>Shell commands, file edits and screen clicks run straight away. Passwords, 2FA and CAPTCHAs always wait for you.</small>
+            </div>
+            <input id="permAuto" class="toggle" type="checkbox" role="switch" aria-label="Allow actions without asking" ${runtime.auto_allow ? 'checked' : ''} />
+          </div>
+        </div>
+        <div class="panel-block">
+          <div class="setting-text">Hands-free voice
+            <small>Press Option + Space anywhere to talk. The wave appears at the bottom left and fades when your pointer goes near it.</small>
+          </div>
+        </div>`;
+      document.getElementById('permAuto').onchange = async (e) => {
+        await fetch('/api/autopilot', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: e.target.checked })
+        });
+        await loadRuntime();
+      };
+    }
+
     /* ---------------- Runtime & Permission Polling ---------------- */
     async function loadRuntime() {
       try {
@@ -1689,7 +1853,8 @@
         if (!r.ok) return;
         runtime = await r.json();
         const tr = runtime.aiplug?.transport || 'aiplug';
-        const mdl = runtime.aiplug?.model || '';
+        const act = (runtime.aiplug_transports || []).find((t) => t.active === '*');
+        const mdl = act?.model || '';
         if (runtimeMeta) runtimeMeta.textContent = mdl ? `${tr} · ${mdl}` : tr;
       } catch (_) {}
     }
@@ -1748,7 +1913,7 @@
       pollLoop();
     }
 
-    setInterval(pollLoop, 500);
+    if (isChatView) setInterval(pollLoop, 500);
 
     if (autopilotBtn) {
       autopilotBtn.onclick = async () => {
@@ -1764,10 +1929,21 @@
 
     (async () => {
       await loadRuntime();
-      await refreshConversations(null);
-      if (!isHudMode && location.hash === '#settings-voice') openSettingsTab('voice');
-      else if (!isHudMode && location.hash === '#settings') openSettingsTab('general');
-      pollLoop();
+      if (isChatView) {
+        await refreshConversations(null);
+        if (location.hash) window.handleAppHash(location.hash);
+        pollLoop();
+        // Pick up chats archived or restored from the Library window.
+        setInterval(async () => {
+          const r = await fetch('/api/conversations').catch(() => null);
+          if (!r || !r.ok) return;
+          const next = (await r.json()).filter((c) => !c.archived);
+          if (JSON.stringify(next.map((c) => [c.id, c.title])) === JSON.stringify(conversations.map((c) => [c.id, c.title]))) return;
+          conversations = next;
+          if (!conversations.some((c) => c.id === currentConvId)) { currentConvId = null; await refreshConversations(null); }
+          else renderConversationSidebar();
+        }, 3000);
+      }
     })();
   </script>
 </body>

@@ -18,7 +18,7 @@ struct Entry {
     tx: oneshot::Sender<bool>,
 }
 
-/// Shared Gatekeeper state for Web UI, macOS Menu Bar app, and Telegram approvals.
+/// Shared permission-request state for Web UI, macOS Menu Bar app, and Telegram approvals.
 #[derive(Clone)]
 pub struct ApprovalHub {
     next_id: Arc<AtomicU64>,

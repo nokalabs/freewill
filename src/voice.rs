@@ -19,6 +19,8 @@ pub struct VoicePreset {
     pub label: &'static str,
     pub engine: &'static str,
     pub hf_repo: &'static str,
+    /// Short reference recording the multilingual model imitates (downloaded on install).
+    pub ref_url: &'static str,
     pub languages: &'static str,
     pub traits: &'static str,
     pub size_label: &'static str,
@@ -29,85 +31,66 @@ pub struct VoicePreset {
 
 pub const VOICE_CATALOG: &[VoicePreset] = &[
     VoicePreset {
-        id: "tara_in",
-        label: "Tara (Balanced)",
-        engine: "svara_mlx",
-        hf_repo: "mlx-community/svara-tts-v1-4bit",
-        languages: "Indian English & Fluent Hindi",
-        traits: "Warm expressive Indian female voice, fluent Hindi & Hinglish emotions",
-        size_label: "~1.9 GB (4-bit MLX)",
-        min_ram_gb: 12,
-        min_disk_gb: 4,
-        requires_apple_silicon: true,
-    },
-    VoicePreset {
-        id: "kabir_in",
-        label: "Kabir (Balanced)",
-        engine: "svara_mlx",
-        hf_repo: "mlx-community/svara-tts-v1-4bit",
-        languages: "Indian English & Fluent Hindi",
-        traits: "Natural Indian male voice, fluent Hindi & English code-switching",
-        size_label: "~1.9 GB (shared with Tara)",
-        min_ram_gb: 12,
-        min_disk_gb: 4,
-        requires_apple_silicon: true,
-    },
-    VoicePreset {
-        id: "tara_in_studio",
-        label: "Tara Studio (High Precision)",
-        engine: "svara_mlx",
-        hf_repo: "mlx-community/svara-tts-v1-8bit",
-        languages: "Indian English & Fluent Hindi",
-        traits: "8-bit studio fidelity Indian female voice for 20 GB+ Apple Silicon Macs",
-        size_label: "~3.6 GB (8-bit Studio MLX)",
-        min_ram_gb: 20,
-        min_disk_gb: 7,
-        requires_apple_silicon: true,
-    },
-    VoicePreset {
-        id: "kabir_in_studio",
-        label: "Kabir Studio (High Precision)",
-        engine: "svara_mlx",
-        hf_repo: "mlx-community/svara-tts-v1-8bit",
-        languages: "Indian English & Fluent Hindi",
-        traits: "8-bit studio fidelity Indian male voice (shared weights with Tara Studio)",
-        size_label: "~3.6 GB (shared with Tara Studio)",
-        min_ram_gb: 20,
-        min_disk_gb: 7,
-        requires_apple_silicon: true,
-    },
-    VoicePreset {
         id: "aria_en",
-        label: "Aria (Expressive)",
-        engine: "chatterbox_mlx",
+        label: "Aria",
+        engine: "chatterbox_turbo",
         hf_repo: "mlx-community/chatterbox-turbo-4bit",
+        ref_url: "",
         languages: "English",
-        traits: "Natural paralinguistics: real [laugh], [chuckle], [sigh], breaths & umm",
-        size_label: "~450 MB (Chatterbox-Turbo 4-bit)",
+        traits: "Warm and expressive. Laughs, sighs and says \"um\" the way people do.",
+        size_label: "~420 MB",
         min_ram_gb: 8,
         min_disk_gb: 2,
         requires_apple_silicon: true,
     },
     VoicePreset {
-        id: "aria_en_studio",
-        label: "Aria Studio (Full fp16)",
-        engine: "chatterbox_mlx",
-        hf_repo: "mlx-community/chatterbox-turbo-fp16",
+        id: "aria_en_hq",
+        label: "Aria HQ",
+        engine: "chatterbox_turbo",
+        hf_repo: "mlx-community/chatterbox-turbo-8bit",
+        ref_url: "",
         languages: "English",
-        traits: "Unquantized fp16 emotional richness ([laugh], [sigh], [chuckle])",
-        size_label: "~900 MB (Chatterbox-Turbo fp16)",
-        min_ram_gb: 16,
+        traits: "Same voice as Aria at higher precision. Slightly smoother, needs more memory.",
+        size_label: "~710 MB",
+        min_ram_gb: 12,
         min_disk_gb: 3,
         requires_apple_silicon: true,
     },
     VoicePreset {
+        id: "meera_hi",
+        label: "Meera",
+        engine: "chatterbox_mtl",
+        hf_repo: "mlx-community/chatterbox-4bit",
+        ref_url: "https://storage.googleapis.com/chatterbox-demo-samples/mtl_prompts/hi_f1.flac",
+        languages: "Hindi and English",
+        traits: "Female voice. Switches between Hindi (Devanagari) and English mid-conversation.",
+        size_label: "~610 MB",
+        min_ram_gb: 8,
+        min_disk_gb: 2,
+        requires_apple_silicon: true,
+    },
+    VoicePreset {
+        id: "arjun_hi",
+        label: "Arjun",
+        engine: "chatterbox_mtl",
+        hf_repo: "mlx-community/chatterbox-4bit",
+        ref_url: "https://storage.googleapis.com/chatterbox-demo-samples/mtl_prompts/hi/hi_prompts1.flac",
+        languages: "Hindi and English",
+        traits: "Male voice. Switches between Hindi (Devanagari) and English mid-conversation.",
+        size_label: "~610 MB (shared with Meera)",
+        min_ram_gb: 8,
+        min_disk_gb: 2,
+        requires_apple_silicon: true,
+    },
+    VoicePreset {
         id: "maya_lite",
-        label: "Maya (Compact)",
+        label: "Maya Compact",
         engine: "kokoro_onnx",
         hf_repo: "",
+        ref_url: "",
         languages: "English",
-        traits: "Ultra-lightweight instant voice for low-RAM or older systems",
-        size_label: "~115 MB (ONNX Int8)",
+        traits: "Small and instant, but plainer. For Macs with little memory.",
+        size_label: "~115 MB",
         min_ram_gb: 4,
         min_disk_gb: 1,
         requires_apple_silicon: false,
@@ -135,9 +118,16 @@ pub fn is_voice_installed(id: &str) -> bool {
                     && r.join("models/voices-v1.0.bin").exists()
             })
             .unwrap_or(false),
-        "svara_mlx" | "chatterbox_mlx" => hf_repo_cached(preset.hf_repo),
+        "chatterbox_turbo" => hf_repo_cached(preset.hf_repo),
+        "chatterbox_mtl" => hf_repo_cached(preset.hf_repo) && voice_ref_path(preset.id).exists(),
         _ => false,
     }
+}
+
+pub fn voice_ref_path(id: &str) -> PathBuf {
+    home_dir()
+        .map(|r| r.join("voices").join(format!("{id}.ref")))
+        .unwrap_or_else(|_| PathBuf::from("/nonexistent"))
 }
 
 fn hf_repo_cached(repo_id: &str) -> bool {
@@ -196,14 +186,34 @@ import sys, json, tempfile, os
 import numpy as np
 import soundfile as sf
 
+# Model libraries print progress to stdout; keep stdout clean for the JSON protocol.
+_proto = sys.stdout
+sys.stdout = sys.stderr
+
+def reply(obj):
+    _proto.write(json.dumps(obj) + "\n")
+    _proto.flush()
+
 kokoro_inst = None
 mlx_models = {}
 
 def has_devanagari(text):
     return any('\u0900' <= ch <= '\u097F' for ch in text)
 
-sys.stdout.write(json.dumps({"ready": True}) + "\n")
-sys.stdout.flush()
+def load(repo):
+    from mlx_audio.tts.utils import load_model
+    if repo not in mlx_models:
+        mlx_models[repo] = load_model(repo)
+    return mlx_models[repo]
+
+def run(mdl, **kw):
+    import mlx.core as mx
+    chunks = [r.audio for r in mdl.generate(**kw)]
+    if not chunks:
+        raise RuntimeError("model returned no audio")
+    return np.asarray(mx.concatenate(chunks, axis=0)), int(getattr(mdl, "sample_rate", 24000))
+
+reply({"ready": True})
 
 for line in sys.stdin:
     line = line.strip()
@@ -212,57 +222,25 @@ for line in sys.stdin:
     try:
         req = json.loads(line)
         engine = req.get("engine", "kokoro_onnx")
-        hf_repo = req.get("hf_repo", "")
-        voice_id = req.get("voice_id", "tara_in")
         text = req.get("text", "").strip()
         speed = float(req.get("speed", 1.0))
         root = req.get("root", "")
-
         fd, out_path = tempfile.mkstemp(prefix="fw_tts_", suffix=".wav")
         os.close(fd)
 
-        if engine == "svara_mlx":
-            from mlx_audio.tts.utils import load_model
-            import mlx.core as mx
-            repo = hf_repo or "mlx-community/svara-tts-v1-4bit"
-            if repo not in mlx_models:
-                mlx_models[repo] = load_model(repo)
-            mdl = mlx_models[repo]
-            is_hi = has_devanagari(text)
-            if voice_id.startswith("kabir"):
-                spk = "Hindi (Male)" if is_hi else "English (Indian) (Male)"
-            else:
-                spk = "Hindi (Female)" if is_hi else "English (Indian) (Female)"
-            chunks = []
-            for res in mdl.generate(
+        if engine == "chatterbox_turbo":
+            audio, sr = run(load(req["hf_repo"]), text=text)
+        elif engine == "chatterbox_mtl":
+            lang = "hi" if has_devanagari(text) else "en"
+            audio, sr = run(
+                load(req["hf_repo"]),
                 text=text,
-                voice=spk,
-                temperature=0.75,
-                top_p=0.9,
-                repetition_penalty=1.1,
-                max_tokens=1400,
-            ):
-                chunks.append(res.audio)
-            if not chunks:
-                raise RuntimeError("Svara generated empty audio")
-            audio = mx.concatenate(chunks, axis=0)
-            sf.write(out_path, np.asarray(audio), getattr(mdl, "sample_rate", 24000))
-
-        elif engine == "chatterbox_mlx":
-            from mlx_audio.tts.utils import load_model
-            import mlx.core as mx
-            repo = hf_repo or "mlx-community/chatterbox-turbo-4bit"
-            if repo not in mlx_models:
-                mlx_models[repo] = load_model(repo)
-            mdl = mlx_models[repo]
-            chunks = []
-            for res in mdl.generate(text=text):
-                chunks.append(res.audio)
-            if not chunks:
-                raise RuntimeError("Chatterbox generated empty audio")
-            audio = mx.concatenate(chunks, axis=0)
-            sf.write(out_path, np.asarray(audio), getattr(mdl, "sample_rate", 24000))
-
+                lang_code=lang,
+                ref_audio=req["ref_audio"],
+                exaggeration=0.55,
+                cfg_weight=0.5,
+                temperature=0.8,
+            )
         else:
             from kokoro_onnx import Kokoro
             if kokoro_inst is None:
@@ -270,14 +248,11 @@ for line in sys.stdin:
                     os.path.join(root, "models/kokoro-v1.0.int8.onnx"),
                     os.path.join(root, "models/voices-v1.0.bin"),
                 )
-            samples, sr = kokoro_inst.create(text, voice="af_heart", speed=speed, lang="en-us")
-            sf.write(out_path, samples, sr)
-
-        sys.stdout.write(json.dumps({"wav": out_path}) + "\n")
-        sys.stdout.flush()
+            audio, sr = kokoro_inst.create(text, voice="af_heart", speed=speed, lang="en-us")
+        sf.write(out_path, audio, sr)
+        reply({"wav": out_path})
     except Exception as e:
-        sys.stdout.write(json.dumps({"error": str(e)}) + "\n")
-        sys.stdout.flush()
+        reply({"error": str(e)})
 "#;
 
 struct PythonTtsWorker {
@@ -380,63 +355,43 @@ impl VoiceEngine {
         format!("{} ({}, installed={})", p.label, p.engine, is_voice_installed(p.id))
     }
 
-    /// Returns WAV bytes for previewing any voice card (`GET /api/voice/sample/{voice_id}`),
-    /// even before the full multi-GB model is downloaded!
+    /// WAV preview of a voice, synthesized locally by the exact model and voice it names.
+    /// Not-installed voices have no preview (an error the UI turns into "Download to preview").
     pub async fn sample_audio_bytes(&self, voice_id: &str) -> Result<Vec<u8>> {
-        let root = home_dir()?;
-        let samples_dir = root.join("samples");
-        std::fs::create_dir_all(&samples_dir)?;
-        let cache_file = samples_dir.join(format!("{voice_id}.wav"));
-
-        if cache_file.exists() {
-            if let Ok(b) = std::fs::read(&cache_file) {
-                if b.len() > 200 {
-                    return Ok(b);
-                }
-            }
-        }
-
-        let preset = preset_by_id(voice_id);
-        if is_voice_installed(preset.id) {
-            let sample_text = if preset.id.starts_with("tara") || preset.id.starts_with("kabir") {
-                "नमस्ते! Hey there, good to connect—let's build something great today."
-            } else if preset.engine == "chatterbox_mlx" {
-                "Hey there! [chuckle] Good to connect—tell me what we're working on today."
-            } else {
-                "Hey there! I'm ready whenever you want to talk."
-            };
-            if let Ok(wav_path) = self
-                .run_worker_synthesis(preset.engine, preset.hf_repo, preset.id, sample_text, 1.0)
-                .await
-            {
-                if let Ok(bytes) = std::fs::read(&wav_path) {
-                    let _ = std::fs::copy(&wav_path, &cache_file);
-                    let _ = std::fs::remove_file(&wav_path);
-                    return Ok(bytes);
-                }
-            }
-        }
-
-        // Authentic upstream demo audio clip from the exact open-source model family
-        let demo_url = match preset.id {
-            "tara_in" | "tara_in_studio" => {
-                "https://huggingface.co/kenpath/svara-tts-v1/resolve/main/examples/happy_hindi.wav"
-            }
-            "kabir_in" | "kabir_in_studio" => {
-                "https://huggingface.co/kenpath/svara-tts-v1/resolve/main/examples/anger_english.wav"
-            }
-            "aria_en" | "aria_en_studio" => {
-                "https://storage.googleapis.com/chatterbox-demo-samples/turbo/her_output.wav"
-            }
-            _ => "https://storage.googleapis.com/chatterbox-demo-samples/turbo/ivr_female_02_output.wav",
+        let Some(preset) = VOICE_CATALOG.iter().find(|v| v.id == voice_id) else {
+            bail!("Unknown voice");
         };
-
-        let resp = self.http.get(demo_url).send().await?;
-        if !resp.status().is_success() {
-            bail!("Could not fetch upstream voice preview");
+        if !is_voice_installed(preset.id) {
+            bail!("Download this voice to preview it");
         }
-        let bytes = resp.bytes().await?.to_vec();
-        let _ = std::fs::write(&cache_file, &bytes);
+        let samples_dir = home_dir()?.join("samples");
+        std::fs::create_dir_all(&samples_dir)?;
+        // Drop previews from earlier voice catalogs so no option can play someone else's sample.
+        if let Ok(rd) = std::fs::read_dir(&samples_dir) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.ends_with(".wav") && !name.ends_with(".v2.wav") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        let cache_file = samples_dir.join(format!("{}.v2.wav", preset.id));
+        if let Ok(b) = std::fs::read(&cache_file) {
+            if b.len() > 200 {
+                return Ok(b);
+            }
+        }
+        let text = match preset.engine {
+            "chatterbox_turbo" => "Hey! [chuckle] Good to see you. So, um, what are we working on today?",
+            "chatterbox_mtl" => "नमस्ते! आज हम क्या करने वाले हैं? Tell me, and let's get it done together.",
+            _ => "Hey! Good to see you. What are we working on today?",
+        };
+        let wav_path = self
+            .run_worker_synthesis(preset.engine, preset.hf_repo, preset.id, text, 1.0)
+            .await?;
+        let bytes = std::fs::read(&wav_path)?;
+        let _ = std::fs::copy(&wav_path, &cache_file);
+        let _ = std::fs::remove_file(&wav_path);
         Ok(bytes)
     }
 
@@ -559,6 +514,7 @@ impl VoiceEngine {
             "text": text,
             "speed": speed,
             "root": root.to_string_lossy(),
+            "ref_audio": voice_ref_path(voice_id).to_string_lossy(),
         });
         if writeln!(w.stdin, "{req}").is_err() || w.stdin.flush().is_err() {
             *guard = None;
@@ -656,7 +612,7 @@ impl VoiceEngine {
                         ])
                         .status();
                 }
-                "svara_mlx" | "chatterbox_mlx" => {
+                "chatterbox_turbo" | "chatterbox_mtl" => {
                     let py = root.join("tts-venv/bin/python");
                     {
                         let mut st = status_lock.write().await;
@@ -667,7 +623,19 @@ impl VoiceEngine {
                         "from huggingface_hub import snapshot_download; snapshot_download(repo_id={:?})",
                         preset.hf_repo
                     );
-                    let res = Command::new(&py).args(["-c", &dl_script]).output();
+                    if !preset.ref_url.is_empty() {
+                        let ref_path = voice_ref_path(preset.id);
+                        if let Some(dir) = ref_path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        let _ = Command::new("curl")
+                            .args(["-sfL", preset.ref_url, "-o", &ref_path.to_string_lossy()])
+                            .status();
+                    }
+                    let res = Command::new(&py)
+                        .env("HF_HUB_DISABLE_XET", "1")
+                        .args(["-c", &dl_script])
+                        .output();
                     if let Ok(out) = res {
                         if !out.status.success() {
                             let err = String::from_utf8_lossy(&out.stderr).to_string();
@@ -824,26 +792,31 @@ fn strip_whisper_artifacts(s: &str) -> String {
     trimmed.to_string()
 }
 
-/// Preserves paralinguistic emotion tags (`[laugh]`, `[chuckle]`, `[sigh]`, `<happy>`, `<sigh>`)
-/// when targeting Chatterbox-Turbo or Svara-Orpheus, while stripping markdown formatting symbols.
+/// Strips markdown symbols. Expression tags like `[laugh]` stay only for the engine that
+/// can perform them (Chatterbox Turbo); everywhere else they are removed so they are never read aloud.
 fn clean_for_speech(s: &str, engine: &str) -> String {
+    let keep_tags = engine == "chatterbox_turbo";
     let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
         if matches!(ch, '`' | '*' | '#' | '~') {
+            i += 1;
             continue;
         }
-        if engine == "kokoro_onnx" && matches!(ch, '[' | ']' | '<' | '>') {
-            continue;
+        if ch == '[' && !keep_tags {
+            if let Some(end) = chars[i..].iter().position(|c| *c == ']') {
+                if end <= 16 {
+                    i += end + 1;
+                    continue;
+                }
+            }
         }
         out.push(ch);
+        i += 1;
     }
-    let mut cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    if engine == "kokoro_onnx" {
-        for tag in ["laugh", "chuckle", "sigh", "gasp", "happy", "clear"] {
-            cleaned = cleaned.replace(tag, "");
-        }
-    }
-    cleaned.trim().to_string()
+    out.split_whitespace().collect::<Vec<_>>().join(" ").trim().to_string()
 }
 
 fn convert_to_wav_16k(input: &[u8]) -> Result<Vec<u8>> {

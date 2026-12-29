@@ -179,7 +179,9 @@ impl AgentSession {
         let preset = preset_by_id(&vst.voice_id);
 
         let effective_input = if stream_voice_chunks {
-            let emotion_cue = if preset.engine == "chatterbox_mlx" {
+            let emotion_cue = if preset.engine == "chatterbox_mtl" {
+                "Speak with warm human emotion and natural pauses. When talking in Hindi, write it in Devanagari script so it is pronounced naturally; English words can stay in English."
+            } else if preset.engine == "chatterbox_turbo" {
                 "You may weave subtle inline human expressions like [chuckle], [laugh], or [sigh] and natural fillers like 'umm' or 'hmm' sparingly when it fits the emotion."
             } else {
                 "Speak with warm human emotion, natural pauses, occasional natural fillers ('hmm', 'umm', 'अच्छा'), and zero robotic bullet-list reading."
@@ -289,7 +291,7 @@ impl AgentSession {
     }
 
     fn combined_tool_definitions(&self) -> Value {
-        let mut arr = tools::cortex_tool_definitions();
+        let mut arr = tools::tool_definitions();
         arr.extend(self.mcp.aiplug_tool_defs());
         Value::Array(arr)
     }
@@ -304,7 +306,7 @@ impl AgentSession {
                 Err(e) => format!("MCP error: {e}"),
             };
         }
-        tools::execute_cortex_tool(name, args, gate, &self.cfg, &self.agents).await
+        tools::execute_tool(name, args, gate, &self.cfg, &self.agents).await
     }
 
     fn should_rebirth(&self) -> bool {

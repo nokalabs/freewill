@@ -18,6 +18,8 @@ pub struct Conversation {
     pub title: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub archived: bool,
     pub turns: Vec<SavedTurn>,
 }
 
@@ -27,6 +29,7 @@ pub struct ConversationMeta {
     pub title: String,
     pub updated_at: DateTime<Utc>,
     pub turn_count: usize,
+    pub archived: bool,
 }
 
 fn conv_dir() -> Result<PathBuf> {
@@ -59,6 +62,7 @@ pub fn list_conversations() -> Result<Vec<ConversationMeta>> {
                     title: c.title,
                     updated_at: c.updated_at,
                     turn_count: c.turns.len(),
+                    archived: c.archived,
                 });
             }
         }
@@ -75,6 +79,7 @@ pub fn create_conversation(title: Option<&str>) -> Result<Conversation> {
         title: title.unwrap_or("New conversation").to_string(),
         created_at: now,
         updated_at: now,
+        archived: false,
         turns: Vec::new(),
     };
     save_conversation(&conv)?;
@@ -90,6 +95,7 @@ pub fn load_conversation(id: &str) -> Result<Conversation> {
             title: "New conversation".to_string(),
             created_at: now,
             updated_at: now,
+            archived: false,
             turns: Vec::new(),
         };
         save_conversation(&conv)?;
@@ -124,6 +130,17 @@ pub fn append_exchange(id: &str, user_msg: &str, assistant_msg: &str) -> Result<
     conv.updated_at = Utc::now();
     save_conversation(&conv)?;
     Ok(conv)
+}
+
+pub fn set_archived(id: &str, archived: bool) -> Result<bool> {
+    let path = conv_path(id)?;
+    if !path.exists() {
+        return Ok(false);
+    }
+    let mut conv = load_conversation(id)?;
+    conv.archived = archived;
+    save_conversation(&conv)?;
+    Ok(true)
 }
 
 pub fn delete_conversation(id: &str) -> Result<bool> {

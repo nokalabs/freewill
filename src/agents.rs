@@ -34,7 +34,7 @@ pub struct AgentRecord {
     pub output: String,
 }
 
-/// Multi-agent registry managed by Cortex (replacing memoryblock's Monitor -> Agents model).
+/// Background agents that Freewill hands tasks to. Each keeps a one-line report for the Active agents window.
 #[derive(Clone)]
 pub struct AgentRegistry {
     next_id: Arc<AtomicU64>,
@@ -81,7 +81,7 @@ impl AgentRegistry {
             role: role.clone(),
             task: task.clone(),
             status: AgentStatus::Active,
-            current_step: "Initializing session".to_string(),
+            current_step: "Getting started".to_string(),
             steps_taken: 0,
             started_at: Utc::now(),
             finished_at: None,
@@ -177,7 +177,7 @@ impl AgentRegistry {
         for step in 1..=8 {
             self.update_record(&id, |r| {
                 r.steps_taken = step;
-                r.current_step = format!("Thinking (step {step})");
+                r.current_step = format!("Thinking it through (step {step})");
             })
             .await;
 
@@ -213,7 +213,7 @@ impl AgentRegistry {
                     if tool_calls.is_empty() {
                         self.update_record(&id, |r| {
                             r.status = AgentStatus::Completed;
-                            r.current_step = "Completed".to_string();
+                            r.current_step = format!("Done: {}", first_line(&content));
                             r.finished_at = Some(Utc::now());
                             r.output = content;
                         })
@@ -223,7 +223,7 @@ impl AgentRegistry {
 
                     for tc in tool_calls {
                         self.update_record(&id, |r| {
-                            r.current_step = format!("Running `{}`", tc.function.name);
+                            r.current_step = describe_tool(&tc.function.name, &tc.function.arguments);
                         })
                         .await;
 
@@ -242,7 +242,7 @@ impl AgentRegistry {
                 Err(e) => {
                     self.update_record(&id, |r| {
                         r.status = AgentStatus::Failed;
-                        r.current_step = "Failed".to_string();
+                        r.current_step = "Ran into a problem".to_string();
                         r.finished_at = Some(Utc::now());
                         r.output = format!("**Error:** {e}");
                     })
@@ -254,7 +254,7 @@ impl AgentRegistry {
 
         self.update_record(&id, |r| {
             r.status = AgentStatus::Completed;
-            r.current_step = "Reached max steps".to_string();
+            r.current_step = "Stopped after 8 steps, partial notes saved".to_string();
             r.finished_at = Some(Utc::now());
             if r.output.is_empty() {
                 r.output = "Stopped after 8 tool steps.".to_string();
@@ -278,4 +278,53 @@ fn persist_agent_note(rec: &AgentRecord) {
         rec.output
     );
     let _ = fs::write(path, md);
+}
+
+/// One-line, human wording for what an agent is doing right now.
+fn describe_tool(name: &str, raw_args: &str) -> String {
+    let args: Value = serde_json::from_str(raw_args).unwrap_or(json!({}));
+    let pick = |keys: &[&str]| -> String {
+        for k in keys {
+            if let Some(v) = args.get(*k).and_then(|v| v.as_str()) {
+                let t: String = v.chars().take(60).collect();
+                if !t.trim().is_empty() {
+                    return t;
+                }
+            }
+        }
+        String::new()
+    };
+    let with = |verb: &str, what: String| {
+        if what.is_empty() {
+            verb.to_string()
+        } else {
+            format!("{verb} {what}")
+        }
+    };
+    match name {
+        "web_search" => with("Searching the web for", pick(&["query"])),
+        "web_fetch" => with("Reading", pick(&["url"])),
+        "read_file" => with("Reading", pick(&["path"])),
+        "search_files" => with("Looking through files for", pick(&["pattern", "query"])),
+        "github_cli" => with("Checking GitHub:", pick(&["command", "args"])),
+        "mac_screen_see" => "Looking at the screen".to_string(),
+        "run_shell" => with("Running", pick(&["command"])),
+        other => format!("Using {}", other.replace('_', " ")),
+    }
+}
+
+/// First meaningful line of a Markdown reply, stripped of formatting and capped at ~110 chars.
+fn first_line(md: &str) -> String {
+    for line in md.lines() {
+        let cleaned: String = line
+            .trim()
+            .trim_start_matches(|c: char| matches!(c, '#' | '>' | '-' | '*' | ' '))
+            .replace("**", "")
+            .replace('`', "");
+        if cleaned.len() > 2 {
+            let short: String = cleaned.chars().take(110).collect();
+            return if cleaned.chars().count() > 110 { format!("{short}…") } else { short };
+        }
+    }
+    "finished".to_string()
 }

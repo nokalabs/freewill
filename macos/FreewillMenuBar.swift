@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
     private var hotKeyRef: EventHotKeyRef?
     private var mouseTimer: Timer?
     private var hudFadedByHover = false
+    private var childWindows: [String: NSWindow] = [:]
 
     private let baseURL = "http://127.0.0.1:3777"
 
@@ -56,15 +57,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         }
     }
 
+    /// The Freewill mark: two crossing ribbons, drawn as a template image so macOS tints it
+    /// for light/dark menu bars and highlight states.
+    private static func makeStatusImage() -> NSImage {
+        let size = NSSize(width: 21, height: 15)
+        let img = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setStroke()
+            let layers: [(phase: Double, alpha: CGFloat)] = [(0, 1.0), (Double.pi, 0.5)]
+            for layer in layers {
+                let path = NSBezierPath()
+                path.lineWidth = 1.7
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                let steps = 40
+                for i in 0...steps {
+                    let u = Double(i) / Double(steps)
+                    let x = 1.5 + u * (rect.width - 3)
+                    let envelope = sin(Double.pi * u)
+                    let y = rect.height / 2 + CGFloat(sin(u * Double.pi * 2 + layer.phase) * envelope) * (rect.height / 2 - 2)
+                    if i == 0 { path.move(to: NSPoint(x: x, y: y)) } else { path.line(to: NSPoint(x: x, y: y)) }
+                }
+                NSColor.black.withAlphaComponent(layer.alpha).setStroke()
+                path.stroke()
+            }
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = statusItem.button {
-            if let img = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: "Freewill") {
-                img.isTemplate = true
-                btn.image = img
-            } else {
-                btn.title = "FW"
-            }
+            btn.image = Self.makeStatusImage()
             btn.toolTip = "Freewill — Click for conversations, Option+Space for hands-free voice"
             btn.action = #selector(handleStatusBarClick(_:))
             btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -317,6 +342,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
             if isDaemonHealthy() { break }
             Thread.sleep(forTimeInterval: 0.06)
         }
+    }
+
+    /// `window.open` from the chat page (Active agents, Library) becomes its own native window.
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        let key = navigationAction.request.url?.absoluteString ?? "window"
+        if let existing = childWindows[key], existing.isVisible {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return nil
+        }
+        let w = CGFloat(windowFeatures.width?.doubleValue ?? 460)
+        let h = CGFloat(windowFeatures.height?.doubleValue ?? 580)
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = key.contains("view=agents") ? "Active agents" : "Library"
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = NSColor(calibratedRed: 0.039, green: 0.039, blue: 0.047, alpha: 1.0)
+        win.appearance = NSAppearance(named: .darkAqua)
+        win.isReleasedWhenClosed = false
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: w, height: h), configuration: configuration)
+        web.autoresizingMask = [.width, .height]
+        web.uiDelegate = self
+        web.setValue(false, forKey: "drawsBackground")
+        win.contentView = web
+        if let main = mainWindow {
+            let f = main.frame
+            win.setFrameOrigin(NSPoint(x: f.maxX + 12 > (NSScreen.main?.visibleFrame.maxX ?? 1600) - w ? f.minX - w - 12 : f.maxX + 12, y: f.maxY - h))
+        } else {
+            win.center()
+        }
+        childWindows[key] = win
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return web
     }
 
     func webView(

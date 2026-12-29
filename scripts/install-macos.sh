@@ -22,6 +22,8 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
 <dict>
   <key>CFBundleExecutable</key>
   <string>FreewillMenuBar</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.nokalabs.freewill</string>
   <key>CFBundleName</key>
@@ -39,6 +41,12 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+echo "==> Rendering app icon..."
+mkdir -p "$APP_DIR/Resources"
+ICONSET="$(mktemp -d)/AppIcon.iconset"
+swift "$ROOT/scripts/make-icon.swift" "$ICONSET"
+iconutil -c icns "$ICONSET" -o "$APP_DIR/Resources/AppIcon.icns"
 
 echo "==> Compiling native macOS Menu Bar & Floating Wave HUD app (~/Applications/Freewill.app)..."
 swiftc -O "$ROOT/macos/FreewillMenuBar.swift" \
