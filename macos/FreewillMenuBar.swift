@@ -32,10 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var hotKeyRef: EventHotKeyRef?
     private var mouseTimer: Timer?
     private var hudFadedByHover = false
-    private var mainVoiceActive = false
-    private var mainVoiceConvId = ""
     private var hudVoiceActive = false
-    private var hudVoiceConvId = ""
 
     private let baseURL = "http://127.0.0.1:3777"
 
@@ -128,52 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         return true
     }
 
-    /// When voice is active in the conversation window and the user clicks outside,
-    /// minimizes, or closes it, move voice to the bottom-right floating orb.
-    private func handoffMainVoiceToFloatingOrb() {
-        guard mainVoiceActive, !hudPanel.isVisible else { return }
-        let cid = mainVoiceConvId
-        mainVoiceActive = false
-        mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice(true);", completionHandler: nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
-            self?.showFloatingWave(resumeConvId: cid)
-        }
-    }
-
-    /// When the conversation window becomes focused/open while the floating orb is running,
-    /// hide the floating orb and bring voice right back into the conversation window!
-    private func handoffFloatingOrbToMainWindow() {
-        guard hudPanel != nil, (hudPanel.isVisible || hudVoiceActive) else { return }
-        let cid = hudVoiceConvId
-        hideFloatingWave(forHandoff: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
-            let jsArg = String(reflecting: cid)
-            self?.mainWebView?.evaluateJavaScript("window.startMainVoice && window.startMainVoice(\(jsArg));", completionHandler: nil)
-        }
-    }
-
-    func windowDidBecomeKey(_ notification: Notification) {
-        if (notification.object as? NSWindow) === mainWindow {
-            handoffFloatingOrbToMainWindow()
-        }
-    }
-
-    func windowDidResignKey(_ notification: Notification) {
-        if (notification.object as? NSWindow) === mainWindow {
-            handoffMainVoiceToFloatingOrb()
-        }
-    }
-
-    func windowDidMiniaturize(_ notification: Notification) {
-        if (notification.object as? NSWindow) === mainWindow {
-            handoffMainVoiceToFloatingOrb()
-        }
-    }
-
     /// Closing the window hides the Dock icon; Freewill keeps running in the menu bar.
+    /// Floating voice orb stays completely independent on top of all windows.
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === mainWindow {
-            handoffMainVoiceToFloatingOrb()
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -250,13 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
             DispatchQueue.main.async {
                 if voiceReady {
-                    // If the conversation window is currently visible & focused, toggle voice right inside it;
-                    // otherwise show the bottom-right floating orb!
-                    if let win = self.mainWindow, win.isVisible && win.isKeyWindow {
-                        self.mainWebView?.evaluateJavaScript("window.toggleMainVoice && window.toggleMainVoice();", completionHandler: nil)
-                    } else {
-                        self.showFloatingWave()
-                    }
+                    self.showFloatingWave()
                 } else {
                     self.showFullWindow(hash: "#settings-voice")
                 }
@@ -265,20 +214,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     private func showFloatingWave(resumeConvId: String = "") {
-        // Never show floating orb while the conversation window is active & focused.
-        if let win = mainWindow, win.isVisible && win.isKeyWindow {
-            return
-        }
-        mainVoiceActive = false
-        mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice(true);", completionHandler: nil)
         if let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
             let panelW = hudPanel.frame.width
             hudPanel.setFrameOrigin(NSPoint(x: screenFrame.maxX - panelW - 20, y: screenFrame.minY + 20))
         }
         hudVoiceActive = true
-        hudVoiceConvId = resumeConvId
         hudPanel.alphaValue = 0.96
         hudPanel.orderFrontRegardless()
+        mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(true);", completionHandler: nil)
         let query = resumeConvId.isEmpty ? "hud=1" : "hud=1&cid=\(resumeConvId)"
         let target = URL(string: "\(baseURL)/?\(query)")!
         if hudWebView.url == nil {
@@ -291,37 +234,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
     }
 
-    private func hideFloatingWave(forHandoff: Bool = false) {
+    private func hideFloatingWave() {
         hudVoiceActive = false
+        mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(false);", completionHandler: nil)
         if hudPanel != nil && hudPanel.isVisible {
-            let arg = forHandoff ? "true" : "false"
-            hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice(\(arg));", completionHandler: nil)
+            hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice();", completionHandler: nil)
             hudPanel.orderOut(nil)
             hudFadedByHover = false
             hudPanel.ignoresMouseEvents = false
         }
     }
 
-    /// Receive voice handoff signals from either WKWebView so only one view owns the mic at a time.
+    /// Single-orb voice controller: the bottom-right floating orb is the sole mic/TTS owner across the app.
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "freewillVoice", let action = message.body as? String else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            if action.hasPrefix("main-start") {
+            if action.hasPrefix("toggle-hud") {
                 let parts = action.split(separator: ":", maxSplits: 1)
-                self.mainVoiceConvId = parts.count > 1 ? String(parts[1]) : ""
-                self.mainVoiceActive = true
-                self.hideFloatingWave(forHandoff: true)
-            } else if action == "main-stop" {
-                self.mainVoiceActive = false
-            } else if action.hasPrefix("hud-start") {
-                let parts = action.split(separator: ":", maxSplits: 1)
-                if parts.count > 1 { self.hudVoiceConvId = String(parts[1]) }
-                self.hudVoiceActive = true
-                self.mainVoiceActive = false
-                self.mainWebView?.evaluateJavaScript("window.stopMainVoice && window.stopMainVoice(true);", completionHandler: nil)
+                let cid = parts.count > 1 ? String(parts[1]) : ""
+                if self.hudPanel != nil && self.hudPanel.isVisible {
+                    self.hideFloatingWave()
+                } else {
+                    self.showFloatingWave(resumeConvId: cid)
+                }
             } else if action == "hud-stop" {
-                self.hideFloatingWave(forHandoff: false)
+                self.hideFloatingWave()
+            } else if action.hasPrefix("hud-start") {
+                self.hudVoiceActive = true
+                self.mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(true);", completionHandler: nil)
             }
         }
     }
@@ -433,11 +374,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        handoffFloatingOrbToMainWindow()
         DispatchQueue.main.async { [weak self] in
             self?.mainWindow?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
-            self?.handoffFloatingOrbToMainWindow()
         }
     }
 

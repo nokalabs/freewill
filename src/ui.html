@@ -364,20 +364,6 @@
     .flat-btn.light { background: var(--fg); color: var(--bg); font-weight: 600; }
     .flat-btn:disabled { opacity: 0.35; cursor: default; }
 
-    /* Docked circular voice orb inside conversation window (replaces old rectangle; auto-moves to screen bottom-right on blur) */
-    #inlineWaveWrap {
-      display: none;
-      position: fixed;
-      right: 22px;
-      bottom: 84px;
-      z-index: 20;
-      flex-direction: column;
-      align-items: center;
-      gap: 7px;
-      pointer-events: none;
-    }
-    #inlineWaveWrap.visible { display: flex; }
-
     #transcript {
       flex: 1;
       overflow-y: auto;
@@ -814,15 +800,6 @@
 
       <section id="approvals" aria-live="polite"></section>
 
-      <div id="inlineWaveWrap">
-        <div class="orb-pill">
-          <div class="orb-pill-inner"><span id="waveCaption" class="orb-pill-text">Listening...</span></div>
-        </div>
-        <div id="inlineOrb" class="orb-circle" title="Click to stop voice">
-          <canvas id="waveCanvas" width="112" height="112"></canvas>
-        </div>
-      </div>
-
       <div id="transcript" role="log" aria-live="polite">
         <div id="emptyState" class="empty-view">
           <strong>Start a conversation</strong>
@@ -979,8 +956,6 @@
     const promptInput = document.getElementById('promptInput');
     const sendBtn = document.getElementById('sendBtn');
     const liveBtn = document.getElementById('liveBtn');
-    const inlineWaveWrap = document.getElementById('inlineWaveWrap');
-    const waveCaption = document.getElementById('waveCaption');
     const hudLabel = document.getElementById('hudLabel');
     const runtimeMeta = document.getElementById('runtimeMeta');
     const wakeBtn = document.getElementById('wakeBtn');
@@ -993,10 +968,8 @@
     const stModal = document.getElementById('settingsModal');
     const stBody = document.getElementById('stBody');
 
-    const activeCanvas = isHudMode
-      ? document.getElementById('hudWaveCanvas')
-      : document.getElementById('waveCanvas');
-    const ctx = activeCanvas.getContext('2d');
+    const activeCanvas = isHudMode ? document.getElementById('hudWaveCanvas') : null;
+    const ctx = activeCanvas ? activeCanvas.getContext('2d') : null;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
     let runtime = {
@@ -1215,6 +1188,7 @@
     }
 
     function drawWaves() {
+      if (!activeCanvas || !ctx) return;
       if (playingAudio && outputAnalyser && outputFreqData) {
         targetBands = sampleAnalyserBands(outputAnalyser, outputFreqData);
       } else if (micAnalyser && micFreqData && (liveMode || wakeStandby)) {
@@ -1237,7 +1211,7 @@
         tPhase += 0.024 + avg * 0.09 + (mode === 'thinking' ? 0.04 : 0);
       }
 
-      // Draw edge-to-edge inside both circular orbs so waves crop cleanly against the circular border.
+      // Draw edge-to-edge inside the circular orb so waves crop cleanly against the circular border.
       const padX = -4;
       const span = w - padX * 2;
       const maxAmp = h * 0.34;
@@ -1269,7 +1243,7 @@
       ctx.restore();
       requestAnimationFrame(drawWaves);
     }
-    requestAnimationFrame(drawWaves);
+    if (activeCanvas && ctx) requestAnimationFrame(drawWaves);
 
     let lastSpokenText = '';
     function cleanTickerText(t) {
@@ -1281,10 +1255,8 @@
 
     function setWaveState(next, caption) {
       mode = next;
-      if (caption !== undefined) {
-        const flat = cleanTickerText(caption);
-        if (waveCaption) waveCaption.textContent = flat;
-        if (hudLabel) hudLabel.textContent = flat;
+      if (caption !== undefined && hudLabel) {
+        hudLabel.textContent = cleanTickerText(caption);
       }
     }
 
@@ -1322,6 +1294,9 @@
       }
 
       addTurn('user', clean);
+      if (isHudMode) {
+        try { voiceBus?.postMessage({ type: 'hud-user', cid: currentConvId, text: clean }); } catch (_) {}
+      }
       if (promptInput) promptInput.value = '';
       const outEl = addTurn('assistant', '');
       let rawAccum = '';
@@ -1366,6 +1341,9 @@
                 if (liveMode && !activeVoiceApproval && lastSpokenText) {
                   setWaveState(playingAudio ? 'speaking' : 'thinking', lastSpokenText);
                 }
+                if (isHudMode) {
+                  try { voiceBus?.postMessage({ type: 'hud-delta', cid: currentConvId, text: rawAccum }); } catch (_) {}
+                }
                 if (outEl) {
                   outEl.innerHTML = renderMarkdown(rawAccum);
                   transcript.scrollTop = transcript.scrollHeight;
@@ -1374,11 +1352,16 @@
                 if (liveMode) enqueueAudioUrl(ev.url);
               } else if (ev.type === 'tool') {
                 setWaveState('thinking', 'Working...');
-              } else if (ev.type === 'done' && ev.title && !isHudMode) {
-                activeConvTitleEl.textContent = ev.title;
-                const found = conversations.find(c => c.id === currentConvId);
-                if (found) { found.title = ev.title; renderConversationSidebar(); }
-                else refreshConversations(currentConvId);
+              } else if (ev.type === 'done') {
+                if (isHudMode) {
+                  try { voiceBus?.postMessage({ type: 'hud-done', cid: currentConvId, title: ev.title || '' }); } catch (_) {}
+                }
+                if (ev.title && !isHudMode) {
+                  activeConvTitleEl.textContent = ev.title;
+                  const found = conversations.find(c => c.id === currentConvId);
+                  if (found) { found.title = ev.title; renderConversationSidebar(); }
+                  else refreshConversations(currentConvId);
+                }
               } else if (ev.type === 'error') {
                 rawAccum = rawAccum || ('**Error:** ' + ev.error);
                 if (isHudMode) setWaveState('idle', ev.error);
@@ -1414,25 +1397,42 @@
       });
     }
 
-    /* ---------------- Hands-Free Voice (Clean Recording + Sidechain Bandpass VAD + Single-Owner Handoff) ---------------- */
+    /* ---------------- Hands-Free Voice (Single Bottom-Right Floating Orb + Live Text Sync to Chat) ---------------- */
     const voiceBus = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('freewill-voice') : null;
+    let hudLiveOutEl = null;
     function notifyVoiceStart() {
-      const msg = (isHudMode ? 'hud-start:' : 'main-start:') + (currentConvId || '');
-      try { window.webkit?.messageHandlers?.freewillVoice?.postMessage(msg); } catch (_) {}
-      try { voiceBus?.postMessage(isHudMode ? 'hud-start' : 'main-start'); } catch (_) {}
+      if (isHudMode) {
+        try { window.webkit?.messageHandlers?.freewillVoice?.postMessage('hud-start:' + (currentConvId || '')); } catch (_) {}
+      }
     }
-    function notifyVoiceStop(fromHandoff) {
-      if (fromHandoff) return;
-      const msg = isHudMode ? 'hud-stop' : 'main-stop';
-      try { window.webkit?.messageHandlers?.freewillVoice?.postMessage(msg); } catch (_) {}
+    function notifyVoiceStop(fromHost) {
+      if (fromHost) return;
+      if (isHudMode) {
+        try { window.webkit?.messageHandlers?.freewillVoice?.postMessage('hud-stop'); } catch (_) {}
+      }
     }
-    if (voiceBus) {
+    if (voiceBus && isChatView) {
       voiceBus.onmessage = (e) => {
-        if (e.data === 'main-start' && isHudMode && liveMode) stopLive(true);
-        if (e.data === 'hud-start' && !isHudMode && (liveMode || wakeStandby)) {
-          wakeStandby = false;
-          if (wakeBtn) wakeBtn.setAttribute('aria-pressed', 'false');
-          stopLive(true);
+        const msg = e.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.cid && msg.cid !== currentConvId) return;
+        if (msg.type === 'hud-user') {
+          addTurn('user', msg.text || '');
+          hudLiveOutEl = addTurn('assistant', '');
+        } else if (msg.type === 'hud-delta') {
+          if (!hudLiveOutEl) hudLiveOutEl = addTurn('assistant', '');
+          if (hudLiveOutEl) {
+            hudLiveOutEl.innerHTML = renderMarkdown(msg.text || '');
+            transcript.scrollTop = transcript.scrollHeight;
+          }
+        } else if (msg.type === 'hud-done') {
+          hudLiveOutEl = null;
+          if (msg.title) {
+            activeConvTitleEl.textContent = msg.title;
+            const found = conversations.find(c => c.id === currentConvId);
+            if (found) { found.title = msg.title; renderConversationSidebar(); }
+            else refreshConversations(currentConvId);
+          }
         }
       };
     }
@@ -1718,7 +1718,6 @@
       await loadRuntime();
       if (typeof resumeCid === 'string' && resumeCid.trim()) {
         currentConvId = resumeCid.trim();
-        if (isChatView) openConversation(currentConvId, true);
       } else if (isHudMode && initialHudCid && !currentConvId) {
         currentConvId = initialHudCid;
       }
@@ -1726,53 +1725,53 @@
         openSettingsTab('voice');
         return;
       }
-      // Cleanly hand off the microphone from the other window (HUD <-> Conversation) before capturing
-      notifyVoiceStart();
-      if (!audioCtx) await new Promise((r) => setTimeout(r, 120));
       ensurePlaybackContext();
       if (!(await ensureMicPipeline())) return;
       liveMode = true;
+      notifyVoiceStart();
       if (liveBtn) liveBtn.classList.add('active');
-      if (inlineWaveWrap) inlineWaveWrap.classList.add('visible');
       setWaveState('listening', 'Listening...');
     }
 
-    async function stopLive(fromHandoff) {
+    async function stopLive(fromHost) {
       liveMode = false;
       turnBusy = false;
       activeVoiceApproval = null;
-      if (isHudMode && !fromHandoff) currentConvId = null;
+      if (isHudMode) currentConvId = null;
       if (liveBtn) liveBtn.classList.remove('active');
-      if (inlineWaveWrap) inlineWaveWrap.classList.remove('visible');
-      // Always stop local audio playback immediately so both views can NEVER speak simultaneously!
       audioQueue = [];
       if (currentSource) { try { currentSource.stop(); } catch (_) {} currentSource = null; }
       playingAudio = false;
-      if (!fromHandoff) {
-        await interruptEverything();
-      }
+      await interruptEverything();
       await stopMicIfIdle();
       setWaveState('idle', '');
-      notifyVoiceStop(!!fromHandoff);
+      notifyVoiceStop(!!fromHost);
     }
 
     window.startHudVoice = (cid) => startLive(cid);
-    window.stopHudVoice = (fromHandoff) => stopLive(fromHandoff !== false);
-    window.startMainVoice = (cid) => { if (!isHudMode && !liveMode) startLive(cid); };
-    window.toggleMainVoice = () => { if (!isHudMode) { liveMode ? stopLive(false) : startLive(); } };
-    window.stopMainVoice = (fromHandoff) => {
-      if (!isHudMode && (liveMode || wakeStandby)) {
-        wakeStandby = false;
-        if (wakeBtn) wakeBtn.setAttribute('aria-pressed', 'false');
-        stopLive(!!fromHandoff);
-      }
+    window.stopHudVoice = () => stopLive(true);
+    window.setMainVoiceIndicator = (active) => {
+      if (liveBtn) liveBtn.classList.toggle('active', !!active);
     };
 
-    if (liveBtn) liveBtn.onclick = () => { liveMode ? stopLive(false) : startLive(); };
+    if (liveBtn) {
+      liveBtn.onclick = async () => {
+        await loadRuntime();
+        if (!runtime.voice_ready) {
+          openSettingsTab('voice');
+          return;
+        }
+        // In the macOS app, clicking the voice button simply toggles the ONE bottom-right floating orb
+        // (sharing the active conversation ID so live text streams cleanly into this chat window).
+        if (window.webkit?.messageHandlers?.freewillVoice) {
+          window.webkit.messageHandlers.freewillVoice.postMessage('toggle-hud:' + (currentConvId || ''));
+        } else {
+          liveMode ? stopLive(false) : startLive();
+        }
+      };
+    }
     const hudOrbEl = document.getElementById('hudOrb');
     if (hudOrbEl) hudOrbEl.onclick = () => { liveMode ? stopLive(false) : startLive(); };
-    const inlineOrbEl = document.getElementById('inlineOrb');
-    if (inlineOrbEl) inlineOrbEl.onclick = () => { liveMode ? stopLive(false) : startLive(); };
     if (isHudMode) startLive(initialHudCid);
 
     if (wakeBtn) {
