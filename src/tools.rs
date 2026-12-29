@@ -954,28 +954,28 @@ async fn tool_mac_system(args: &Value, gate: &GatePolicy) -> String {
                     trimmed.to_string()
                 };
                 Command::new("open").arg(target).output()
+            } else if matches!(
+                trimmed.to_lowercase().as_str(),
+                "browser" | "default browser" | "web browser" | "my browser"
+            ) {
+                Command::new(mac_ui_bin()).arg("open-default-browser").output()
             } else {
-                // App name (e.g. "Google Chrome", "Safari", "browser"): must pass `-a` on macOS!
-                let app_name = if trimmed.eq_ignore_ascii_case("browser") {
-                    if Path::new("/Applications/Google Chrome.app").exists() {
-                        "Google Chrome"
-                    } else if Path::new("/Applications/Arc.app").exists() {
-                        "Arc"
-                    } else if Path::new("/Applications/Brave Browser.app").exists() {
-                        "Brave Browser"
-                    } else {
-                        "Safari"
-                    }
-                } else {
-                    trimmed
-                };
-                Command::new("open").args(["-a", app_name]).output()
+                Command::new("open").args(["-a", trimmed]).output()
             };
             match out {
-                Ok(o) if o.status.success() => format!("Opened `{trimmed}` (exit 0, now active)"),
+                Ok(o) if o.status.success() => {
+                    let stdout = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    if stdout.is_empty() {
+                        format!("Opened `{trimmed}` (exit 0, now active)")
+                    } else {
+                        stdout
+                    }
+                }
                 Ok(o) => {
                     let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                    format!("Error: failed to open `{trimmed}`: {err}")
+                    let stdout = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    let detail = if !err.is_empty() { err } else { stdout };
+                    format!("Error: failed to open `{trimmed}`: {detail}")
                 }
                 Err(e) => format!("Error: failed to run `open`: {e}"),
             }
