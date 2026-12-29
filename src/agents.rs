@@ -254,7 +254,11 @@ impl AgentRegistry {
             .await;
 
             let active_defs = Value::Array(tools::build_agent_active_tools(&loaded));
-            match client.chat(&messages, Some(&active_defs)).await {
+            // Background agents always keep thinking enabled for deeper task reasoning.
+            match client
+                .chat_with_thinking(&messages, Some(&active_defs), true)
+                .await
+            {
                 Ok((msg, _)) => {
                     let tool_calls = msg.tool_calls.unwrap_or_default();
                     let content = msg.content.unwrap_or_default();

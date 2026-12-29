@@ -235,6 +235,14 @@ impl AgentSession {
             _unused: None,
         });
 
+        // Voice mode NEVER enables thinking (instant conversational turnaround);
+        // text chat follows the user's `chat_thinking` setting.
+        let use_thinking = if stream_voice_chunks {
+            false
+        } else {
+            self.cfg.chat_thinking
+        };
+
         for _step in 0..12 {
             let tool_defs = self.combined_tool_definitions();
             let mut sentence_buf = String::new();
@@ -242,7 +250,7 @@ impl AgentSession {
 
             let (assistant_msg, tokens) = self
                 .client
-                .chat_streaming(&self.messages, Some(&tool_defs), |delta| {
+                .chat_streaming_with_thinking(&self.messages, Some(&tool_defs), use_thinking, |delta| {
                     on_event(StreamEvent::Delta(delta.to_string()));
                     if stream_voice_chunks {
                         sentence_buf.push_str(delta);

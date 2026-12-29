@@ -148,6 +148,8 @@ struct AdvancedSettingsReq {
     system_prompt: Option<String>,
     #[serde(default)]
     keep_awake: Option<bool>,
+    #[serde(default)]
+    chat_thinking: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -352,6 +354,7 @@ pub fn build_router(state: AppState) -> Router {
                     "wake_phrase": cfg.wake_phrase,
                     "keep_awake": cfg.keep_awake,
                     "keep_awake_active": st.keep_awake.is_active(),
+                    "chat_thinking": cfg.chat_thinking,
                     "system_prompt": cfg.system_prompt.clone().unwrap_or_default(),
                     "default_system_prompt": DEFAULT_SYSTEM_PROMPT,
                     "tool_catalog": tool_catalog,
@@ -529,6 +532,9 @@ pub fn build_router(state: AppState) -> Router {
                 if let Some(awake) = req.keep_awake {
                     disk_cfg.keep_awake = awake;
                     st.keep_awake.set(awake);
+                }
+                if let Some(ct) = req.chat_thinking {
+                    disk_cfg.chat_thinking = ct;
                 }
                 let _ = save_config(&disk_cfg);
                 {

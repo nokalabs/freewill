@@ -733,7 +733,8 @@ impl VoiceEngine {
             let form = Form::new()
                 .part("file", part)
                 .text("response_format", "json")
-                .text("temperature", "0.0");
+                .text("temperature", "0.0")
+                .text("no_speech_thold", "0.62");
 
             if let Ok(resp) = self.http.post(&url).multipart(form).send().await {
                 if resp.status().is_success() {
@@ -782,11 +783,59 @@ fn spawn_python_worker(root: &Path) -> Result<PythonTtsWorker> {
 }
 
 fn strip_whisper_artifacts(s: &str) -> String {
-    let trimmed = s.trim();
-    if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() <= 24 {
+    // Strip bracketed or parenthesized non-speech tags like [BLANK_AUDIO], [Music], (sighing)
+    let mut out = String::with_capacity(s.len());
+    let mut depth_sq = 0usize;
+    let mut depth_pr = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '[' => depth_sq += 1,
+            ']' => depth_sq = depth_sq.saturating_sub(1),
+            '(' => depth_pr += 1,
+            ')' => depth_pr = depth_pr.saturating_sub(1),
+            _ if depth_sq == 0 && depth_pr == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
         return String::new();
     }
-    if trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.len() <= 24 {
+    // Reject punctuation-only or single-char noise blips
+    let alpha_count = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
+    if alpha_count < 2 {
+        return String::new();
+    }
+    // Filter common Whisper ambient-noise hallucinations when emitted standalone
+    let norm = trimmed
+        .to_lowercase()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_string();
+    const NOISE_HALLUCINATIONS: &[&str] = &[
+        "thank you",
+        "thanks",
+        "thanks for watching",
+        "thank you for watching",
+        "you",
+        "bye",
+        "bye bye",
+        "goodbye",
+        "so",
+        "hmm",
+        "hm",
+        "uh",
+        "um",
+        "oh",
+        "ah",
+        "mm",
+        "mbc",
+        "subtitles",
+        "music",
+        "applause",
+        "laughter",
+    ];
+    if NOISE_HALLUCINATIONS.contains(&norm.as_str()) {
         return String::new();
     }
     trimmed.to_string()

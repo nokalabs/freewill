@@ -161,15 +161,27 @@ impl AiplugClient {
         messages: &[ChatMessage],
         tools: Option<&Value>,
     ) -> Result<(WireResponseMessage, usize)> {
-        self.chat_streaming(messages, tools, |_| {}).await
+        self.chat_streaming_with_thinking(messages, tools, false, |_| {})
+            .await
+    }
+
+    pub async fn chat_with_thinking(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&Value>,
+        thinking: bool,
+    ) -> Result<(WireResponseMessage, usize)> {
+        self.chat_streaming_with_thinking(messages, tools, thinking, |_| {})
+            .await
     }
 
     /// Streams text deltas live via SSE from `aiplug` (`stream: true`), invoking `on_delta`
     /// as each text chunk arrives while assembling any tool calls.
-    pub async fn chat_streaming<F>(
+    pub async fn chat_streaming_with_thinking<F>(
         &self,
         messages: &[ChatMessage],
         tools: Option<&Value>,
+        thinking: bool,
         mut on_delta: F,
     ) -> Result<(WireResponseMessage, usize)>
     where
@@ -180,6 +192,7 @@ impl AiplugClient {
         let mut body = serde_json::json!({
             "messages": messages,
             "stream": true,
+            "thinking": thinking,
         });
         if let Some(model) = &self.default_model {
             body["model"] = Value::String(model.clone());
