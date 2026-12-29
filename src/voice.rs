@@ -278,6 +278,25 @@ for line in sys.stdin:
         continue
     try:
         req = json.loads(line)
+        if req.get("warmup"):
+            engine = req.get("engine", "")
+            if engine in ("chatterbox_turbo", "chatterbox_mtl"):
+                mdl = load(req["hf_repo"])
+                if engine == "chatterbox_turbo":
+                    _ = run(mdl, text="Hi.")
+                else:
+                    _ = run(mdl, text="Hi.", lang_code="en", ref_audio=req["ref_audio"])
+            elif engine == "kokoro_onnx":
+                from kokoro_onnx import Kokoro
+                if kokoro_inst is None:
+                    root = req.get("root", "")
+                    kokoro_inst = Kokoro(
+                        os.path.join(root, "models/kokoro-v1.0.int8.onnx"),
+                        os.path.join(root, "models/voices-v1.0.bin"),
+                    )
+                _ = kokoro_inst.create("Hi.", voice="af_heart", speed=1.0, lang="en-us")
+            reply({"warmed": True})
+            continue
         engine = req.get("engine", "kokoro_onnx")
         text = req.get("text", "").strip()
         speed = float(req.get("speed", 1.0))
@@ -331,7 +350,7 @@ pub struct VoiceEngine {
     whisper_bin: Option<PathBuf>,
     whisper_model: Option<PathBuf>,
     settings: Arc<RwLock<VoiceSettings>>,
-    worker: Arc<Mutex<Option<PythonTtsWorker>>>,
+    worker: Arc<std::sync::Mutex<Option<PythonTtsWorker>>>,
     audio_chunks: Arc<Mutex<HashMap<u64, PathBuf>>>,
     chunk_seq: Arc<AtomicU64>,
     download_status: Arc<RwLock<DownloadStatus>>,
@@ -365,7 +384,7 @@ impl VoiceEngine {
                 voice_id: cfg.voice_id.clone(),
                 speed: cfg.tts_speed,
             })),
-            worker: Arc::new(Mutex::new(None)),
+            worker: Arc::new(std::sync::Mutex::new(None)),
             audio_chunks: Arc::new(Mutex::new(HashMap::new())),
             chunk_seq: Arc::new(AtomicU64::new(1)),
             download_status: Arc::new(RwLock::new(DownloadStatus::default())),
@@ -384,9 +403,59 @@ impl VoiceEngine {
     }
 
     pub async fn update_settings(&self, voice_id: String, speed: f32) {
-        let mut guard = self.settings.write().await;
-        guard.voice_id = voice_id;
-        guard.speed = speed.clamp(0.8, 1.3);
+        {
+            let mut guard = self.settings.write().await;
+            guard.voice_id = voice_id.clone();
+            guard.speed = speed.clamp(0.8, 1.3);
+        }
+        if !voice_id.trim().is_empty() && is_voice_installed(&voice_id) {
+            self.prewarm();
+        }
+    }
+
+    /// Pre-spawns the local Python MLX TTS worker and compiles Metal shaders for the active voice
+    /// in the background so the very first spoken reply plays without a cold-start pause.
+    pub fn prewarm(&self) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            let st = this.settings.read().await.clone();
+            if st.voice_id.trim().is_empty() || !is_voice_installed(&st.voice_id) {
+                return;
+            }
+            let preset = preset_by_id(&st.voice_id);
+            let worker = Arc::clone(&this.worker);
+            let engine = preset.engine.to_string();
+            let hf_repo = preset.hf_repo.to_string();
+            let voice_id = preset.id.to_string();
+            let _ = tokio::task::spawn_blocking(move || -> Result<()> {
+                let root = home_dir()?;
+                let mut guard = worker
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("TTS worker lock poisoned"))?;
+                if guard.is_none() {
+                    *guard = Some(spawn_python_worker(&root)?);
+                }
+                let w = guard.as_mut().context("TTS worker unavailable")?;
+                let req = json!({
+                    "warmup": true,
+                    "engine": engine,
+                    "hf_repo": hf_repo,
+                    "voice_id": voice_id,
+                    "root": root.to_string_lossy(),
+                    "ref_audio": voice_ref_path(&voice_id).to_string_lossy(),
+                });
+                if writeln!(w.stdin, "{req}").is_err() || w.stdin.flush().is_err() {
+                    *guard = None;
+                    return Ok(());
+                }
+                let mut line = String::new();
+                if w.stdout.read_line(&mut line).unwrap_or(0) == 0 {
+                    *guard = None;
+                }
+                Ok(())
+            })
+            .await;
+        });
     }
 
     pub async fn download_progress(&self) -> DownloadStatus {
@@ -558,38 +627,52 @@ impl VoiceEngine {
         text: &str,
         speed: f32,
     ) -> Result<PathBuf> {
-        let root = home_dir()?;
-        let mut guard = self.worker.lock().await;
-        if guard.is_none() {
-            *guard = Some(spawn_python_worker(&root)?);
-        }
-        let w = guard.as_mut().context("TTS worker unavailable")?;
-        let req = json!({
-            "engine": engine,
-            "hf_repo": hf_repo,
-            "voice_id": voice_id,
-            "text": text,
-            "speed": speed,
-            "root": root.to_string_lossy(),
-            "ref_audio": voice_ref_path(voice_id).to_string_lossy(),
-        });
-        if writeln!(w.stdin, "{req}").is_err() || w.stdin.flush().is_err() {
-            *guard = None;
-            bail!("TTS worker stdin failed");
-        }
-        let mut line = String::new();
-        if w.stdout.read_line(&mut line).unwrap_or(0) == 0 {
-            *guard = None;
-            bail!("TTS worker exited unexpectedly");
-        }
-        let val: Value = serde_json::from_str(line.trim())?;
-        if let Some(wav) = val.get("wav").and_then(|p| p.as_str()) {
-            return Ok(PathBuf::from(wav));
-        }
-        bail!(
-            "TTS error: {}",
-            val.get("error").and_then(|e| e.as_str()).unwrap_or("unknown")
-        )
+        let worker = Arc::clone(&self.worker);
+        let engine = engine.to_string();
+        let hf_repo = hf_repo.to_string();
+        let voice_id = voice_id.to_string();
+        let text = text.to_string();
+
+        // Run synchronous Python stdin/stdout I/O on a blocking OS thread so we NEVER stall
+        // the Tokio event loop or concurrent LLM SSE streaming inside `tokio::join!`.
+        tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+            let root = home_dir()?;
+            let mut guard = worker
+                .lock()
+                .map_err(|_| anyhow::anyhow!("TTS worker lock poisoned"))?;
+            if guard.is_none() {
+                *guard = Some(spawn_python_worker(&root)?);
+            }
+            let w = guard.as_mut().context("TTS worker unavailable")?;
+            let req = json!({
+                "engine": engine,
+                "hf_repo": hf_repo,
+                "voice_id": voice_id,
+                "text": text,
+                "speed": speed,
+                "root": root.to_string_lossy(),
+                "ref_audio": voice_ref_path(&voice_id).to_string_lossy(),
+            });
+            if writeln!(w.stdin, "{req}").is_err() || w.stdin.flush().is_err() {
+                *guard = None;
+                bail!("TTS worker stdin failed");
+            }
+            let mut line = String::new();
+            if w.stdout.read_line(&mut line).unwrap_or(0) == 0 {
+                *guard = None;
+                bail!("TTS worker exited unexpectedly");
+            }
+            let val: Value = serde_json::from_str(line.trim())?;
+            if let Some(wav) = val.get("wav").and_then(|p| p.as_str()) {
+                return Ok(PathBuf::from(wav));
+            }
+            bail!(
+                "TTS error: {}",
+                val.get("error").and_then(|e| e.as_str()).unwrap_or("unknown")
+            )
+        })
+        .await
+        .context("TTS worker task failed")?
     }
 
     /// Downloads ONLY the model assets needed for the user's chosen `voice_id` (plus Whisper STT if missing).
@@ -901,6 +984,8 @@ fn spawn_python_worker(root: &Path) -> Result<PythonTtsWorker> {
         bail!("Local TTS runtime ~/.freewill/tts-venv not initialized");
     }
     let mut child = Command::new(py)
+        .env("HF_HUB_OFFLINE", "1")
+        .env("TRANSFORMERS_OFFLINE", "1")
         .args(["-u", "-c", UNIFIED_TTS_WORKER_PY])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

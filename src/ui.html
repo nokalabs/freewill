@@ -1086,7 +1086,13 @@
     }
 
     function enqueueAudioUrl(url) {
-      audioQueue.push(url);
+      ensurePlaybackContext();
+      // Start fetching & decoding immediately in parallel so subsequent chunks play with 0ms gap
+      const readyPromise = fetch(url)
+        .then((resp) => (resp.ok ? resp.arrayBuffer() : null))
+        .then((arr) => (arr ? playbackCtx.decodeAudioData(arr) : null))
+        .catch(() => null);
+      audioQueue.push(readyPromise);
       if (!playingAudio) drainAudioQueue();
     }
 
@@ -1094,12 +1100,10 @@
       playingAudio = true;
       ensurePlaybackContext();
       while (audioQueue.length > 0) {
-        const url = audioQueue.shift();
+        const readyPromise = audioQueue.shift();
         try {
-          const resp = await fetch(url);
-          if (!resp.ok) continue;
-          const arr = await resp.arrayBuffer();
-          const audioBuf = await playbackCtx.decodeAudioData(arr);
+          const audioBuf = await readyPromise;
+          if (!audioBuf) continue;
           setWaveState('speaking', 'Speaking — talk anytime to interrupt');
           await new Promise((resolve) => {
             const src = playbackCtx.createBufferSource();

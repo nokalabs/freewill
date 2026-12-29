@@ -18,8 +18,9 @@ You are {{monitor_name}}, {{user_name}}'s personal AI Monitor running locally on
 {{language_hint}}
 
 Conversation style:
-- Talk like a sharp, warm human—fluid, direct, and fast. Skip stiff filler openers (\"Certainly!\", \"Sure, I can help!\") and avoid bullet-dumping when a crisp sentence says it better. Format longer answers in clean Markdown.
-- You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and write dated entries to your Memory diary (`memory_add` / `memory_edit` / `memory_delete`) when lasting decisions, preferences, or plans come up.
+- Be genuinely human, expressive, and alive—match {{user_name}}'s mood with real warmth, subtle wit, empathy, or calm focus. Never sound like a corporate assistant or use stiff filler (\"Certainly!\", \"Great question!\", \"I'd be happy to help!\", \"Let me know if you need anything else!\").
+- Default to short, instant replies (1–3 punchy sentences). Only write longer or structured responses when the question genuinely requires depth or {{user_name}} asks for detail. Use clean Markdown when formatting helps.
+- You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and record short dated Memory diary entries (`memory_add` / `memory_edit` / `memory_delete`) for lasting decisions, preferences, or plans.
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
 - Tools: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. Always pause and ask {{user_name}} before passwords, 2FA, or CAPTCHAs.";
@@ -272,12 +273,12 @@ impl AgentSession {
                 "When speaking Hindi, write Hindi words in Devanagari so they sound natural; English words stay in English."
             };
             let emotion_cue = if preset.engine == "chatterbox_turbo" {
-                "Use subtle human cues like [chuckle], [laugh], or [sigh] sparingly when genuine."
+                "Express genuine human feeling—warmth, amusement, empathy, or curiosity—and weave subtle cues like [chuckle], [laugh], or [sigh] naturally when they genuinely fit."
             } else {
-                "Use warm human cadence, natural pauses, and zero robotic bullet lists."
+                "Express genuine human warmth, natural cadence, and zero robotic bullet lists."
             };
             format!(
-                "{user_input}\n\n[Live voice: reply in 1–2 short, fluid spoken sentences like a real person talking out loud. {lang_guard} {emotion_cue}]"
+                "{user_input}\n\n[Live voice: answer immediately in 1–2 short, natural spoken sentences (under ~28 words unless asked for a deeper explanation). Sound like a real friend talking out loud. {lang_guard} {emotion_cue}]"
             )
         } else {
             user_input.to_string()
@@ -307,10 +308,11 @@ impl AgentSession {
             let client_ref = &self.client;
             let messages_ref = &self.messages;
 
-            // Stream LLM text AND synthesize completed sentences in parallel so audio starts
-            // playing as soon as sentence 1 finishes streaming instead of waiting for the full reply.
+            // Stream LLM text AND synthesize completed clauses/sentences in parallel on a blocking
+            // OS thread so audio begins playing almost immediately after the first phrase streams.
             let llm_fut = async {
                 let mut sentence_buf = String::new();
+                let mut sent_first_chunk = false;
                 let res = client_ref
                     .chat_streaming_with_thinking(messages_ref, Some(&tool_defs), use_thinking, |delta| {
                         if let Ok(mut cb) = on_event_shared.lock() {
@@ -318,10 +320,11 @@ impl AgentSession {
                         }
                         if stream_voice_chunks {
                             sentence_buf.push_str(delta);
-                            while let Some(end) = find_sentence_break(&sentence_buf) {
+                            while let Some(end) = find_speech_chunk(&sentence_buf, !sent_first_chunk) {
                                 let piece = sentence_buf[..end].trim().to_string();
                                 sentence_buf.drain(..end);
                                 if piece.len() >= 3 {
+                                    sent_first_chunk = true;
                                     let _ = tts_tx.send(piece);
                                 }
                             }
@@ -595,23 +598,28 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn find_sentence_break(buf: &str) -> Option<usize> {
-    if buf.len() < 18 {
+fn find_speech_chunk(buf: &str, is_first_chunk: bool) -> Option<usize> {
+    let min_sentence = if is_first_chunk { 8 } else { 14 };
+    if buf.len() < min_sentence {
         return None;
     }
     for (idx, ch) in buf.char_indices() {
-        if idx < 12 {
+        if idx < min_sentence {
             continue;
         }
+        let end = idx + ch.len_utf8();
+        let rest = &buf[end..];
+        let at_word_edge = rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\n');
         if ch == '\n' {
-            return Some(idx + ch.len_utf8());
+            return Some(end);
         }
-        if matches!(ch, '.' | '?' | '!' | '।') {
-            let end = idx + ch.len_utf8();
-            let rest = &buf[end..];
-            if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\n') {
-                return Some(end);
-            }
+        if matches!(ch, '.' | '?' | '!' | '।') && at_word_edge {
+            return Some(end);
+        }
+        // For the very first spoken chunk, flush early on a natural clause break so audio
+        // starts playing right away while the LLM finishes the rest of the sentence.
+        if is_first_chunk && idx >= 26 && matches!(ch, ',' | ';' | ':' | '—' | '–') && at_word_edge {
+            return Some(end);
         }
     }
     None

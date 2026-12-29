@@ -199,6 +199,7 @@ async fn main() -> Result<()> {
                 let v_warm = voice.clone();
                 tokio::spawn(async move {
                     let _ = v_warm.ensure_whisper_server().await;
+                    v_warm.prewarm();
                 });
             }
 
