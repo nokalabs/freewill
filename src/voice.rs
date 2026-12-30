@@ -700,6 +700,7 @@ impl VoiceEngine {
         voice_id: String,
         tts_speed: f32,
         cfg_lock: Arc<RwLock<Config>>,
+        activate_on_complete: bool,
     ) {
         let status_lock = Arc::clone(&self.download_status);
         let settings_lock = Arc::clone(&self.settings);
@@ -875,24 +876,29 @@ impl VoiceEngine {
             }
 
             if is_voice_installed(preset.id) {
-                // Download verified completely on disk — NOW activate this voice!
-                let mut disk_cfg = crate::config::load_config().unwrap_or_default();
-                disk_cfg.voice_id = preset.id.to_string();
-                disk_cfg.tts_speed = tts_speed.clamp(0.7, 1.4);
-                let _ = crate::config::save_config(&disk_cfg);
-                {
-                    let mut cg = cfg_lock.write().await;
-                    *cg = disk_cfg;
-                }
-                {
-                    let mut sg = settings_lock.write().await;
-                    sg.voice_id = preset.id.to_string();
-                    sg.speed = tts_speed.clamp(0.7, 1.4);
+                if activate_on_complete {
+                    let mut disk_cfg = crate::config::load_config().unwrap_or_default();
+                    disk_cfg.voice_id = preset.id.to_string();
+                    disk_cfg.tts_speed = tts_speed.clamp(0.7, 1.4);
+                    let _ = crate::config::save_config(&disk_cfg);
+                    {
+                        let mut cg = cfg_lock.write().await;
+                        *cg = disk_cfg;
+                    }
+                    {
+                        let mut sg = settings_lock.write().await;
+                        sg.voice_id = preset.id.to_string();
+                        sg.speed = tts_speed.clamp(0.7, 1.4);
+                    }
                 }
                 let mut st = status_lock.write().await;
                 st.state = "ready".to_string();
                 st.percent = 100;
-                st.detail = format!("{} downloaded and enabled.", preset.label);
+                st.detail = if activate_on_complete {
+                    format!("{} downloaded and enabled.", preset.label)
+                } else {
+                    format!("{} downloaded.", preset.label)
+                };
             } else {
                 let mut st = status_lock.write().await;
                 st.state = "error".to_string();

@@ -102,6 +102,8 @@ pub struct AppState {
 #[derive(Deserialize)]
 struct OfflineSelectReq {
     model: String,
+    #[serde(default)]
+    download_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -210,6 +212,8 @@ struct VoiceSettingsReq {
     wake_phrase: String,
     #[serde(default)]
     download_assets: bool,
+    #[serde(default)]
+    download_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -517,15 +521,19 @@ pub fn build_router(state: AppState) -> Router {
                     }
                 }
 
-                // Otherwise auto-install Ollama (if missing), start it, pull the model with live progress,
-                // and activate `ollama` in aiplug automatically once verified!
+                // Otherwise auto-install Ollama (if missing), start it, pull the model with live progress.
+                // When `download_only` is true (Settings download button), leave the active provider
+                // untouched so the user explicitly enables the model via its checkmark once downloaded.
                 let cfg_snap = st.cfg.read().await.clone();
                 let pull_lock = Arc::clone(&st.offline_pull);
+                let activate_after = !req.download_only;
                 offline_models::start_model_pull(model.clone(), pull_lock, move |ready_model| {
-                    tokio::task::spawn_blocking(move || {
-                        let _ = configure_aiplug_provider(&cfg_snap, "ollama", "", &ready_model, true);
-                        let _ = Command::new("pkill").args(["-f", "aiplug.*serve"]).status();
-                    });
+                    if activate_after {
+                        tokio::task::spawn_blocking(move || {
+                            let _ = configure_aiplug_provider(&cfg_snap, "ollama", "", &ready_model, true);
+                            let _ = Command::new("pkill").args(["-f", "aiplug.*serve"]).status();
+                        });
+                    }
                 });
                 Json(json!({ "ok": true, "downloading": true }))
             }),
@@ -669,6 +677,7 @@ pub fn build_router(state: AppState) -> Router {
                             target_id,
                             speed,
                             Arc::clone(&st.cfg),
+                            !req.download_only,
                         );
                     }
                     Json(json!({ "ok": true, "downloading": true }))

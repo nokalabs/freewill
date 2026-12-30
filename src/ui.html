@@ -748,12 +748,22 @@
     }
     button.status-dot.check-btn:active:not(:disabled) { scale: 0.88; }
     button.status-dot.check-btn .ghost-check { opacity: 0; transition: opacity 180ms var(--ease-fluid); }
-    button.status-dot.check-btn:not(.ok):not(.busy):not(:disabled):hover {
+    button.status-dot.check-btn:not(.ok):not(.busy):not(.dl-btn):not(:disabled):hover {
       border-color: rgba(74, 222, 128, 0.7);
       background: rgba(74, 222, 128, 0.10);
       color: rgba(74, 222, 128, 0.75);
     }
-    button.status-dot.check-btn:not(.ok):not(.busy):not(:disabled):hover .ghost-check { opacity: 1; }
+    button.status-dot.check-btn:not(.ok):not(.busy):not(.dl-btn):not(:disabled):hover .ghost-check { opacity: 1; }
+    button.status-dot.check-btn.dl-btn {
+      border-color: rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--fg);
+    }
+    button.status-dot.check-btn.dl-btn:not(:disabled):hover {
+      border-color: rgba(255, 255, 255, 0.55);
+      background: rgba(255, 255, 255, 0.12);
+      color: #ffffff;
+    }
     button.status-dot.check-btn.ok {
       border-color: rgba(74, 222, 128, 0.35);
       background: rgba(74, 222, 128, 0.15);
@@ -3309,6 +3319,7 @@
     const providerLabel = (slug) => PROVIDER_LABELS[slug] || slug;
     const CHECK_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:13px;height:13px;stroke-width:2.6"><polyline points="20 6 9 17 4 12"/></svg>';
     const GHOST_CHECK_SVG = '<svg class="svg-icon ghost-check" viewBox="0 0 24 24" aria-hidden="true" style="width:13px;height:13px;stroke-width:2.6"><polyline points="20 6 9 17 4 12"/></svg>';
+    const DOWNLOAD_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:12.5px;height:12.5px;stroke-width:2.3"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 19h14"/></svg>';
     const SPIN_SVG = '<svg class="svg-icon spin-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>';
     const WARN_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:13px;height:13px;stroke-width:2.6"><path d="M12 8v5"/><path d="M12 17h.01"/></svg>';
     const PLUS_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>';
@@ -3377,27 +3388,27 @@
           const isErrThis = offDl.state === 'error' && offDl.target_model === m.id;
           const isSel = !isDlThis && !!m.active && !!m.installed;
           const locked = !m.supported;
-          const dotCls = isDlThis ? 'busy' : (isSel ? 'ok' : '');
-          const dotIcon = isDlThis ? SPIN_SVG : (isSel ? CHECK_SVG : GHOST_CHECK_SVG);
+          const dotCls = isDlThis ? 'busy' : (!m.installed ? 'dl-btn' : (isSel ? 'ok' : ''));
+          const dotIcon = isDlThis ? SPIN_SVG : (!m.installed ? DOWNLOAD_SVG : (isSel ? CHECK_SVG : GHOST_CHECK_SVG));
           const dotTitle = locked
             ? 'Needs more RAM/disk on this Mac'
             : (isDlThis
               ? 'Downloading…'
-              : (isSel
-                ? `${m.label} is enabled`
-                : (m.installed ? `Click to enable ${m.label}` : `Click to download & enable ${m.label} (${m.size_label})`)));
+              : (!m.installed
+                ? `Download ${m.label} (${m.size_label})`
+                : (isSel ? `${m.label} is enabled` : `Click to enable ${m.label}`)));
           const statusRight = isDlThis
             ? `<span class="tag" data-off-pct="${escapeHtml(m.id)}">Downloading ${offDl.percent || 5}%</span>`
             : (isSel
               ? `<span class="status-pill ok">Enabled</span>`
               : (m.installed
                 ? `<span class="tag">Downloaded</span>`
-                : `<span class="tag" style="color:var(--muted)">Not downloaded · ${escapeHtml(m.size_label)}</span>`));
+                : `<span class="tag" style="color:var(--muted)">${escapeHtml(m.size_label)}</span>`));
           return `
             <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}">
               <div class="panel-row">
                 <span style="display:flex;align-items:center;gap:10px;min-width:0">
-                  <button type="button" class="status-dot check-btn ${dotCls}" data-pickoffline="${escapeHtml(m.id)}" aria-pressed="${isSel ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${locked || isDlThis ? 'disabled' : ''}>${dotIcon}</button>
+                  <button type="button" class="status-dot check-btn ${dotCls}" data-pickoffline="${escapeHtml(m.id)}" data-installed="${m.installed ? 'true' : 'false'}" aria-pressed="${isSel ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${locked || isDlThis ? 'disabled' : ''}>${dotIcon}</button>
                   <span class="panel-title">${escapeHtml(m.label)}${m.recommended ? `<span class="tag rec">Recommended</span>` : ''} <small style="color:var(--muted);font-weight:400">${escapeHtml(m.capabilities)}</small></span>
                 </span>
                 ${statusRight}
@@ -3543,12 +3554,14 @@
         btn.onclick = async () => {
           if (btn.getAttribute('aria-pressed') === 'true') return;
           const model = btn.dataset.pickoffline;
+          const installed = btn.dataset.installed === 'true';
           btn.disabled = true;
+          btn.classList.remove('dl-btn');
           btn.classList.add('busy');
           btn.innerHTML = SPIN_SVG;
           await fetch('/api/offline-models/select', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model })
+            body: JSON.stringify({ model, download_only: !installed })
           });
           await loadRuntime();
           await renderAiTab();
@@ -3753,22 +3766,22 @@
           const isErrThis = dl.state === 'error' && dl.target_voice === v.id;
           const isSel = !isDlThis && v.id === curId && v.installed;
           const locked = !v.supported;
-          const dotCls = isDlThis ? 'busy' : (isSel ? 'ok' : '');
-          const dotIcon = isDlThis ? SPIN_SVG : (isSel ? CHECK_SVG : GHOST_CHECK_SVG);
+          const dotCls = isDlThis ? 'busy' : (!v.installed ? 'dl-btn' : (isSel ? 'ok' : ''));
+          const dotIcon = isDlThis ? SPIN_SVG : (!v.installed ? DOWNLOAD_SVG : (isSel ? CHECK_SVG : GHOST_CHECK_SVG));
           const dotTitle = locked
             ? 'Not supported on this Mac'
             : (isDlThis
               ? 'Downloading…'
-              : (isSel
-                ? `${v.label} is enabled`
-                : (v.installed ? `Click to enable ${v.label}` : `Click to download & enable ${v.label} (${v.size_label})`)));
+              : (!v.installed
+                ? `Download ${v.label} (${v.size_label})`
+                : (isSel ? `${v.label} is enabled` : `Click to enable ${v.label}`)));
           const statusRight = isDlThis
             ? `<span class="tag" data-dl-pct="${escapeHtml(v.id)}">Downloading ${dl.percent || 5}%</span>`
             : (isSel
               ? `<span class="status-pill ok">Enabled</span>`
               : (v.installed
                 ? `<span class="tag">Downloaded</span>`
-                : `<span class="tag" style="color:var(--muted)">Not downloaded · ${escapeHtml(v.size_label)}</span>`));
+                : `<span class="tag" style="color:var(--muted)">${escapeHtml(v.size_label)}</span>`));
           return `
             <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}" data-voice-card="${escapeHtml(v.id)}">
               <div class="panel-row">
@@ -3866,11 +3879,18 @@
           const vid = btn.dataset.pickvoice;
           const had = btn.dataset.installed === 'true';
           btn.disabled = true;
+          btn.classList.remove('dl-btn');
           btn.classList.add('busy');
           btn.innerHTML = SPIN_SVG;
           await fetch('/api/settings/voice', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ voice_id: vid, tts_speed: runtime.tts_speed || 1.0, wake_phrase: wake(), download_assets: !had })
+            body: JSON.stringify({
+              voice_id: vid,
+              tts_speed: runtime.tts_speed || 1.0,
+              wake_phrase: wake(),
+              download_assets: !had,
+              download_only: !had
+            })
           });
           await renderSettingsTab();
         };
