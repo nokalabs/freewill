@@ -23,6 +23,11 @@ on:
         required: false
         type: boolean
         default: true
+      skip_macos:
+        description: 'Skip GitHub macOS runner build (use when .dmg is already attached locally)'
+        required: false
+        type: boolean
+        default: false
       detach_beta_only:
         description: 'Only unpin the beta dist-tag on npmjs (skip build and publish)'
         required: false
@@ -102,6 +107,7 @@ jobs:
   macos-release:
     name: Build macOS .dmg & CLI (arm64)
     needs: plan
+    if: github.event_name != 'workflow_dispatch' || !inputs.skip_macos
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
@@ -187,6 +193,11 @@ jobs:
   publish-npm:
     name: Publish to npmjs
     needs: [plan, macos-release, linux-release]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.linux-release.result == 'success' &&
+      (needs.macos-release.result == 'success' || needs.macos-release.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
