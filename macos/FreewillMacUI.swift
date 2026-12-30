@@ -24,7 +24,7 @@ func requireAccessibility() -> Bool {
         return true
     }
     _ = isAccessibilityTrusted(prompt: true)
-    print("Error: macOS Accessibility permission is required for cursor movement, clicks, scrolling, and typing. Enable freewill in System Settings -> Privacy & Security -> Accessibility, then retry.")
+    print("Error: macOS Accessibility permission is required for cursor movement, clicks, scrolling, and typing. Enable Freewill in System Settings -> Privacy & Security -> Accessibility, then retry.")
     exit(2)
 }
 
@@ -53,7 +53,7 @@ func runScreenOCR() {
     // screenshot or trick Monitor into guessing from stale screen context.
     if !CGPreflightScreenCaptureAccess() {
         _ = CGRequestScreenCaptureAccess()
-        print("Error: macOS Screen Recording permission is NOT granted for freewill right now. Do NOT guess or rely on earlier turns — ask the user to enable Screen Recording for freewill in System Settings -> Privacy & Security -> Screen Recording (or Settings -> Permissions).")
+        print("Error: macOS Screen Recording permission is NOT granted for Freewill right now. Do NOT guess or rely on earlier turns — ask the user to enable Screen Recording for Freewill in System Settings -> Privacy & Security -> Screen Recording (or Settings -> Permissions).")
         exit(2)
     }
 
@@ -69,7 +69,7 @@ func runScreenOCR() {
     guard task.terminationStatus == 0,
           let nsImage = NSImage(contentsOfFile: tmpPath),
           let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-        print("Error: live screen capture failed (check Screen Recording permission for freewill).")
+        print("Error: live screen capture failed (check Screen Recording permission for Freewill).")
         exit(2)
     }
 

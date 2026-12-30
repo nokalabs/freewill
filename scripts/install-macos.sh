@@ -41,9 +41,9 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key>
   <string>com.nokalabs.freewill</string>
   <key>CFBundleName</key>
-  <string>freewill</string>
+  <string>Freewill</string>
   <key>CFBundleDisplayName</key>
-  <string>freewill</string>
+  <string>Freewill</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

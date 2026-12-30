@@ -83,7 +83,7 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Init { import_planner } => {
             let root = config::ensure_layout()?;
-            println!("Initialized freewill home at {}", root.display());
+            println!("Initialized Freewill home at {}", root.display());
             if let Some(src) = import_planner {
                 let n = config::import_markdown_dir(&src, "planner")?;
                 if let Ok(mut cfg) = config::load_config() {

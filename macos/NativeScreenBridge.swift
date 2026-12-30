@@ -156,7 +156,7 @@ final class NativeScreenBridge {
     private func captureAndRunOCR(completion: @escaping (Bool, String) -> Void) {
         if !CGPreflightScreenCaptureAccess() {
             DispatchQueue.main.async { _ = CGRequestScreenCaptureAccess() }
-            completion(false, "Error: macOS Screen Recording permission is NOT granted for freewill. Enable freewill in System Settings -> Privacy & Security -> Screen Recording (or Settings -> Permissions), then restart freewill if macOS asks.")
+            completion(false, "Error: macOS Screen Recording permission is NOT granted for Freewill. Enable Freewill in System Settings -> Privacy & Security -> Screen Recording (or Settings -> Permissions), then restart Freewill if macOS asks.")
             return
         }
 
@@ -165,7 +165,7 @@ final class NativeScreenBridge {
                 guard let self = self else { return }
                 guard error == nil, let display = content?.displays.first else {
                     let msg = error?.localizedDescription ?? "No display found"
-                    completion(false, "Error: live screen capture unavailable (\(msg)). Check Screen Recording permission for freewill in System Settings -> Privacy & Security -> Screen Recording.")
+                    completion(false, "Error: live screen capture unavailable (\(msg)). Check Screen Recording permission for Freewill in System Settings -> Privacy & Security -> Screen Recording.")
                     return
                 }
                 let filter = SCContentFilter(display: display, excludingWindows: [])
@@ -180,7 +180,7 @@ final class NativeScreenBridge {
                 SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { cgImage, capErr in
                     guard capErr == nil, let img = cgImage else {
                         let msg = capErr?.localizedDescription ?? "capture failed"
-                        completion(false, "Error: live screen capture failed (\(msg)). Check Screen Recording permission for freewill.")
+                        completion(false, "Error: live screen capture failed (\(msg)). Check Screen Recording permission for Freewill.")
                         return
                     }
                     self.runVisionOCR(on: img, displayFrame: dispFrame, completion: completion)
@@ -247,7 +247,7 @@ final class NativeScreenBridge {
 
         guard isAccessibilityTrusted(prompt: false) else {
             DispatchQueue.main.async { _ = self.isAccessibilityTrusted(prompt: true) }
-            return (false, "Error: macOS Accessibility permission is NOT granted for freewill. Enable freewill in System Settings -> Privacy & Security -> Accessibility (or Settings -> Permissions), then retry.")
+            return (false, "Error: macOS Accessibility permission is NOT granted for Freewill. Enable Freewill in System Settings -> Privacy & Security -> Accessibility (or Settings -> Permissions), then retry.")
         }
 
         let x = (obj["x"] as? NSNumber)?.doubleValue ?? 0

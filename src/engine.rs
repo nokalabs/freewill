@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
-You are {{monitor_name}}, {{user_name}}'s personal AI Monitor running locally on their Mac inside freewill.
+You are {{monitor_name}}, {{user_name}}'s personal AI Monitor running locally on their Mac inside Freewill.
 {{persona_hint}}
 {{language_hint}}
 
