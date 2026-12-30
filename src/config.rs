@@ -77,11 +77,6 @@ pub struct McpServerConfig {
 
 impl Default for Config {
     fn default() -> Self {
-        let default_aiplug = dirs::home_dir()
-            .map(|h| h.join("Workspace/GitHub/nokalabs/aiplug/dist/cli/index.js"))
-            .filter(|p| p.exists())
-            .map(|p| p.to_string_lossy().to_string());
-
         Self {
             onboarded: false,
             user_name: String::new(),
@@ -90,7 +85,7 @@ impl Default for Config {
             wake_phrase: "hey will".to_string(),
             system_prompt: None,
             aiplug_url: "http://127.0.0.1:3711".to_string(),
-            aiplug_entry: default_aiplug,
+            aiplug_entry: None,
             auto_start_aiplug: true,
             model: None,
             bind_addr: "127.0.0.1:3777".to_string(),

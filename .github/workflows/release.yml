@@ -1,12 +1,13 @@
 name: Release
 
 # Automated multi-channel release pipeline for Freewill (mirrors docmd & aiplug):
-#   1. Builds & attaches macOS Apple Silicon .dmg + CLI tarball to the GitHub Release
-#   2. Builds & attaches Linux x64 CLI tarball to the GitHub Release
-#   3. Auto-publishes `freewill` to npmjs via OIDC Trusted Publishing (zero long-lived token)
-#   4. Auto-publishes `freewill` to crates.io when `CARGO_REGISTRY_TOKEN` secret is configured
-#
-# Triggered automatically when a GitHub Release is published, or manually via workflow_dispatch.
+#   1. Auto-marks pre-release tags (-alpha / -beta / -rc) as GitHub Pre-releases
+#   2. Builds & attaches macOS Apple Silicon .dmg + CLI tarball + SHA-256 checksums
+#   3. Builds & attaches Linux x64 CLI tarball + SHA-256 checksums
+#   4. Auto-publishes `freewill` to npmjs via OIDC Trusted Publishing
+#      - Pre-releases publish under `--tag beta` (or matching channel)
+#      - Stable releases publish under `--tag latest` and automatically unpin `beta`
+#   5. Auto-publishes `freewill` to crates.io when `CARGO_REGISTRY_TOKEN` is configured
 
 on:
   release:
@@ -14,14 +15,19 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build (e.g. v0.1.0; defaults to Cargo.toml version)'
+        description: 'Release tag to build (e.g. v0.1.0-beta.0; defaults to Cargo.toml version)'
         required: false
         type: string
       dry-run:
-        description: 'Build & dry-run package checks without uploading or publishing'
+        description: 'Run builds and publish dry-runs without uploading or publishing'
         required: false
         type: boolean
         default: true
+      detach_beta_only:
+        description: 'Only unpin the beta dist-tag on npmjs (skip build and publish)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,30 +36,34 @@ permissions:
 jobs:
   plan:
     name: Resolve release metadata
+    if: github.event_name != 'workflow_dispatch' || !inputs.detach_beta_only
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       dist_tag: ${{ steps.meta.outputs.dist_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Determine version & dist-tag
+      - name: Determine version, pre-release flag & npm dist-tag
         id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           CARGO_VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
           if [ "${{ github.event_name }}" = "release" ]; then
             TAG="${{ github.event.release.tag_name }}"
             VERSION="${TAG#v}"
-            IS_PRE="${{ github.event.release.prerelease }}"
+            GH_PRE="${{ github.event.release.prerelease }}"
             SHOULD_PUBLISH="true"
           else
             RAW_TAG="${{ inputs.tag }}"
             VERSION="${RAW_TAG#v}"
             if [ -z "$VERSION" ]; then VERSION="$CARGO_VER"; fi
             TAG="v${VERSION}"
-            IS_PRE="false"
+            GH_PRE="false"
             if [ "${{ inputs.dry-run }}" = "true" ]; then
               SHOULD_PUBLISH="false"
             else
@@ -68,17 +78,26 @@ jobs:
               alpha|beta|rc|next|canary) DIST_TAG="$CHANNEL" ;;
               *) DIST_TAG="beta" ;;
             esac
-          elif [ "$IS_PRE" = "true" ]; then
+            IS_PRE="true"
+          elif [ "$GH_PRE" = "true" ]; then
             DIST_TAG="beta"
+            IS_PRE="true"
           else
             DIST_TAG="latest"
+            IS_PRE="false"
+          fi
+
+          # Ensure GitHub Release is automatically labelled as a Pre-release for semver pre-release tags
+          if [ "${{ github.event_name }}" = "release" ] && [ "$IS_PRE" = "true" ] && [ "$GH_PRE" != "true" ]; then
+            gh release edit "$TAG" --prerelease || true
           fi
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
           echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
-          echo "Release plan: version=$VERSION tag=$TAG dist_tag=$DIST_TAG publish=$SHOULD_PUBLISH"
+          echo "Release plan: version=$VERSION tag=$TAG dist_tag=$DIST_TAG prerelease=$IS_PRE publish=$SHOULD_PUBLISH"
 
   macos-release:
     name: Build macOS .dmg & CLI (arm64)
@@ -119,7 +138,7 @@ jobs:
           (cd dist && shasum -a 256 Freewill-*.dmg freewill-*.tar.gz > SHA256SUMS-macos-arm64.txt)
           cat dist/SHA256SUMS-macos-arm64.txt
 
-      - name: Upload macOS release assets
+      - name: Attach macOS .dmg & CLI assets to GitHub Release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -155,7 +174,7 @@ jobs:
           (cd dist && sha256sum "${TAR_NAME}" > SHA256SUMS-linux-x64.txt)
           ls -lh dist/
 
-      - name: Upload Linux release assets
+      - name: Attach Linux CLI assets to GitHub Release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -177,7 +196,7 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Upgrade npm (required for OIDC provenance)
+      - name: Upgrade npm (required for OIDC provenance & dist-tag)
         run: npm install -g npm@latest && npm --version
 
       - name: Prepare npm wrapper package
@@ -196,7 +215,27 @@ jobs:
 
       - name: Publish to npmjs
         if: needs.plan.outputs.should_publish == 'true'
-        run: npm publish ./npm --access public --provenance --tag "${{ needs.plan.outputs.dist_tag }}"
+        run: |
+          set +e
+          OUT=$(npm publish ./npm --access public --provenance --tag "${{ needs.plan.outputs.dist_tag }}" 2>&1)
+          CODE=$?
+          set -e
+          echo "$OUT"
+          if [ $CODE -ne 0 ] && ! echo "$OUT" | grep -qi "previously published versions"; then
+            exit $CODE
+          fi
+
+      - name: Unpin beta dist-tag on stable release
+        if: needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.is_prerelease == 'false'
+        run: |
+          set +e
+          OUT=$(npm dist-tag rm freewill beta 2>&1)
+          CODE=$?
+          set -e
+          echo "$OUT"
+          if [ $CODE -ne 0 ] && ! echo "$OUT" | grep -qiE "is not a dist-tag|404|not found"; then
+            echo "::warning::Could not unpin beta dist-tag: $OUT"
+          fi
 
   publish-crates:
     name: Publish to crates.io
@@ -209,8 +248,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Sync Cargo.toml version to release tag
+        run: |
+          VER="${{ needs.plan.outputs.version }}"
+          sed -i.bak -E "0,/^version = \".*\"/s//version = \"${VER}\"/" Cargo.toml
+          rm -f Cargo.toml.bak
+
       - name: Verify Cargo package dry-run
-        run: cargo publish --dry-run --locked --allow-dirty
+        run: cargo publish --dry-run --allow-dirty
 
       - name: Publish crate to crates.io
         if: needs.plan.outputs.should_publish == 'true'
@@ -221,4 +266,35 @@ jobs:
             echo "::notice::CARGO_REGISTRY_TOKEN secret not set — skipping crates.io publish."
             exit 0
           fi
-          cargo publish --locked --token "$CARGO_REGISTRY_TOKEN"
+          set +e
+          OUT=$(cargo publish --allow-dirty --token "$CARGO_REGISTRY_TOKEN" 2>&1)
+          CODE=$?
+          set -e
+          echo "$OUT"
+          if [ $CODE -ne 0 ] && ! echo "$OUT" | grep -qi "already exists"; then
+            exit $CODE
+          fi
+
+  detach-beta:
+    name: Unpin beta dist-tag (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.detach_beta_only
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade npm (required for OIDC dist-tag)
+        run: npm install -g npm@latest && npm --version
+
+      - name: Unpin beta dist-tag on npmjs
+        run: |
+          set +e
+          OUT=$(npm dist-tag rm freewill beta 2>&1)
+          CODE=$?
+          set -e
+          echo "$OUT"
+          if [ $CODE -ne 0 ] && ! echo "$OUT" | grep -qiE "is not a dist-tag|404|not found"; then
+            exit $CODE
+          fi

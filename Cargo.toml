@@ -1,8 +1,8 @@
 [package]
 name = "freewill"
-version = "0.1.0"
+version = "0.1.0-beta.0"
 edition = "2021"
-description = "Local-first personal AI Monitor, voice orb, macOS automation, and encrypted mobile remote built in Rust."
+description = "A local-first personal AI Monitor, voice orb, macOS automation, and encrypted mobile remote built in Rust."
 license = "MIT"
 readme = "README.md"
 homepage = "https://github.com/nokalabs/freewill"

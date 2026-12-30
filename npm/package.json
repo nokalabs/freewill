@@ -1,29 +1,7 @@
 {
   "name": "freewill",
-  "version": "0.1.0",
-  "description": "Local-first personal AI Monitor, live voice orb, macOS automation, and encrypted mobile remote built in Rust.",
-  "license": "MIT",
-  "author": "NokaLabs <hello@mgks.dev>",
-  "homepage": "https://github.com/nokalabs/freewill#readme",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/nokalabs/freewill.git"
-  },
-  "bugs": {
-    "url": "https://github.com/nokalabs/freewill/issues"
-  },
-  "keywords": [
-    "freewill",
-    "ai",
-    "agent",
-    "assistant",
-    "voice",
-    "macos",
-    "automation",
-    "local-first",
-    "aiplug",
-    "mcp"
-  ],
+  "version": "0.1.0-beta.0",
+  "description": "Local-first personal AI Monitor, voice orb, macOS automation, and encrypted mobile remote built in Rust.",
   "bin": {
     "freewill": "./bin/freewill.js"
   },
@@ -37,7 +15,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20.0.0"
   },
   "os": [
     "darwin",
@@ -46,5 +24,32 @@
   "cpu": [
     "arm64",
     "x64"
-  ]
+  ],
+  "keywords": [
+    "freewill",
+    "ai",
+    "agent",
+    "assistant",
+    "voice",
+    "macos",
+    "automation",
+    "local-first",
+    "aiplug",
+    "mcp"
+  ],
+  "author": {
+    "name": "NokaLabs",
+    "url": "https://github.com/nokalabs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nokalabs/freewill.git",
+    "directory": "npm"
+  },
+  "bugs": {
+    "url": "https://github.com/nokalabs/freewill/issues"
+  },
+  "homepage": "https://github.com/nokalabs/freewill#readme",
+  "funding": "https://github.com/sponsors/mgks",
+  "license": "MIT"
 }
