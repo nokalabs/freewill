@@ -84,7 +84,7 @@ impl Default for Config {
 
         Self {
             onboarded: false,
-            user_name: "Ghazi".to_string(),
+            user_name: String::new(),
             monitor_name: "Will".to_string(),
             wake_enabled: true,
             wake_phrase: "hey will".to_string(),

@@ -1,0 +1,224 @@
+name: Release
+
+# Automated multi-channel release pipeline for Freewill (mirrors docmd & aiplug):
+#   1. Builds & attaches macOS Apple Silicon .dmg + CLI tarball to the GitHub Release
+#   2. Builds & attaches Linux x64 CLI tarball to the GitHub Release
+#   3. Auto-publishes `freewill` to npmjs via OIDC Trusted Publishing (zero long-lived token)
+#   4. Auto-publishes `freewill` to crates.io when `CARGO_REGISTRY_TOKEN` secret is configured
+#
+# Triggered automatically when a GitHub Release is published, or manually via workflow_dispatch.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build (e.g. v0.1.0; defaults to Cargo.toml version)'
+        required: false
+        type: string
+      dry-run:
+        description: 'Build & dry-run package checks without uploading or publishing'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  plan:
+    name: Resolve release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      dist_tag: ${{ steps.meta.outputs.dist_tag }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine version & dist-tag
+        id: meta
+        run: |
+          CARGO_VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+            VERSION="${TAG#v}"
+            IS_PRE="${{ github.event.release.prerelease }}"
+            SHOULD_PUBLISH="true"
+          else
+            RAW_TAG="${{ inputs.tag }}"
+            VERSION="${RAW_TAG#v}"
+            if [ -z "$VERSION" ]; then VERSION="$CARGO_VER"; fi
+            TAG="v${VERSION}"
+            IS_PRE="false"
+            if [ "${{ inputs.dry-run }}" = "true" ]; then
+              SHOULD_PUBLISH="false"
+            else
+              SHOULD_PUBLISH="true"
+            fi
+          fi
+
+          if [[ "$VERSION" == *"-"* ]]; then
+            PRERELEASE_ID="${VERSION#*-}"
+            CHANNEL="${PRERELEASE_ID%%.*}"
+            case "$CHANNEL" in
+              alpha|beta|rc|next|canary) DIST_TAG="$CHANNEL" ;;
+              *) DIST_TAG="beta" ;;
+            esac
+          elif [ "$IS_PRE" = "true" ]; then
+            DIST_TAG="beta"
+          else
+            DIST_TAG="latest"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "Release plan: version=$VERSION tag=$TAG dist_tag=$DIST_TAG publish=$SHOULD_PUBLISH"
+
+  macos-release:
+    name: Build macOS .dmg & CLI (arm64)
+    needs: plan
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Import Apple Developer ID certificate (optional)
+        if: env.APPLE_SIGNING_CERT_P12 != ''
+        env:
+          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PW="$(openssl rand -hex 16)"
+          security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN_PATH"
+          echo "$APPLE_SIGNING_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_SIGNING_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PW" "$KEYCHAIN_PATH"
+
+      - name: Build Freewill.app, .dmg & CLI tarball
+        env:
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+        run: |
+          chmod +x scripts/build-dmg.sh
+          ./scripts/build-dmg.sh "${{ needs.plan.outputs.version }}" dist
+          (cd dist && shasum -a 256 Freewill-*.dmg freewill-*.tar.gz > SHA256SUMS-macos-arm64.txt)
+          cat dist/SHA256SUMS-macos-arm64.txt
+
+      - name: Upload macOS release assets
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ needs.plan.outputs.tag }}" \
+            dist/Freewill-*.dmg \
+            dist/freewill-*.tar.gz \
+            dist/SHA256SUMS-macos-arm64.txt \
+            --clobber
+
+  linux-release:
+    name: Build Linux CLI (x64)
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build & archive Linux CLI binary
+        run: |
+          cargo build --release --locked
+          mkdir -p dist/pkg
+          cp target/release/freewill dist/pkg/freewill
+          cp LICENSE dist/pkg/LICENSE
+          TAR_NAME="freewill-${{ needs.plan.outputs.tag }}-linux-x64.tar.gz"
+          tar -czf "dist/${TAR_NAME}" -C dist/pkg freewill LICENSE
+          (cd dist && sha256sum "${TAR_NAME}" > SHA256SUMS-linux-x64.txt)
+          ls -lh dist/
+
+      - name: Upload Linux release assets
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ needs.plan.outputs.tag }}" \
+            dist/freewill-*.tar.gz \
+            dist/SHA256SUMS-linux-x64.txt \
+            --clobber
+
+  publish-npm:
+    name: Publish to npmjs
+    needs: [plan, macos-release, linux-release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Upgrade npm (required for OIDC provenance)
+        run: npm install -g npm@latest && npm --version
+
+      - name: Prepare npm wrapper package
+        run: |
+          cp README.md LICENSE npm/
+          node -e "
+            const fs = require('fs');
+            const p = JSON.parse(fs.readFileSync('npm/package.json', 'utf8'));
+            p.version = '${{ needs.plan.outputs.version }}';
+            fs.writeFileSync('npm/package.json', JSON.stringify(p, null, 2) + '\n');
+          "
+          chmod +x npm/bin/freewill.js
+
+      - name: Pre-flight npm dry-run
+        run: npm publish ./npm --dry-run --access public --tag "${{ needs.plan.outputs.dist_tag }}"
+
+      - name: Publish to npmjs
+        if: needs.plan.outputs.should_publish == 'true'
+        run: npm publish ./npm --access public --provenance --tag "${{ needs.plan.outputs.dist_tag }}"
+
+  publish-crates:
+    name: Publish to crates.io
+    needs: [plan, macos-release, linux-release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify Cargo package dry-run
+        run: cargo publish --dry-run --locked --allow-dirty
+
+      - name: Publish crate to crates.io
+        if: needs.plan.outputs.should_publish == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::notice::CARGO_REGISTRY_TOKEN secret not set — skipping crates.io publish."
+            exit 0
+          fi
+          cargo publish --locked --token "$CARGO_REGISTRY_TOKEN"

@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust check & tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run cargo test
+        run: cargo test --locked
+
+      - name: Verify crate packaging
+        run: cargo package --locked --allow-dirty --list >/dev/null
+
+  macos-app:
+    name: macOS app & Swift build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run cargo test on macOS
+        run: cargo test --locked
+
+      - name: Compile Swift macOS app & CLI helper
+        run: |
+          swiftc -O macos/FreewillMacUI.swift \
+            -framework AppKit -framework ApplicationServices -framework Vision -framework CoreGraphics \
+            -o /tmp/freewill-mac-ui
+          swiftc -O macos/FreewillMenuBar.swift macos/NativeScreenBridge.swift \
+            -framework AppKit -framework WebKit -framework Carbon -framework Network \
+            -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework CoreGraphics \
+            -o /tmp/freewill-app

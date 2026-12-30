@@ -1469,7 +1469,7 @@
 
     let runtime = {
       onboarded: true,
-      user_name: 'Ghazi',
+      user_name: '',
       monitor_name: 'Will',
       wake_phrase: 'hey will',
       keep_awake: false,
@@ -3450,7 +3450,7 @@
             <div class="field-stack">
               <div class="field-group">
                 <label class="field-label" for="genName">Your name</label>
-                <input id="genName" class="field" value="${escapeHtml(runtime.user_name || 'Ghazi')}" />
+                <input id="genName" class="field" value="${escapeHtml(runtime.user_name || '')}" placeholder="Your name" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="genMonitor">Monitor name (your main AI)</label>
@@ -3594,11 +3594,12 @@
             <div class="panel-row" style="margin-bottom:10px">
               <span class="panel-title">Security Key &amp; QR Pairing</span>
               <span style="display:inline-flex;align-items:center;gap:6px">
-                <span class="tag">${tunLive ? 'Live HTTPS' : (tun.state === 'verifying' ? 'Verifying…' : (tunBusy ? 'Connecting…' : escapeHtml(tun.state)))}</span>
+                <span class="${tunLive ? 'status-pill ok' : 'tag'}">${tunLive ? 'Active & verified' : (tun.state === 'verifying' ? 'Verifying URL…' : (tunBusy ? 'Connecting…' : escapeHtml(tun.state)))}</span>
                 ${!tunBusy ? `<button id="remReconnectBtn" class="flat-btn" type="button" style="height:26px;padding:0 9px;font-size:11.5px">Reconnect</button>` : ''}
               </span>
             </div>
-            ${tunBusy ? `<div style="font-size:12.5px;color:var(--fg);margin-bottom:10px">${escapeHtml(tun.detail || 'Starting Cloudflare tunnel…')}</div>` : ''}
+            ${tunBusy ? `<div style="font-size:12.5px;color:var(--fg);margin-bottom:10px">${escapeHtml(tun.detail || 'Starting HTTPS tunnel…')} <span style="color:var(--muted)">The QR code appears once the URL is confirmed reachable.</span></div>` : ''}
+            ${tunLive && tun.detail ? `<div style="font-size:11.5px;color:var(--muted);margin-bottom:10px">${escapeHtml(tun.detail)} · URL verified reachable</div>` : ''}
             ${tun.state === 'error' ? `<div style="font-size:12.5px;color:#f87171;margin-bottom:10px">${escapeHtml(tun.detail || 'Tunnel error')}</div>` : ''}
             <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
               ${r.qr_svg ? `<div style="width:136px;height:136px;border-radius:12px;overflow:hidden;background:#fff;padding:6px;flex-shrink:0">${r.qr_svg.replace('<svg ', '<svg style="width:100%;height:100%;display:block" ')}</div>` : ''}

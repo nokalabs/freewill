@@ -1,3 +1,8 @@
 /target
+/dist
+/npm/vendor
+/npm/README.md
+/npm/LICENSE
+*.tgz
 .DS_Store
 .env
