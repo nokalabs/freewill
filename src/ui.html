@@ -3345,17 +3345,20 @@
           }
         });
       }
-      const rawProvs = st.providers || [];
-      const working = !!st.working;
-      const provs = [...rawProvs].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
-      const configuredNames = new Set(provs.map((p) => p.name));
-      const addable = Object.keys(PROVIDER_LABELS).filter((k) => !configuredNames.has(k));
-      if (!provs.length) showAddProvider = true;
-
       const offModels = off.models || [];
       const offDl = off.download || { state: 'idle', percent: 0, detail: '', target_model: '' };
       const isOffDownloading = offDl.state === 'downloading' && !!offDl.target_model;
       const sys = runtime.system || {};
+
+      // Keep Ollama unified inside Offline AI Models so there is NEVER a duplicate checkmark
+      // between "Ollama (Local)" and the selected offline model.
+      const rawProvs = (st.providers || []).filter((p) => p.name !== 'ollama');
+      const working = !!st.working;
+      const provs = [...rawProvs].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
+      const configuredNames = new Set(provs.map((p) => p.name));
+      const addable = Object.keys(PROVIDER_LABELS).filter((k) => k !== 'ollama' && !configuredNames.has(k));
+      const hasActiveOffline = offModels.some((m) => m.active && m.installed);
+      if (!provs.length && !hasActiveOffline) showAddProvider = true;
 
       const offlineCardHtml = `
         <div class="prov-toolbar" style="margin-top:18px">
@@ -3500,7 +3503,7 @@
         </div>
         <div class="prov-toolbar">
           <div>
-            <div class="panel-title">Remote &amp; Custom AI Providers</div>
+            <div class="panel-title">Cloud AI Providers</div>
             <div class="prov-toolbar-sub">Click the checkmark circle to switch active provider. Changing only the model keeps your saved key.</div>
           </div>
           <button id="toggleAddProvBtn" class="icon-btn" type="button" title="Add provider" aria-label="Add provider">${PLUS_SVG}</button>
