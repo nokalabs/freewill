@@ -436,9 +436,11 @@ pub fn build_router(state: AppState) -> Router {
                     .unwrap_or("")
                     .to_string();
 
-                let best_offline = if st.system.ram_gb >= 24 && st.system.supports(16, 8, false).0 {
+                // Realistic local-speed recommendations leaving headroom for macOS + Whisper + TTS:
+                // <16 GB -> 2B Fast, 16-31 GB -> 4B Balanced, 32+ GB -> 8B Pro
+                let best_offline = if st.system.ram_gb >= 32 && st.system.supports(16, 8, false).0 {
                     "qwen3-vl:8b-instruct"
-                } else if st.system.supports(12, 5, false).0 {
+                } else if st.system.ram_gb >= 16 && st.system.supports(12, 5, false).0 {
                     "qwen3-vl:4b-instruct"
                 } else {
                     "qwen3-vl:2b-instruct"

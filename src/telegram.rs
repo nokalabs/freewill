@@ -370,37 +370,58 @@ async fn handle_telegram_message(
         }
     });
 
-    // Live-streaming channel from Monitor -> Telegram (sendMessage + periodic editMessageText)
+    // Live-streaming channel from Monitor -> Telegram (snappy sendMessage + 450ms editMessageText ticks)
     let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let stream_http = http.clone();
     let stream_base = base.clone();
     let streamer_task = tokio::spawn(async move {
         let mut acc = String::new();
         let mut sent_msg_id: Option<i64> = None;
-        let mut last_edit = Instant::now();
+        let mut last_edit = Instant::now() - Duration::from_secs(2);
         let mut last_sent_text = String::new();
+        let mut tick = tokio::time::interval(Duration::from_millis(450));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        while let Some(chunk) = delta_rx.recv().await {
-            acc.push_str(&chunk);
-            let clean = strip_leaked_markup(&acc).trim().to_string();
-            if clean.is_empty() || clean.eq_ignore_ascii_case("[silent]") {
-                continue;
-            }
-            let preview: String = clean.chars().take(3900).collect();
-            if sent_msg_id.is_none() {
-                if preview.len() >= 48 || last_edit.elapsed() >= Duration::from_millis(900) {
-                    if let Ok(mid) = send_text_returning_id(&stream_http, &stream_base, chat_id, &preview).await {
-                        sent_msg_id = Some(mid);
-                        last_sent_text = preview;
-                        last_edit = Instant::now();
+        loop {
+            let mut flush_now = false;
+            tokio::select! {
+                maybe_chunk = delta_rx.recv() => {
+                    match maybe_chunk {
+                        Some(chunk) => {
+                            acc.push_str(&chunk);
+                            if sent_msg_id.is_none() && acc.trim().chars().count() >= 12 {
+                                flush_now = true;
+                            } else if last_edit.elapsed() >= Duration::from_millis(450) {
+                                flush_now = true;
+                            }
+                        }
+                        None => break,
                     }
                 }
-            } else if last_edit.elapsed() >= Duration::from_millis(1100) && preview != last_sent_text {
-                if let Some(mid) = sent_msg_id {
-                    let _ = edit_text(&stream_http, &stream_base, chat_id, mid, &preview).await;
-                    last_sent_text = preview;
-                    last_edit = Instant::now();
+                _ = tick.tick() => {
+                    if !acc.is_empty() && last_edit.elapsed() >= Duration::from_millis(450) {
+                        flush_now = true;
+                    }
                 }
+            }
+
+            if !flush_now {
+                continue;
+            }
+            let clean = strip_leaked_markup(&acc).trim().to_string();
+            if clean.is_empty() || clean.eq_ignore_ascii_case("[silent]") || clean == last_sent_text {
+                continue;
+            }
+            let mut preview: String = clean.chars().take(3900).collect();
+            preview.push_str(" ▍");
+            if let Some(mid) = sent_msg_id {
+                let _ = edit_text(&stream_http, &stream_base, chat_id, mid, &preview).await;
+                last_sent_text = clean;
+                last_edit = Instant::now();
+            } else if let Ok(mid) = send_text_returning_id(&stream_http, &stream_base, chat_id, &preview).await {
+                sent_msg_id = Some(mid);
+                last_sent_text = clean;
+                last_edit = Instant::now();
             }
         }
         (sent_msg_id, last_sent_text)
@@ -434,16 +455,15 @@ async fn handle_telegram_message(
     drop(delta_tx);
     typing_task.abort();
 
-    let (streamed_msg_id, last_sent) = streamer_task.await.unwrap_or((None, String::new()));
+    let (streamed_msg_id, _last_sent) = streamer_task.await.unwrap_or((None, String::new()));
     let final_clean = strip_leaked_markup(&reply).trim().to_string();
 
     if !final_clean.is_empty() && !final_clean.eq_ignore_ascii_case("[silent]") {
         let chunks = split_telegram_text(&final_clean, 3950);
         if let Some(mid) = streamed_msg_id {
             if let Some(first) = chunks.first() {
-                if *first != last_sent {
-                    let _ = edit_text(&http, &base, chat_id, mid, first).await;
-                }
+                // Always finalize edit to strip the trailing `▍` streaming indicator
+                let _ = edit_text(&http, &base, chat_id, mid, first).await;
             }
             for extra in chunks.iter().skip(1) {
                 let _ = send_text(&http, &base, chat_id, extra).await;
