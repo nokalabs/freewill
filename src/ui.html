@@ -9,6 +9,7 @@
   <style>
     :root {
       color-scheme: dark;
+      interpolate-size: allow-keywords;
       --bg: #0a0a0c;
       --sidebar: #0e0e11;
       --panel: #131317;
@@ -17,6 +18,7 @@
       --fg: #ededf0;
       --muted: #8e8e98;
       --divider: rgba(255, 255, 255, 0.055);
+      --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
       --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", sans-serif;
       --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
     }
@@ -268,8 +270,10 @@
       font-family: inherit;
       font-size: 12.5px;
       cursor: pointer;
+      transition: background 180ms var(--ease-fluid), color 180ms var(--ease-fluid), scale 140ms var(--ease-fluid);
     }
     .nav-item:hover { background: rgba(255, 255, 255, 0.045); color: var(--fg); }
+    .nav-item:active { scale: 0.985; }
     .nav-left { display: flex; align-items: center; gap: 8px; }
 
     .svg-icon {
@@ -332,8 +336,10 @@
       display: grid;
       place-items: center;
       cursor: pointer;
+      transition: background 180ms var(--ease-fluid), color 180ms var(--ease-fluid), scale 140ms var(--ease-fluid);
     }
     .icon-btn:hover { background: var(--surface); color: var(--fg); }
+    .icon-btn:active { scale: 0.92; }
     .icon-btn[aria-pressed="true"] { background: rgba(255, 255, 255, 0.11); color: var(--fg); }
 
     .mobile-menu-btn { display: none; }
@@ -368,7 +374,9 @@
       font-size: 12px;
       font-weight: 540;
       cursor: pointer;
+      transition: background 180ms var(--ease-fluid), opacity 180ms var(--ease-fluid), scale 140ms var(--ease-fluid);
     }
+    .flat-btn:active:not(:disabled) { scale: 0.96; }
     .flat-btn.light { background: var(--fg); color: var(--bg); font-weight: 600; }
     .flat-btn:disabled { opacity: 0.35; cursor: default; }
 
@@ -474,7 +482,9 @@
       display: grid;
       place-items: center;
       cursor: pointer;
+      transition: background 180ms var(--ease-fluid), color 180ms var(--ease-fluid), scale 140ms var(--ease-fluid);
     }
+    .voice-btn:active, .send-btn:active { scale: 0.92; }
     .voice-btn.active { background: var(--fg); color: var(--bg); }
 
     /* Modal Dialogs (Workspace Panels & Dedicated Tabbed Settings) */
@@ -489,9 +499,33 @@
       border-radius: 14px;
       background: #101014;
       color: var(--fg);
+      opacity: 0;
+      scale: 0.975;
+      transition:
+        opacity 200ms var(--ease-fluid),
+        scale 240ms var(--ease-fluid),
+        display 200ms allow-discrete,
+        overlay 200ms allow-discrete;
+    }
+    dialog.modal[open] {
+      opacity: 1;
+      scale: 1;
+    }
+    @starting-style {
+      dialog.modal[open] {
+        opacity: 0;
+        scale: 0.975;
+      }
     }
     .modal-shell:focus { outline: none; }
-    dialog.modal::backdrop { background: rgba(0, 0, 0, 0.64); }
+    dialog.modal::backdrop {
+      background: rgba(0, 0, 0, 0);
+      transition: background 220ms var(--ease-fluid), display 220ms allow-discrete, overlay 220ms allow-discrete;
+    }
+    dialog.modal[open]::backdrop { background: rgba(0, 0, 0, 0.64); }
+    @starting-style {
+      dialog.modal[open]::backdrop { background: rgba(0, 0, 0, 0); }
+    }
 
     .modal-shell { height: 100%; display: flex; flex-direction: column; gap: 12px; }
     .modal-head { display: flex; align-items: center; justify-content: space-between; }
@@ -518,7 +552,10 @@
       font-weight: 540;
       white-space: nowrap;
       cursor: pointer;
+      transition: background 200ms var(--ease-fluid), color 200ms var(--ease-fluid), scale 140ms var(--ease-fluid);
     }
+    .tab-strip button:hover { color: var(--fg); }
+    .tab-strip button:active { scale: 0.97; }
     .tab-strip button.active { background: #272730; color: var(--fg); }
 
     .modal-body { flex: 1; overflow-y: auto; padding-right: 2px; font-size: 13px; color: var(--muted); }
@@ -606,28 +643,40 @@
       appearance: none;
       position: relative;
       flex-shrink: 0;
-      width: 36px;
+      width: 38px;
       height: 22px;
       margin: 0;
       border-radius: 999px;
       background: #2b2b34;
       cursor: pointer;
-      transition: background 160ms ease;
+      transition: background 240ms var(--ease-fluid);
     }
     input.toggle::before {
       content: "";
       position: absolute;
       inset: 3px auto 3px 3px;
-      aspect-ratio: 1;
-      border-radius: 50%;
-      background: #b9b9c2;
-      transition: translate 160ms ease, background 160ms ease;
+      width: 16px;
+      height: 16px;
+      border-radius: 999px;
+      background: #c4c4cd;
+      transition:
+        translate 280ms cubic-bezier(0.34, 1.35, 0.64, 1),
+        width 160ms var(--ease-fluid),
+        background 220ms var(--ease-fluid);
+      transition:
+        translate 300ms linear(0, 0.42 14%, 1.07 38%, 0.98 62%, 1.005 82%, 1),
+        width 160ms var(--ease-fluid),
+        background 220ms var(--ease-fluid);
     }
+    input.toggle:active::before { width: 20px; }
     input.toggle:checked { background: var(--fg); }
-    input.toggle:checked::before { translate: 14px 0; background: var(--bg); }
+    input.toggle:checked::before { translate: 16px 0; background: var(--bg); }
+    input.toggle:checked:active::before { translate: 12px 0; width: 20px; }
     input.toggle:focus-visible { outline: 1.5px solid rgba(255, 255, 255, 0.4); outline-offset: 2px; }
     @media (prefers-reduced-motion: reduce) {
-      input.toggle, input.toggle::before, select.field::picker-icon { transition: none; }
+      input.toggle, input.toggle::before, select.field::picker-icon,
+      dialog.modal, dialog.modal::backdrop, .ob-drawer, .ob-seg-thumb,
+      .voice-card, button.status-dot.check-btn, .ob-dot { transition: none !important; animation: none !important; }
     }
 
     .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 0; }
@@ -675,9 +724,14 @@
       background: rgba(255, 255, 255, 0.03);
       padding: 0;
       cursor: pointer;
-      transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+      transition:
+        border-color 200ms var(--ease-fluid),
+        background 200ms var(--ease-fluid),
+        color 200ms var(--ease-fluid),
+        scale 180ms cubic-bezier(0.34, 1.35, 0.64, 1);
     }
-    button.status-dot.check-btn .ghost-check { opacity: 0; transition: opacity 140ms ease; }
+    button.status-dot.check-btn:active:not(:disabled) { scale: 0.88; }
+    button.status-dot.check-btn .ghost-check { opacity: 0; transition: opacity 180ms var(--ease-fluid); }
     button.status-dot.check-btn:not(.ok):not(.busy):not(:disabled):hover {
       border-color: rgba(74, 222, 128, 0.7);
       background: rgba(74, 222, 128, 0.10);
@@ -724,79 +778,153 @@
 
     .voice-card {
       padding: 12px 13px;
-      border-radius: 10px;
+      border-radius: 11px;
       background: var(--surface);
       margin-bottom: 8px;
+      transition: background 220ms var(--ease-fluid), scale 160ms var(--ease-fluid);
     }
-    .voice-card.selected { background: #23232d; }
+    .voice-card:not(.locked):hover { background: #1e1e26; }
+    .voice-card:not(.locked):active { scale: 0.992; }
+    .voice-card.selected { background: #23232e; }
     .voice-card.locked { opacity: 0.42; }
     .voice-meta { font-size: 12px; color: var(--muted); margin: 4px 0 9px; line-height: 1.45; }
     .voice-actions { display: flex; align-items: center; gap: 8px; }
 
     .progress-track { height: 5px; border-radius: 999px; background: var(--bg); overflow: hidden; margin-top: 8px; }
-    .progress-fill { height: 100%; width: 0%; background: var(--fg); transition: width 220ms ease; }
+    .progress-fill { height: 100%; width: 0%; background: var(--fg); transition: width 260ms var(--ease-fluid); }
 
-    /* ---------- Clean 5-Step Onboarding Flow ---------- */
-    dialog.modal.ob-modal {
-      width: min(490px, calc(100vw - 28px));
-      height: fit-content;
-      max-height: min(600px, calc(100vh - 40px));
+    /* ---------- Standalone Fixed-Axis 5-Step Onboarding Card ---------- */
+    body.onboarding-standalone .app-layout,
+    body.onboarding-standalone #hudRoot {
+      display: none !important;
+    }
+    .ob-standalone-wrap {
+      display: none;
+      height: 100dvh;
+      width: 100vw;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg);
+      padding: 16px;
+    }
+    body.onboarding-standalone .ob-standalone-wrap {
+      display: flex;
+    }
+    body.onboarding-window .ob-standalone-wrap {
       background: var(--panel);
-      border-radius: 20px;
       padding: 0;
     }
-    dialog.modal.ob-modal::backdrop { background: rgba(0, 0, 0, 0.78); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
-    .ob-shell {
+    .ob-card {
+      width: 480px;
+      height: 500px;
+      max-width: 100%;
+      max-height: 100%;
+      background: var(--panel);
+      border-radius: 20px;
+      overflow: hidden;
       display: flex;
       flex-direction: column;
-      min-height: 290px;
-      max-height: min(600px, calc(100vh - 40px));
-      padding: 20px 26px 26px;
+    }
+    body.onboarding-window .ob-card {
+      width: 100%;
+      height: 100%;
+      border-radius: 0;
+    }
+    .ob-shell {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      padding: 20px 28px 26px;
       outline: none;
     }
     .ob-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      min-height: 32px;
-      margin-bottom: 10px;
+      height: 32px;
+      margin-bottom: 12px;
+      flex-shrink: 0;
+      -webkit-app-region: drag;
     }
+    .ob-top button { -webkit-app-region: no-drag; }
     .ob-dots { display: flex; align-items: center; gap: 6px; }
-    .ob-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(255, 255, 255, 0.14); transition: width 180ms ease, background 180ms ease; }
-    .ob-dot.active { width: 18px; border-radius: 999px; background: var(--fg); }
+    .ob-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      transition: width 260ms var(--ease-fluid), background 220ms var(--ease-fluid);
+    }
+    .ob-dot.active { width: 20px; background: var(--fg); }
     .ob-dot.done { background: rgba(255, 255, 255, 0.45); }
     .ob-stage {
       flex: 1;
-      overflow-y: auto;
+      min-height: 0;
       display: flex;
       flex-direction: column;
-      justify-content: center;
-      padding: 10px 2px 6px;
+      position: relative;
+      overflow: hidden;
     }
-    .ob-hero {
+    .ob-pane {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .ob-pane.anim-fwd { animation: obSlideFwd 240ms var(--ease-fluid) both; }
+      .ob-pane.anim-back { animation: obSlideBack 240ms var(--ease-fluid) both; }
+      .ob-pane.anim-fade { animation: obFadeIn 200ms var(--ease-fluid) both; }
+    }
+    @keyframes obSlideFwd { from { opacity: 0; translate: 14px 0; } to { opacity: 1; translate: 0 0; } }
+    @keyframes obSlideBack { from { opacity: 0; translate: -14px 0; } to { opacity: 1; translate: 0 0; } }
+    @keyframes obFadeIn { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
+
+    /* Locked vertical axis for Steps 1 & 2: input & next button never shift vertically */
+    .ob-hero-axis {
       display: flex;
       flex-direction: column;
       align-items: center;
       text-align: center;
-      gap: 18px;
-      padding: 22px 6px 14px;
+      padding: 68px 4px 0;
+      flex: 1;
     }
-    .ob-hero h2 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -0.025em; color: var(--fg); }
+    .ob-hero-mark {
+      height: 30px;
+      margin-bottom: 20px;
+      display: grid;
+      place-items: center;
+      color: var(--fg);
+      flex-shrink: 0;
+    }
+    .ob-hero-axis h2 {
+      margin: 0 0 22px;
+      height: 30px;
+      line-height: 30px;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      color: var(--fg);
+      flex-shrink: 0;
+    }
     .ob-inline-input {
       display: flex;
       align-items: center;
       gap: 10px;
       width: 100%;
-      max-width: 340px;
+      max-width: 344px;
+      flex-shrink: 0;
     }
     .ob-inline-input .field {
       flex: 1;
       height: 44px;
       font-size: 14.5px;
-      padding: 10px 15px;
+      padding: 10px 16px;
       border-radius: 999px;
       background: var(--surface);
+      transition: background 180ms var(--ease-fluid);
     }
+    .ob-inline-input .field:focus { background: #1e1e26; }
     .ob-circle-btn {
       width: 44px;
       height: 44px;
@@ -808,26 +936,50 @@
       place-items: center;
       cursor: pointer;
       flex-shrink: 0;
-      transition: transform 120ms ease, opacity 140ms ease;
+      transition: scale 180ms cubic-bezier(0.34, 1.35, 0.64, 1), opacity 180ms var(--ease-fluid);
     }
-    .ob-circle-btn:hover { opacity: 0.9; }
-    .ob-circle-btn:active { transform: scale(0.95); }
+    .ob-circle-btn:hover { opacity: 0.92; scale: 1.03; }
+    .ob-circle-btn:active { scale: 0.92; }
     .ob-circle-btn:disabled { opacity: 0.35; cursor: default; }
-    .ob-hint { font-size: 12px; color: var(--muted); line-height: 1.55; max-width: 38ch; margin: 0; }
+    .ob-hint-slot {
+      min-height: 54px;
+      margin-top: 18px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      width: 100%;
+    }
+    .ob-hint { font-size: 12px; color: var(--muted); line-height: 1.55; max-width: 39ch; margin: 0; }
     .ob-hint strong { color: var(--fg); font-weight: 560; }
-    .ob-step-head { margin-bottom: 14px; }
+
+    .ob-step-head { margin-bottom: 14px; flex-shrink: 0; }
     .ob-step-head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; color: var(--fg); }
     .ob-step-head p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+
+    /* Liquid sliding segmented control */
     .ob-seg {
+      position: relative;
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 4px;
       padding: 3px;
       border-radius: 11px;
       background: var(--bg);
       margin-bottom: 12px;
+      flex-shrink: 0;
     }
+    .ob-seg-thumb {
+      position: absolute;
+      inset: 3px auto 3px 3px;
+      width: calc(50% - 3px);
+      border-radius: 8px;
+      background: var(--surface-hover);
+      pointer-events: none;
+      transition: translate 280ms var(--ease-fluid);
+    }
+    .ob-seg[data-active="cloud"] .ob-seg-thumb { translate: 100% 0; }
     .ob-seg button {
+      position: relative;
+      z-index: 1;
       border: 0;
       border-radius: 8px;
       padding: 7px 10px;
@@ -837,16 +989,55 @@
       font-size: 12.5px;
       font-weight: 540;
       cursor: pointer;
+      transition: color 200ms var(--ease-fluid);
     }
-    .ob-seg button.active { background: var(--surface-hover); color: var(--fg); }
+    .ob-seg button.active { color: var(--fg); }
+
+    .ob-scroll-mid {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    /* Fluid smooth drawer for Step 4 voice selector (zero card height jump) */
+    .ob-drawer {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      translate: 0 -6px;
+      pointer-events: none;
+      transition:
+        grid-template-rows 300ms var(--ease-fluid),
+        opacity 220ms var(--ease-fluid),
+        translate 280ms var(--ease-fluid);
+    }
+    .ob-drawer.is-open {
+      grid-template-rows: 1fr;
+      opacity: 1;
+      translate: 0 0;
+      pointer-events: auto;
+    }
+    .ob-drawer-inner {
+      min-height: 0;
+      overflow: hidden;
+    }
+    .ob-voice-scroll {
+      max-height: 214px;
+      overflow-y: auto;
+      padding-top: 10px;
+      padding-right: 2px;
+    }
+
     .ob-foot {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      margin-top: 16px;
-      padding-top: 12px;
+      margin-top: auto;
+      padding-top: 14px;
       border-top: 1px solid var(--divider);
+      flex-shrink: 0;
     }
     .ob-launch-btn {
       width: 100%;
@@ -864,8 +1055,12 @@
       justify-content: center;
       gap: 9px;
       cursor: pointer;
+      margin-top: auto;
+      flex-shrink: 0;
+      transition: scale 160ms var(--ease-fluid), opacity 180ms var(--ease-fluid);
     }
     .ob-launch-btn:hover { opacity: 0.92; }
+    .ob-launch-btn:active { scale: 0.985; }
     .ob-links {
       display: flex;
       align-items: center;
@@ -890,8 +1085,10 @@
       text-decoration: none;
       font-size: 12px;
       font-weight: 500;
+      transition: background 180ms var(--ease-fluid), scale 140ms var(--ease-fluid);
     }
-    .ob-icon-link:hover { background: rgba(255, 255, 255, 0.10); }
+    .ob-icon-link:hover { background: rgba(255, 255, 255, 0.11); }
+    .ob-icon-link:active { scale: 0.96; }
     .kbd {
       display: inline-block;
       padding: 2px 6px;
@@ -997,21 +1194,23 @@
     </section>
   </div>
 
-  <!-- Clean 5-Step Onboarding Flow (also opened via Settings -> General -> Restart Onboarding) -->
-  <dialog id="onboardingModal" class="modal ob-modal" aria-label="Freewill onboarding">
-    <div class="ob-shell" tabindex="-1" autofocus>
-      <div class="ob-top">
-        <button id="obBackBtn" class="icon-btn" type="button" aria-label="Previous step" style="visibility:hidden">
-          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
-        </button>
-        <div id="obDots" class="ob-dots" aria-hidden="true"></div>
-        <button id="obCloseBtn" class="icon-btn" type="button" aria-label="Close onboarding">
-          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
-        </button>
+  <!-- Standalone 5-Step Onboarding Card (opens in its own dedicated window, never inside chat) -->
+  <main id="standaloneOnboarding" class="ob-standalone-wrap" aria-label="Freewill onboarding">
+    <section class="ob-card">
+      <div class="ob-shell" tabindex="-1">
+        <div class="ob-top">
+          <button id="obBackBtn" class="icon-btn" type="button" aria-label="Previous step" style="visibility:hidden">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+          </button>
+          <div id="obDots" class="ob-dots" aria-hidden="true"></div>
+          <button id="obCloseBtn" class="icon-btn" type="button" aria-label="Close onboarding">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div id="obStage" class="ob-stage"></div>
       </div>
-      <div id="obStage" class="ob-stage"></div>
-    </div>
-  </dialog>
+    </section>
+  </main>
 
   <!-- Inbuilt Centered Modal: Active agents (read-only status reports from Monitor's agents) -->
   <dialog id="agentsModal" class="modal" aria-labelledby="agentsTitle">
@@ -1071,9 +1270,16 @@
   <script>
     const params = new URLSearchParams(location.search);
     const isHudMode = params.get('hud') === '1';
+    const isOnboardingView = params.get('onboarding') === '1';
+    const isOnboardingNativeWin = params.get('win') === '1';
+    const initialOnboardingStep = Number(params.get('step') || '1') || 1;
     const initialHudCid = params.get('cid') || '';
     if (isHudMode) document.body.classList.add('hud-mode');
-    const isChatView = !isHudMode;
+    if (isOnboardingView) {
+      document.body.classList.add('onboarding-standalone');
+      if (isOnboardingNativeWin) document.body.classList.add('onboarding-window');
+    }
+    const isChatView = !isHudMode && !isOnboardingView;
     if (window.marked) marked.setOptions({ breaks: true, gfm: true });
 
     function stripEmotionTags(text) {
@@ -1107,7 +1313,6 @@
     const autopilotBtn = document.getElementById('autopilotBtn');
     const agentCountTag = document.getElementById('agentCountTag');
     const approvalsEl = document.getElementById('approvals');
-    const onboardingModal = document.getElementById('onboardingModal');
     const agentsModal = document.getElementById('agentsModal');
     const libraryModal = document.getElementById('libraryModal');
     const stModal = document.getElementById('settingsModal');
@@ -1121,7 +1326,6 @@
       onboarded: true,
       user_name: 'Ghazi',
       monitor_name: 'Will',
-      default_language: 'hinglish',
       wake_phrase: 'hey will',
       keep_awake: false,
       keep_awake_active: false,
@@ -2016,7 +2220,7 @@
     /* ---------------- Inbuilt Centered Modals: Onboarding, Active agents & Library ---------------- */
     function closeAllModals(except) {
       stopSamplePreview();
-      [onboardingModal, agentsModal, libraryModal, stModal].forEach((m) => {
+      [agentsModal, libraryModal, stModal].forEach((m) => {
         if (m && m !== except && m.open) m.close();
       });
     }
@@ -2027,6 +2231,7 @@
     const HEART_SVG = `<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:14px;height:14px"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`;
 
     let obStep = 1;
+    let obNavDir = 'fade';
     let obState = {
       userName: '',
       monitorName: 'Will',
@@ -2046,9 +2251,29 @@
     let obPollTimer = null;
     function stopObPoll() { if (obPollTimer) { clearInterval(obPollTimer); obPollTimer = null; } }
 
-    async function openOnboardingModal(startStep) {
-      sidebar.classList.remove('open');
-      closeAllModals(onboardingModal);
+    function postNativeWindow(msg) {
+      try {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.freewillWindow) {
+          window.webkit.messageHandlers.freewillWindow.postMessage(msg);
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function openOnboardingFlow(startStep) {
+      const step = Math.max(1, Math.min(5, startStep || 1));
+      closeAllModals(null);
+      if (!isOnboardingView && postNativeWindow('openOnboarding:' + step)) {
+        return;
+      }
+      document.body.classList.add('onboarding-standalone');
+      startStandaloneOnboarding(step);
+    }
+
+    async function startStandaloneOnboarding(startStep) {
+      sidebar?.classList.remove('open');
+      closeAllModals(null);
       stopObPoll();
       await loadRuntime();
       const [aiSt, offSt] = await Promise.all([
@@ -2066,6 +2291,7 @@
       const activeCloud = (aiSt.providers || []).find((p) => p.active && p.name !== 'ollama' && aiSt.working);
 
       obStep = Math.max(1, Math.min(5, startStep || 1));
+      obNavDir = 'fade';
       obState = {
         userName: runtime.user_name || '',
         monitorName: monitorName() || 'Will',
@@ -2083,8 +2309,28 @@
         aiplugData: aiSt
       };
       renderOnboardingStep();
-      if (!onboardingModal.open) onboardingModal.showModal();
     }
+
+    function exitOnboarding(launchMain) {
+      stopObPoll();
+      if (isOnboardingView && postNativeWindow(launchMain ? 'launchMain' : 'closeOnboarding')) {
+        return;
+      }
+      if (isOnboardingView) {
+        location.href = '/';
+        return;
+      }
+      document.body.classList.remove('onboarding-standalone');
+      if (launchMain) {
+        loadRuntime().then(() => refreshConversations(currentConvId)).then(() => promptInput?.focus());
+      }
+    }
+
+    window.refreshAfterOnboarding = async () => {
+      await loadRuntime();
+      await refreshConversations(currentConvId);
+      promptInput?.focus();
+    };
 
     function renderOnboardingStep() {
       stopObPoll();
@@ -2096,19 +2342,25 @@
         `<span class="ob-dot ${i === obStep ? 'active' : (i < obStep ? 'done' : '')}"></span>`
       ).join('');
 
+      const animCls = obNavDir === 'fwd' ? 'anim-fwd' : (obNavDir === 'back' ? 'anim-back' : 'anim-fade');
+
       if (obStep === 1) {
         stage.innerHTML = `
-          <div class="ob-hero">
-            <span style="color:var(--fg)">${BRAND_SVG_LG}</span>
-            <h2>What should we call you?</h2>
-            <div class="ob-inline-input">
-              <input id="obUserIn" class="field" value="${escapeHtml(obState.userName)}" placeholder="Your name" autocomplete="off" />
-              <button id="obNext1" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+          <div class="ob-pane ${animCls}">
+            <div class="ob-hero-axis">
+              <div class="ob-hero-mark">${BRAND_SVG_LG}</div>
+              <h2>What should we call you?</h2>
+              <div class="ob-inline-input">
+                <input id="obUserIn" class="field" value="${escapeHtml(obState.userName)}" placeholder="Your name" autocomplete="off" />
+                <button id="obNext1" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+              </div>
+              <div class="ob-hint-slot"></div>
             </div>
           </div>`;
         const inp = document.getElementById('obUserIn');
         const go = () => {
           obState.userName = inp.value.trim() || obState.userName || 'Friend';
+          obNavDir = 'fwd';
           obStep = 2;
           renderOnboardingStep();
         };
@@ -2119,13 +2371,18 @@
       } else if (obStep === 2) {
         const curMon = obState.monitorName || 'Will';
         stage.innerHTML = `
-          <div class="ob-hero">
-            <h2>What do you like to call your Monitor?</h2>
-            <div class="ob-inline-input">
-              <input id="obMonIn" class="field" value="${escapeHtml(curMon)}" placeholder="Will" autocomplete="off" />
-              <button id="obNext2" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+          <div class="ob-pane ${animCls}">
+            <div class="ob-hero-axis">
+              <div class="ob-hero-mark">${BRAND_SVG_LG}</div>
+              <h2>What do you like to call your Monitor?</h2>
+              <div class="ob-inline-input">
+                <input id="obMonIn" class="field" value="${escapeHtml(curMon)}" placeholder="Will" autocomplete="off" />
+                <button id="obNext2" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+              </div>
+              <div class="ob-hint-slot">
+                <p id="obMonHint" class="ob-hint">This is the identity for your AI assistant and can be used for voice activation, like <strong>"Hey ${escapeHtml(curMon)}"</strong> or <strong>"${escapeHtml(curMon)}"</strong>.</p>
+              </div>
             </div>
-            <p id="obMonHint" class="ob-hint">This is the identity for your AI assistant and can be used for voice activation, like <strong>"Hey ${escapeHtml(curMon)}"</strong> or <strong>"${escapeHtml(curMon)}"</strong>.</p>
           </div>`;
         const inp = document.getElementById('obMonIn');
         const hint = document.getElementById('obMonHint');
@@ -2141,11 +2398,11 @@
             body: JSON.stringify({
               user_name: obState.userName || runtime.user_name || 'Friend',
               monitor_name: obState.monitorName,
-              default_language: runtime.default_language || 'hinglish',
               complete_onboarding: false
             })
           }).catch(() => {});
           await loadRuntime();
+          obNavDir = 'fwd';
           obStep = 3;
           renderOnboardingStep();
         };
@@ -2156,104 +2413,136 @@
       } else if (obStep === 3) {
         const models = (obState.offlineData?.models || []).filter((m) => m.supported);
         const sys = runtime.system || {};
-        const offListHtml = models.length ? models.map((m) => {
-          const sel = obState.offlineModel === m.id;
-          return `
-            <div class="voice-card ${sel ? 'selected' : ''}" style="cursor:pointer" data-ob-off="${escapeHtml(m.id)}">
-              <div class="panel-row">
-                <span style="display:flex;align-items:center;gap:10px;min-width:0">
-                  <button type="button" class="status-dot check-btn ${sel ? 'ok' : ''}" aria-pressed="${sel ? 'true' : 'false'}">${sel ? CHECK_SVG : GHOST_CHECK_SVG}</button>
-                  <span class="panel-title">${escapeHtml(m.label)} ${m.recommended ? `<span class="tag" style="margin-left:4px">Best fit</span>` : ''}</span>
-                </span>
-                <span class="tag">${m.installed ? 'Ready' : escapeHtml(m.size_label)}</span>
-              </div>
-              <div class="voice-meta" style="margin-left:34px;margin-bottom:0">${escapeHtml(m.traits)}</div>
-            </div>`;
-        }).join('') : `<div class="panel-block" style="font-size:12.5px">No offline multimodal models match this Mac's memory — switch to Cloud Provider above.</div>`;
-
         const cloudOpts = Object.keys(PROVIDER_LABELS).filter((k) => !LOCAL_PROVIDERS.has(k));
+
         stage.innerHTML = `
-          <div class="ob-step-head">
-            <h2>Choose your AI</h2>
-            <p>Best fit for ${escapeHtml(sys.chip || 'your Mac')} (${sys.ram_gb || '?'} GB) is pre-selected. Ollama installs automatically if needed.</p>
-          </div>
-          <div class="ob-seg">
-            <button type="button" id="obTabOff" class="${obState.aiTab === 'offline' ? 'active' : ''}">Offline (On this Mac)</button>
-            <button type="button" id="obTabCloud" class="${obState.aiTab === 'cloud' ? 'active' : ''}">Cloud Provider</button>
-          </div>
-          ${obState.aiTab === 'offline' ? `
-            <div>${offListHtml}</div>
-          ` : `
-            ${obState.cloudConnectedLabel ? `
-              <div class="panel-block" style="margin-bottom:10px">
-                <div class="panel-row">
-                  <span style="display:flex;align-items:center;gap:10px">
-                    <span class="status-dot ok">${CHECK_SVG}</span>
-                    <span class="panel-title">${escapeHtml(obState.cloudConnectedLabel)}</span>
-                  </span>
-                  <span class="status-pill ok">Active</span>
-                </div>
-              </div>` : ''}
-            <div class="panel-block" style="margin-bottom:0">
-              <div class="field-stack" style="margin-top:0">
-                <div class="field-group">
-                  <label class="field-label" for="obProvSlug">Provider</label>
-                  <select id="obProvSlug" class="field">${cloudOpts.map((k) => `<option value="${k}" ${k === obState.cloudProvider ? 'selected' : ''}>${escapeHtml(PROVIDER_LABELS[k])}</option>`).join('')}</select>
-                </div>
-                <div class="field-group">
-                  <label class="field-label" for="obProvModel">Model</label>
-                  <input id="obProvModel" class="field" value="${escapeHtml(obState.cloudModel)}" placeholder="e.g. MiniMax-M3, claude-sonnet-4-5, gpt-4o" autocomplete="off" />
-                </div>
-                <div class="field-group">
-                  <label class="field-label" for="obProvKey">API key</label>
-                  <input id="obProvKey" type="password" class="field" value="${escapeHtml(obState.cloudKey)}" placeholder="Paste your API key" autocomplete="off" />
-                </div>
-                <div class="panel-row">
-                  <span id="obCloudMsg" style="font-size:12px">${obState.cloudConnectedLabel ? 'Keep active or enter a new key to switch.' : 'Verify connection before continuing.'}</span>
-                  <button id="obCloudTestBtn" class="flat-btn light" type="button">Test &amp; Set</button>
-                </div>
-              </div>
+          <div class="ob-pane ${animCls}">
+            <div class="ob-step-head">
+              <h2>Choose your AI</h2>
+              <p>Best fit for ${escapeHtml(sys.chip || 'your Mac')} (${sys.ram_gb || '?'} GB) is pre-selected. Ollama installs automatically if needed.</p>
             </div>
-          `}
-          <div class="ob-foot">
-            <span style="font-size:12px;color:var(--muted)">You can add or switch providers anytime.</span>
-            <button id="obNext3" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+            <div id="obAiSeg" class="ob-seg" data-active="${obState.aiTab}">
+              <span class="ob-seg-thumb" aria-hidden="true"></span>
+              <button type="button" id="obTabOff" class="${obState.aiTab === 'offline' ? 'active' : ''}">Offline (On this Mac)</button>
+              <button type="button" id="obTabCloud" class="${obState.aiTab === 'cloud' ? 'active' : ''}">Cloud Provider</button>
+            </div>
+            <div id="obAiBody" class="ob-scroll-mid"></div>
+            <div class="ob-foot">
+              <span style="font-size:12px;color:var(--muted)">You can add or switch providers anytime.</span>
+              <button id="obNext3" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+            </div>
           </div>`;
 
-        document.getElementById('obTabOff').onclick = () => { obState.aiTab = 'offline'; obState.aiDirty = true; renderOnboardingStep(); };
-        document.getElementById('obTabCloud').onclick = () => { obState.aiTab = 'cloud'; renderOnboardingStep(); };
-        stage.querySelectorAll('[data-ob-off]').forEach((card) => {
-          card.onclick = () => { obState.offlineModel = card.dataset.obOff; obState.aiDirty = true; renderOnboardingStep(); };
-        });
+        const segEl = document.getElementById('obAiSeg');
+        const tabOff = document.getElementById('obTabOff');
+        const tabCloud = document.getElementById('obTabCloud');
+        const aiBody = document.getElementById('obAiBody');
 
-        const testBtn = document.getElementById('obCloudTestBtn');
-        if (testBtn) {
-          testBtn.onclick = async () => {
-            const slug = document.getElementById('obProvSlug').value.trim();
-            const model = document.getElementById('obProvModel').value.trim();
-            const apiKey = document.getElementById('obProvKey').value.trim();
-            const msg = document.getElementById('obCloudMsg');
-            if (!model || !apiKey) { msg.textContent = 'Enter both model and API key.'; return; }
-            testBtn.disabled = true;
-            msg.textContent = 'Testing connection…';
-            const r = await fetch('/api/aiplug/connect', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ provider: slug, api_key: apiKey, model, activate: true })
-            }).then((x) => x.json()).catch(() => ({ ok: false, message: 'Request failed' }));
-            testBtn.disabled = false;
-            if (r.ok) {
-              obState.cloudProvider = slug;
-              obState.cloudModel = model;
-              obState.cloudKey = '';
-              obState.cloudConnectedLabel = `${providerLabel(slug)} · ${model}`;
-              obState.aiDirty = false;
-              await loadRuntime();
-              renderOnboardingStep();
-            } else {
-              msg.textContent = oneLine(r.message, 90);
+        const renderAiBody = () => {
+          segEl.dataset.active = obState.aiTab;
+          tabOff.classList.toggle('active', obState.aiTab === 'offline');
+          tabCloud.classList.toggle('active', obState.aiTab === 'cloud');
+
+          if (obState.aiTab === 'offline') {
+            aiBody.innerHTML = models.length ? models.map((m) => {
+              const sel = obState.offlineModel === m.id;
+              return `
+                <div class="voice-card ${sel ? 'selected' : ''}" style="cursor:pointer" data-ob-off="${escapeHtml(m.id)}">
+                  <div class="panel-row">
+                    <span style="display:flex;align-items:center;gap:10px;min-width:0">
+                      <button type="button" class="status-dot check-btn ${sel ? 'ok' : ''}" aria-pressed="${sel ? 'true' : 'false'}">${sel ? CHECK_SVG : GHOST_CHECK_SVG}</button>
+                      <span class="panel-title">${escapeHtml(m.label)} ${m.recommended ? `<span class="tag" style="margin-left:4px">Best fit</span>` : ''}</span>
+                    </span>
+                    <span class="tag">${m.installed ? 'Ready' : escapeHtml(m.size_label)}</span>
+                  </div>
+                  <div class="voice-meta" style="margin-left:34px;margin-bottom:0">${escapeHtml(m.traits)}</div>
+                </div>`;
+            }).join('') : `<div class="panel-block" style="font-size:12.5px">No offline multimodal models match this Mac's memory — switch to Cloud Provider above.</div>`;
+
+            // Update card selection in-place (zero DOM tear-down)
+            aiBody.querySelectorAll('[data-ob-off]').forEach((card) => {
+              card.onclick = () => {
+                obState.offlineModel = card.dataset.obOff;
+                obState.aiDirty = true;
+                aiBody.querySelectorAll('[data-ob-off]').forEach((c) => {
+                  const isSel = c.dataset.obOff === obState.offlineModel;
+                  c.classList.toggle('selected', isSel);
+                  const dot = c.querySelector('.check-btn');
+                  if (dot) {
+                    dot.classList.toggle('ok', isSel);
+                    dot.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+                    dot.innerHTML = isSel ? CHECK_SVG : GHOST_CHECK_SVG;
+                  }
+                });
+              };
+            });
+          } else {
+            aiBody.innerHTML = `
+              ${obState.cloudConnectedLabel ? `
+                <div class="panel-block" style="margin-bottom:10px">
+                  <div class="panel-row">
+                    <span style="display:flex;align-items:center;gap:10px">
+                      <span class="status-dot ok">${CHECK_SVG}</span>
+                      <span class="panel-title">${escapeHtml(obState.cloudConnectedLabel)}</span>
+                    </span>
+                    <span class="status-pill ok">Active</span>
+                  </div>
+                </div>` : ''}
+              <div class="panel-block" style="margin-bottom:0">
+                <div class="field-stack" style="margin-top:0">
+                  <div class="field-group">
+                    <label class="field-label" for="obProvSlug">Provider</label>
+                    <select id="obProvSlug" class="field">${cloudOpts.map((k) => `<option value="${k}" ${k === obState.cloudProvider ? 'selected' : ''}>${escapeHtml(PROVIDER_LABELS[k])}</option>`).join('')}</select>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="obProvModel">Model</label>
+                    <input id="obProvModel" class="field" value="${escapeHtml(obState.cloudModel)}" placeholder="e.g. MiniMax-M3, claude-sonnet-4-5, gpt-4o" autocomplete="off" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="obProvKey">API key</label>
+                    <input id="obProvKey" type="password" class="field" value="${escapeHtml(obState.cloudKey)}" placeholder="Paste your API key" autocomplete="off" />
+                  </div>
+                  <div class="panel-row">
+                    <span id="obCloudMsg" style="font-size:12px">${obState.cloudConnectedLabel ? 'Keep active or enter a new key to switch.' : 'Verify connection before continuing.'}</span>
+                    <button id="obCloudTestBtn" class="flat-btn light" type="button">Test &amp; Set</button>
+                  </div>
+                </div>
+              </div>`;
+
+            const testBtn = document.getElementById('obCloudTestBtn');
+            if (testBtn) {
+              testBtn.onclick = async () => {
+                const slug = document.getElementById('obProvSlug').value.trim();
+                const model = document.getElementById('obProvModel').value.trim();
+                const apiKey = document.getElementById('obProvKey').value.trim();
+                const msg = document.getElementById('obCloudMsg');
+                if (!model || !apiKey) { msg.textContent = 'Enter both model and API key.'; return; }
+                testBtn.disabled = true;
+                msg.textContent = 'Testing connection…';
+                const r = await fetch('/api/aiplug/connect', {
+                  method: 'POST', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ provider: slug, api_key: apiKey, model, activate: true })
+                }).then((x) => x.json()).catch(() => ({ ok: false, message: 'Request failed' }));
+                testBtn.disabled = false;
+                if (r.ok) {
+                  obState.cloudProvider = slug;
+                  obState.cloudModel = model;
+                  obState.cloudKey = '';
+                  obState.cloudConnectedLabel = `${providerLabel(slug)} · ${model}`;
+                  obState.aiDirty = false;
+                  await loadRuntime();
+                  renderAiBody();
+                } else {
+                  msg.textContent = oneLine(r.message, 90);
+                }
+              };
             }
-          };
-        }
+          }
+        };
+
+        renderAiBody();
+        tabOff.onclick = () => { if (obState.aiTab !== 'offline') { obState.aiTab = 'offline'; obState.aiDirty = true; renderAiBody(); } };
+        tabCloud.onclick = () => { if (obState.aiTab !== 'cloud') { obState.aiTab = 'cloud'; renderAiBody(); } };
 
         document.getElementById('obNext3').onclick = async () => {
           if (obState.aiTab === 'offline' && obState.offlineModel && obState.aiDirty) {
@@ -2263,6 +2552,7 @@
             }).catch(() => {});
             obState.aiDirty = false;
           }
+          obNavDir = 'fwd';
           obStep = 4;
           renderOnboardingStep();
         };
@@ -2285,36 +2575,68 @@
         }).join('');
 
         stage.innerHTML = `
-          <div class="ob-step-head">
-            <h2>Live voice</h2>
-            <p>Optional. Text chat always works instantly even without a voice model.</p>
-          </div>
-          <div class="panel-block" style="margin-bottom:${obState.voiceEnabled ? '10px' : '0'}">
-            <div class="setting-row">
-              <span style="display:flex;align-items:center;gap:10px">
-                <button id="obVoiceDot" type="button" class="status-dot check-btn ${obState.voiceEnabled ? 'ok' : ''}" aria-pressed="${obState.voiceEnabled ? 'true' : 'false'}">${obState.voiceEnabled ? CHECK_SVG : GHOST_CHECK_SVG}</button>
-                <div class="setting-text">Enable voice conversation
-                  <small>Talk hands-free with the floating Monitor orb.</small>
-                </div>
-              </span>
-              <input id="obVoiceToggle" class="toggle" type="checkbox" role="switch" aria-label="Enable voice conversation" ${obState.voiceEnabled ? 'checked' : ''} />
+          <div class="ob-pane ${animCls}">
+            <div class="ob-step-head">
+              <h2>Live voice</h2>
+              <p>Optional. Text chat always works instantly even without a voice model.</p>
             </div>
-          </div>
-          ${obState.voiceEnabled ? `<div style="max-height:240px;overflow-y:auto;padding-right:2px">${voiceCardsHtml}</div>` : ''}
-          <div class="ob-foot">
-            <span style="font-size:12px;color:var(--muted)">${obState.voiceEnabled ? 'Selected voice downloads once locally.' : 'Text-only mode selected.'}</span>
-            <button id="obNext4" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+            <div class="panel-block" style="margin-bottom:0;flex-shrink:0">
+              <div class="setting-row">
+                <span style="display:flex;align-items:center;gap:10px">
+                  <button id="obVoiceDot" type="button" class="status-dot check-btn ${obState.voiceEnabled ? 'ok' : ''}" aria-pressed="${obState.voiceEnabled ? 'true' : 'false'}">${obState.voiceEnabled ? CHECK_SVG : GHOST_CHECK_SVG}</button>
+                  <div class="setting-text">Enable voice conversation
+                    <small>Talk hands-free with the floating Monitor orb.</small>
+                  </div>
+                </span>
+                <input id="obVoiceToggle" class="toggle" type="checkbox" role="switch" aria-label="Enable voice conversation" ${obState.voiceEnabled ? 'checked' : ''} />
+              </div>
+            </div>
+            <div id="obVoiceDrawer" class="ob-drawer ${obState.voiceEnabled ? 'is-open' : ''}" aria-hidden="${obState.voiceEnabled ? 'false' : 'true'}">
+              <div class="ob-drawer-inner">
+                <div class="ob-voice-scroll">${voiceCardsHtml}</div>
+              </div>
+            </div>
+            <div class="ob-foot">
+              <span id="obVoiceFootText" style="font-size:12px;color:var(--muted)">${obState.voiceEnabled ? 'Selected voice downloads once locally.' : 'Text-only mode selected.'}</span>
+              <button id="obNext4" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+            </div>
           </div>`;
 
+        const voiceToggle = document.getElementById('obVoiceToggle');
+        const voiceDot = document.getElementById('obVoiceDot');
+        const voiceDrawer = document.getElementById('obVoiceDrawer');
+        const voiceFootText = document.getElementById('obVoiceFootText');
+
+        // Mutate in-place so the toggle glides left <-> right and drawer expands smoothly with zero jump!
         const setVoiceOn = (on) => {
           obState.voiceEnabled = on;
           obState.voiceDirty = true;
-          renderOnboardingStep();
+          voiceToggle.checked = on;
+          voiceDot.classList.toggle('ok', on);
+          voiceDot.setAttribute('aria-pressed', on ? 'true' : 'false');
+          voiceDot.innerHTML = on ? CHECK_SVG : GHOST_CHECK_SVG;
+          voiceDrawer.classList.toggle('is-open', on);
+          voiceDrawer.setAttribute('aria-hidden', on ? 'false' : 'true');
+          voiceFootText.textContent = on ? 'Selected voice downloads once locally.' : 'Text-only mode selected.';
         };
-        document.getElementById('obVoiceToggle').onchange = (e) => setVoiceOn(e.target.checked);
-        document.getElementById('obVoiceDot').onclick = () => setVoiceOn(!obState.voiceEnabled);
+        voiceToggle.onchange = (e) => setVoiceOn(e.target.checked);
+        voiceDot.onclick = () => setVoiceOn(!obState.voiceEnabled);
+
         stage.querySelectorAll('[data-ob-voice]').forEach((card) => {
-          card.onclick = () => { obState.voiceId = card.dataset.obVoice; obState.voiceDirty = true; renderOnboardingStep(); };
+          card.onclick = () => {
+            obState.voiceId = card.dataset.obVoice;
+            obState.voiceDirty = true;
+            stage.querySelectorAll('[data-ob-voice]').forEach((c) => {
+              const isSel = c.dataset.obVoice === obState.voiceId;
+              c.classList.toggle('selected', isSel);
+              const dot = c.querySelector('.check-btn');
+              if (dot) {
+                dot.classList.toggle('ok', isSel);
+                dot.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+                dot.innerHTML = isSel ? CHECK_SVG : GHOST_CHECK_SVG;
+              }
+            });
+          };
         });
 
         document.getElementById('obNext4').onclick = async () => {
@@ -2333,6 +2655,7 @@
             obState.voiceDirty = false;
             await loadRuntime();
           }
+          obNavDir = 'fwd';
           obStep = 5;
           renderOnboardingStep();
         };
@@ -2340,43 +2663,47 @@
       } else {
         const mon = obState.monitorName || monitorName();
         stage.innerHTML = `
-          <div class="ob-step-head">
-            <h2>Ready when you are</h2>
-            <p>${escapeHtml(mon)} is set up on your Mac and stays quietly in your menu bar.</p>
-          </div>
-          <div id="obDownloadsBox"></div>
-          <div class="panel-block" style="font-size:12.5px;line-height:1.65">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-              <span style="color:var(--fg);font-weight:540">Floating voice orb</span>
-              <span class="kbd">⌥ Space</span>
+          <div class="ob-pane ${animCls}">
+            <div class="ob-step-head">
+              <h2>Ready when you are</h2>
+              <p>${escapeHtml(mon)} is set up on your Mac and stays quietly in your menu bar.</p>
             </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-              <span style="color:var(--fg);font-weight:540">Voice trigger</span>
-              <span class="kbd">"Hey ${escapeHtml(mon)}"</span>
+            <div class="ob-scroll-mid">
+              <div id="obDownloadsBox"></div>
+              <div class="panel-block" style="font-size:12.5px;line-height:1.65">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                  <span style="color:var(--fg);font-weight:540">Floating voice orb</span>
+                  <span class="kbd">⌥ Space</span>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                  <span style="color:var(--fg);font-weight:540">Voice trigger</span>
+                  <span class="kbd">"Hey ${escapeHtml(mon)}"</span>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                  <span style="color:var(--fg);font-weight:540">Conversation window</span>
+                  <span style="font-size:12px">Click menu bar mark</span>
+                </div>
+              </div>
+              <div class="ob-links">
+                <span>Freewill · v0.1.0-dev · NokaLabs</span>
+                <span class="ob-link-group">
+                  <a class="ob-icon-link" href="https://github.com/nokalabs/freewill" target="_blank" rel="noopener">${GITHUB_SVG} GitHub</a>
+                  <a class="ob-icon-link" href="https://github.com/sponsors/mgks" target="_blank" rel="noopener">${HEART_SVG} Support</a>
+                </span>
+              </div>
             </div>
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <span style="color:var(--fg);font-weight:540">Conversation window</span>
-              <span style="font-size:12px">Click menu bar mark</span>
-            </div>
-          </div>
-          <div class="ob-links">
-            <span>Freewill · v0.1.0-dev · NokaLabs</span>
-            <span class="ob-link-group">
-              <a class="ob-icon-link" href="https://github.com/nokalabs/freewill" target="_blank" rel="noopener">${GITHUB_SVG} GitHub</a>
-              <a class="ob-icon-link" href="https://github.com/sponsors/mgks" target="_blank" rel="noopener">${HEART_SVG} Support</a>
-            </span>
-          </div>
-          <button id="obLaunchBtn" class="ob-launch-btn" type="button">
-            <svg width="21" height="15" viewBox="0 0 64 44" fill="none" aria-hidden="true">
-              <path d="M5.00 22.00 C5.75 21.65 8.00 21.08 9.50 19.93 C11.00 18.77 12.50 16.61 14.00 15.07 C15.50 13.53 17.00 11.53 18.50 10.69 C20.00 9.84 21.50 9.40 23.00 10.00 C24.50 10.60 26.00 12.27 27.50 14.27 C29.00 16.27 30.50 19.42 32.00 22.00 C33.50 24.58 35.00 27.73 36.50 29.73 C38.00 31.73 39.50 33.40 41.00 34.00 C42.50 34.60 44.00 34.16 45.50 33.31 C47.00 32.47 48.50 30.47 50.00 28.93 C51.50 27.39 53.00 25.23 54.50 24.07 C56.00 22.92 58.25 22.35 59.00 22.00" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M5.00 22.00 C5.75 22.35 8.00 22.92 9.50 24.07 C11.00 25.23 12.50 27.39 14.00 28.93 C15.50 30.47 17.00 32.47 18.50 33.31 C20.00 34.16 21.50 34.60 23.00 34.00 C24.50 33.40 26.00 31.73 27.50 29.73 C29.00 27.73 30.50 24.58 32.00 22.00 C33.50 19.42 35.00 16.27 36.50 14.27 C38.00 12.27 39.50 10.60 41.00 10.00 C42.50 9.40 44.00 9.84 45.50 10.69 C47.00 11.53 48.50 13.53 50.00 15.07 C51.50 16.61 53.00 18.77 54.50 19.93 C56.00 21.08 58.25 21.65 59.00 22.00" stroke="currentColor" stroke-opacity="0.5" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span>Launch Freewill</span>
-          </button>`;
+            <button id="obLaunchBtn" class="ob-launch-btn" type="button">
+              <svg width="21" height="15" viewBox="0 0 64 44" fill="none" aria-hidden="true">
+                <path d="M5.00 22.00 C5.75 21.65 8.00 21.08 9.50 19.93 C11.00 18.77 12.50 16.61 14.00 15.07 C15.50 13.53 17.00 11.53 18.50 10.69 C20.00 9.84 21.50 9.40 23.00 10.00 C24.50 10.60 26.00 12.27 27.50 14.27 C29.00 16.27 30.50 19.42 32.00 22.00 C33.50 24.58 35.00 27.73 36.50 29.73 C38.00 31.73 39.50 33.40 41.00 34.00 C42.50 34.60 44.00 34.16 45.50 33.31 C47.00 32.47 48.50 30.47 50.00 28.93 C51.50 27.39 53.00 25.23 54.50 24.07 C56.00 22.92 58.25 22.35 59.00 22.00" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M5.00 22.00 C5.75 22.35 8.00 22.92 9.50 24.07 C11.00 25.23 12.50 27.39 14.00 28.93 C15.50 30.47 17.00 32.47 18.50 33.31 C20.00 34.16 21.50 34.60 23.00 34.00 C24.50 33.40 26.00 31.73 27.50 29.73 C29.00 27.73 30.50 24.58 32.00 22.00 C33.50 19.42 35.00 16.27 36.50 14.27 C38.00 12.27 39.50 10.60 41.00 10.00 C42.50 9.40 44.00 9.84 45.50 10.69 C47.00 11.53 48.50 13.53 50.00 15.07 C51.50 16.61 53.00 18.77 54.50 19.93 C56.00 21.08 58.25 21.65 59.00 22.00" stroke="currentColor" stroke-opacity="0.5" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Launch Freewill</span>
+            </button>
+          </div>`;
 
         const pollDownloads = async () => {
           const box = document.getElementById('obDownloadsBox');
-          if (!box || !onboardingModal.open || obStep !== 5) { stopObPoll(); return; }
+          if (!box || !document.body.classList.contains('onboarding-standalone') || obStep !== 5) { stopObPoll(); return; }
           const [offP, vcP] = await Promise.all([
             fetch('/api/offline-models/progress').then((r) => r.json()).catch(() => ({ state: 'idle' })),
             fetch('/api/onboarding/progress').then((r) => r.json()).catch(() => ({ state: 'idle' }))
@@ -2402,24 +2729,18 @@
             body: JSON.stringify({
               user_name: obState.userName || runtime.user_name || 'Friend',
               monitor_name: obState.monitorName || monitorName(),
-              default_language: runtime.default_language || 'hinglish',
               complete_onboarding: true
             })
           }).catch(() => {});
-          onboardingModal.close();
-          await loadRuntime();
-          await refreshConversations(currentConvId);
-          promptInput?.focus();
+          exitOnboarding(true);
         };
       }
     }
 
     document.getElementById('obBackBtn').onclick = () => {
-      if (obStep > 1) { obStep -= 1; renderOnboardingStep(); }
+      if (obStep > 1) { obNavDir = 'back'; obStep -= 1; renderOnboardingStep(); }
     };
-    document.getElementById('obCloseBtn').onclick = () => { stopObPoll(); onboardingModal.close(); };
-    onboardingModal.addEventListener('click', (e) => { if (e.target === onboardingModal) { stopObPoll(); onboardingModal.close(); } });
-    onboardingModal.addEventListener('close', () => stopObPoll());
+    document.getElementById('obCloseBtn').onclick = () => exitOnboarding(false);
 
     function openAgentsModal() {
       sidebar.classList.remove('open');
@@ -2758,7 +3079,7 @@
 
     window.handleAppHash = (h) => {
       const obm = /^#onboarding(?:-([1-5]))?$/.exec(h || '');
-      if (obm) { openOnboardingModal(obm[1] ? Number(obm[1]) : 1); return; }
+      if (obm) { openOnboardingFlow(obm[1] ? Number(obm[1]) : 1); return; }
       if (h === '#agents') { openAgentsModal(); return; }
       if (h === '#library') { openLibraryModal('memory'); return; }
       if (h === '#library-archived') { openLibraryModal('archived'); return; }
@@ -2826,14 +3147,6 @@
                 <label class="field-label" for="genName">Your name</label>
                 <input id="genName" class="field" value="${escapeHtml(runtime.user_name || 'Ghazi')}" />
               </div>
-              <div class="field-group">
-                <label class="field-label" for="genLang">Default response language</label>
-                <select id="genLang" class="field">
-                  <option value="hinglish">Indian English & Hindi (Hinglish)</option>
-                  <option value="hi">Hindi (हिन्दी)</option>
-                  <option value="en">English</option>
-                </select>
-              </div>
               <div class="panel-row" style="margin-top:2px">
                 <span id="genSavedMsg" style="font-size:12px"></span>
                 <button id="genSaveBtn" class="flat-btn light" type="button">Save</button>
@@ -2845,16 +3158,14 @@
             <div style="margin-top:6px">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB Unified Memory · ${sys.free_disk_gb || '?'} GB free disk</div>
           </div>
         `;
-        document.getElementById('genLang').value = runtime.default_language || 'hinglish';
-        document.getElementById('runOnboardingBtn').onclick = () => openOnboardingModal();
+        document.getElementById('runOnboardingBtn').onclick = () => openOnboardingFlow(1);
         document.getElementById('genSaveBtn').onclick = async () => {
           await fetch('/api/settings/general', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               user_name: document.getElementById('genName').value,
-              monitor_name: document.getElementById('genMonitor').value,
-              default_language: document.getElementById('genLang').value
+              monitor_name: document.getElementById('genMonitor').value
             })
           });
           document.getElementById('genSavedMsg').textContent = 'Saved';
@@ -3158,16 +3469,23 @@
         };
       });
 
+      const thinkToggle = document.getElementById('aiChatThinking');
+      const thinkDot = document.getElementById('aiChatThinkingDot');
+      let curThink = thinkOn;
       const setThinkingMode = async (enabled) => {
+        curThink = enabled;
+        thinkToggle.checked = enabled;
+        thinkDot.classList.toggle('ok', enabled);
+        thinkDot.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        thinkDot.innerHTML = enabled ? CHECK_SVG : GHOST_CHECK_SVG;
+        runtime.chat_thinking = enabled;
         await fetch('/api/settings/advanced', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ chat_thinking: enabled })
         });
-        await loadRuntime();
-        renderAiTab(st);
       };
-      document.getElementById('aiChatThinking').onchange = (e) => setThinkingMode(e.target.checked);
-      document.getElementById('aiChatThinkingDot').onclick = () => setThinkingMode(!thinkOn);
+      thinkToggle.onchange = (e) => setThinkingMode(e.target.checked);
+      thinkDot.onclick = () => setThinkingMode(!curThink);
 
       document.getElementById('toggleAddProvBtn').onclick = () => {
         showAddProvider = !showAddProvider;
@@ -3520,16 +3838,24 @@
             <small>Press Option + Space anywhere (or click outside while voice is active) to float Monitor into the bottom-right circle. When an action needs approval during voice mode, Monitor asks you out loud—just say "yes" or "no".</small>
           </div>
         </div>`;
+      const permToggle = document.getElementById('permAuto');
+      const permDot = document.getElementById('permAutoDot');
+      let curAuto = autoOn;
       const setPerm = async (enabled) => {
+        curAuto = enabled;
+        permToggle.checked = enabled;
+        permDot.classList.toggle('ok', enabled);
+        permDot.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        permDot.innerHTML = enabled ? CHECK_SVG : GHOST_CHECK_SVG;
+        runtime.auto_allow = enabled;
+        autopilotBtn?.setAttribute('aria-pressed', enabled ? 'true' : 'false');
         await fetch('/api/autopilot', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ enabled })
         });
-        await loadRuntime();
-        renderPermissionsTab();
       };
-      document.getElementById('permAuto').onchange = (e) => setPerm(e.target.checked);
-      document.getElementById('permAutoDot').onclick = () => setPerm(!autoOn);
+      permToggle.onchange = (e) => setPerm(e.target.checked);
+      permDot.onclick = () => setPerm(!curAuto);
       const axBtn = document.getElementById('grantAxBtn');
       if (axBtn) axBtn.onclick = async () => {
         await fetch('/api/permissions/mac/grant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'accessibility' }) });
@@ -3577,7 +3903,7 @@
           <div class="prov-body">
             <div class="field-stack">
               <div class="field-group">
-                <label class="field-label" for="advPrompt">Loaded for every new conversation (variables: <code>{{monitor_name}}</code>, <code>{{user_name}}</code>, <code>{{persona_hint}}</code>, <code>{{language_hint}}</code>)</label>
+                <label class="field-label" for="advPrompt">Loaded for every new conversation (variables: <code>{{monitor_name}}</code>, <code>{{user_name}}</code>, <code>{{persona_hint}}</code>)</label>
                 <textarea id="advPrompt" class="field">${escapeHtml(currentPrompt)}</textarea>
               </div>
               <div class="panel-row" style="margin-top:2px">
@@ -3612,16 +3938,23 @@
         </details>
       `;
 
+      const awakeToggle = document.getElementById('advKeepAwake');
+      const awakeDot = document.getElementById('advKeepAwakeDot');
+      let curAwake = awakeOn;
       const setAwake = async (enabled) => {
+        curAwake = enabled;
+        awakeToggle.checked = enabled;
+        awakeDot.classList.toggle('ok', enabled);
+        awakeDot.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        awakeDot.innerHTML = enabled ? CHECK_SVG : GHOST_CHECK_SVG;
+        runtime.keep_awake = enabled;
         await fetch('/api/settings/advanced', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ keep_awake: enabled })
         });
-        await loadRuntime();
-        renderAdvancedTab();
       };
-      document.getElementById('advKeepAwake').onchange = (e) => setAwake(e.target.checked);
-      document.getElementById('advKeepAwakeDot').onclick = () => setAwake(!awakeOn);
+      awakeToggle.onchange = (e) => setAwake(e.target.checked);
+      awakeDot.onclick = () => setAwake(!curAwake);
       document.getElementById('advResetBtn').onclick = async () => {
         document.getElementById('advPrompt').value = runtime.default_system_prompt || '';
         await fetch('/api/settings/advanced', {
@@ -3760,10 +4093,12 @@
 
     (async () => {
       await loadRuntime();
-      if (isChatView) {
+      if (isOnboardingView) {
+        await startStandaloneOnboarding(initialOnboardingStep);
+      } else if (isChatView) {
         await refreshConversations(null);
         if (location.hash) window.handleAppHash(location.hash);
-        else if (runtime.onboarded === false) openOnboardingModal();
+        else if (runtime.onboarded === false) openOnboardingFlow(1);
         pollLoop();
         // Pick up chats archived or restored from the Library window.
         setInterval(async () => {

@@ -15,7 +15,6 @@ use std::collections::HashSet;
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
 You are {{monitor_name}}, {{user_name}}'s personal AI Monitor running locally on their Mac inside Freewill.
 {{persona_hint}}
-{{language_hint}}
 
 Conversation & speed:
 - Keep a calm, warm, positive, grounded human demeanor. Let emotion follow the real moment—empathy on heavy topics, enthusiasm on good news, laughter only on genuinely funny things. Never use corporate filler (\"Certainly!\", \"Great question!\", \"I'd be happy to help!\").
@@ -140,12 +139,6 @@ impl AgentSession {
     }
 
     fn build_system_prompt(&self, active_voice_id: &str) -> String {
-        let lang_hint = match self.cfg.default_language.as_str() {
-            "hi" => "Language: Conversational Hindi (हिन्दी) unless asked otherwise.",
-            "hinglish" => "Language: Natural Indian English / Hinglish—match the user's English, Hindi, or Hinglish smoothly.",
-            _ => "Language: English.",
-        };
-
         let monitor_name = self.cfg.effective_monitor_name();
         let persona_hint = if !active_voice_id.trim().is_empty() {
             let preset = preset_by_id(active_voice_id);
@@ -178,7 +171,8 @@ impl AgentSession {
             .replace("{{monitor_name}}", monitor_name)
             .replace("{{user_name}}", &self.cfg.user_name)
             .replace("{{persona_hint}}", &persona_hint)
-            .replace("{{language_hint}}", lang_hint);
+            .replace("\n{{language_hint}}", "")
+            .replace("{{language_hint}}", "");
 
         // Ensure custom user prompts that don't include `{{persona_hint}}` still honor voice/name gender.
         if !template.contains("{{persona_hint}}") {

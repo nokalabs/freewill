@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var hudWebView: WKWebView!
     private var mainWindow: NSWindow?
     private var mainWebView: WKWebView?
+    private var onboardingWindow: NSWindow?
+    private var onboardingWebView: WKWebView?
     private var daemonProcess: Process?
     private var hotKeyRef: EventHotKeyRef?
     private var mouseTimer: Timer?
@@ -124,14 +126,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     /// Clicking the Dock icon while the window is hidden brings it back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showFullWindow(hash: "")
+        if let ob = onboardingWindow, ob.isVisible {
+            ob.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return true
+        }
+        openOrOnboardMainWindow()
         return true
     }
 
     /// Closing the window hides the Dock icon; Freewill keeps running in the menu bar.
     /// Floating voice orb stays completely independent on top of all windows.
     func windowWillClose(_ notification: Notification) {
-        if (notification.object as? NSWindow) === mainWindow {
+        let closed = notification.object as? NSWindow
+        let otherVisible = (closed === mainWindow ? onboardingWindow?.isVisible : mainWindow?.isVisible) ?? false
+        if !otherVisible {
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -169,19 +178,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     private func toggleMainWindow() {
+        if let ob = onboardingWindow, ob.isVisible {
+            if NSApp.isActive && ob.isKeyWindow {
+                ob.close()
+            } else {
+                ob.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            return
+        }
         if let win = mainWindow, win.isVisible && NSApp.isActive {
             win.close()
         } else {
-            showFullWindow(hash: "")
+            openOrOnboardMainWindow()
         }
     }
 
     @objc private func openMainWindow() {
-        showFullWindow(hash: "")
+        openOrOnboardMainWindow()
     }
 
     @objc private func openSettingsWindow() {
+        onboardingWindow?.orderOut(nil)
         showFullWindow(hash: "#settings")
+    }
+
+    /// Opens the standalone Onboarding card window on first run; otherwise opens the main conversation window.
+    private func openOrOnboardMainWindow() {
+        ensureDaemonRunning()
+        if mainWindow != nil {
+            showFullWindow(hash: "")
+            return
+        }
+        guard let url = URL(string: "\(baseURL)/api/runtime") else {
+            showFullWindow(hash: "")
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.0
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let self = self else { return }
+            var onboarded = true
+            if let data = data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let ob = obj["onboarded"] as? Bool {
+                onboarded = ob
+            }
+            DispatchQueue.main.async {
+                if onboarded {
+                    self.showFullWindow(hash: "")
+                } else {
+                    self.showOnboardingWindow(step: 1)
+                }
+            }
+        }.resume()
     }
 
     /// Triggered ONLY by Option+Space shortcut (or voice wake).
@@ -248,8 +298,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }
     }
 
-    /// Single-orb voice controller: the bottom-right floating orb is the sole mic/TTS owner across the app.
+    /// Single-orb voice controller & standalone window bridge.
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "freewillWindow", let action = message.body as? String {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if action.hasPrefix("openOnboarding") {
+                    let parts = action.split(separator: ":", maxSplits: 1)
+                    let step = parts.count > 1 ? (Int(parts[1]) ?? 1) : 1
+                    self.showOnboardingWindow(step: step)
+                } else if action == "launchMain" {
+                    self.onboardingWindow?.orderOut(nil)
+                    self.showFullWindow(hash: "")
+                    self.mainWebView?.evaluateJavaScript("window.refreshAfterOnboarding && window.refreshAfterOnboarding();", completionHandler: nil)
+                } else if action == "closeOnboarding" {
+                    self.onboardingWindow?.orderOut(nil)
+                    if self.mainWindow != nil {
+                        self.showFullWindow(hash: "")
+                    } else {
+                        NSApp.setActivationPolicy(.accessory)
+                    }
+                }
+            }
+            return
+        }
         guard message.name == "freewillVoice", let action = message.body as? String else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -277,8 +349,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         cfg.mediaTypesRequiringUserActionForPlayback = []
         let ucc = WKUserContentController()
         ucc.add(self, name: "freewillVoice")
+        ucc.add(self, name: "freewillWindow")
         cfg.userContentController = ucc
         return cfg
+    }
+
+    /// Standalone fixed-axis Onboarding card window — completely separate from the conversation window.
+    private func showOnboardingWindow(step: Int = 1) {
+        ensureDaemonRunning()
+        mainWindow?.orderOut(nil)
+        if onboardingWindow == nil {
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 480, height: 500),
+                styleMask: [.titled, .closable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "Freewill"
+            win.titleVisibility = .hidden
+            win.titlebarAppearsTransparent = true
+            win.standardWindowButton(.closeButton)?.isHidden = true
+            win.standardWindowButton(.miniaturizeButton)?.isHidden = true
+            win.standardWindowButton(.zoomButton)?.isHidden = true
+            win.isMovableByWindowBackground = true
+            win.backgroundColor = NSColor(calibratedRed: 0.075, green: 0.075, blue: 0.090, alpha: 1.0)
+            win.appearance = NSAppearance(named: .darkAqua)
+            win.center()
+            win.isReleasedWhenClosed = false
+            win.delegate = self
+
+            let web = WKWebView(frame: win.contentView!.bounds, configuration: makeWebConfig())
+            web.autoresizingMask = [.width, .height]
+            web.uiDelegate = self
+            web.setValue(false, forKey: "drawsBackground")
+            win.contentView = web
+
+            onboardingWindow = win
+            onboardingWebView = web
+        }
+        let target = URL(string: "\(baseURL)/?onboarding=1&win=1&step=\(max(1, min(5, step)))")!
+        onboardingWebView?.load(URLRequest(url: target))
+
+        NSApp.setActivationPolicy(.regular)
+        if let iconPath = Bundle.main.path(forResource: "AppIcon", ofType: "icns"),
+           let icon = NSImage(contentsOfFile: iconPath) {
+            NSApp.applicationIconImage = icon
+        }
+        onboardingWindow?.center()
+        onboardingWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func setupFloatingWaveHUD() {

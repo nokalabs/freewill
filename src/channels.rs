@@ -198,7 +198,6 @@ struct GeneralSettingsReq {
     user_name: String,
     #[serde(default)]
     monitor_name: String,
-    default_language: String,
     #[serde(default)]
     complete_onboarding: bool,
 }
@@ -376,7 +375,6 @@ pub fn build_router(state: AppState) -> Router {
                     "onboarded": cfg.onboarded,
                     "user_name": cfg.user_name,
                     "monitor_name": cfg.effective_monitor_name(),
-                    "default_language": cfg.default_language,
                     "wake_phrase": cfg.wake_phrase,
                     "keep_awake": cfg.keep_awake,
                     "keep_awake_active": st.keep_awake.is_active(),
@@ -608,7 +606,6 @@ pub fn build_router(state: AppState) -> Router {
                     }
                     disk_cfg.monitor_name = next_monitor;
                 }
-                disk_cfg.default_language = req.default_language;
                 if req.complete_onboarding {
                     disk_cfg.onboarded = true;
                 }
