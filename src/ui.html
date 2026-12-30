@@ -1374,7 +1374,7 @@
       const r = await fetch('/api/conversations');
       if (!r.ok) return;
       conversations = (await r.json()).filter((c) => !c.archived);
-      const chats = conversations.filter((c) => (c.kind || 'chat') !== 'voice');
+      const chats = conversations.filter((c) => (c.kind || 'chat') === 'chat');
       if (selectId) {
         currentConvId = selectId;
       } else if (!currentConvId || !conversations.some(c => c.id === currentConvId)) {
