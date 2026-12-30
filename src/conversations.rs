@@ -1,6 +1,6 @@
 use crate::config::home_dir;
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -21,7 +21,9 @@ pub struct Conversation {
     pub id: String,
     pub title: String,
     #[serde(default = "default_kind")]
-    pub kind: String, // "chat" | "voice"
+    pub kind: String, // "chat" | "voice" | "external"
+    #[serde(default)]
+    pub platform: Option<String>, // e.g. Some("telegram") for external conversations
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
@@ -38,6 +40,7 @@ pub struct ConversationMeta {
     pub id: String,
     pub title: String,
     pub kind: String,
+    pub platform: Option<String>,
     pub updated_at: DateTime<Utc>,
     pub turn_count: usize,
     pub user_turns: usize,
@@ -92,6 +95,7 @@ pub fn list_conversations() -> Result<Vec<ConversationMeta>> {
                     id: c.id,
                     title: c.title,
                     kind: c.kind,
+                    platform: c.platform,
                     updated_at: c.updated_at,
                     turn_count: c.turns.len(),
                     user_turns,
@@ -132,6 +136,7 @@ pub fn create_conversation(
         id: id.clone(),
         title: title.unwrap_or(default_title).to_string(),
         kind: norm_kind.to_string(),
+        platform: None,
         created_at: now,
         updated_at: now,
         archived: false,
@@ -147,7 +152,18 @@ pub fn load_conversation(id: &str) -> Result<Conversation> {
     let path = conv_path(id)?;
     if !path.exists() {
         let now = Utc::now();
-        let kind = if id.starts_with("voice-") { "voice" } else { "chat" };
+        let kind = if id.starts_with("voice-") {
+            "voice"
+        } else if id.starts_with("ext-") {
+            "external"
+        } else {
+            "chat"
+        };
+        let platform = if id.starts_with("ext-") {
+            id.split('-').nth(1).map(String::from)
+        } else {
+            None
+        };
         let conv = Conversation {
             id: id.to_string(),
             title: if kind == "voice" {
@@ -156,6 +172,7 @@ pub fn load_conversation(id: &str) -> Result<Conversation> {
                 "New conversation".to_string()
             },
             kind: kind.to_string(),
+            platform,
             created_at: now,
             updated_at: now,
             archived: false,
@@ -174,6 +191,51 @@ pub fn save_conversation(conv: &Conversation) -> Result<()> {
     let path = conv_path(&conv.id)?;
     fs::write(path, serde_json::to_string_pretty(conv)?)?;
     Ok(())
+}
+
+/// Returns today's day-based External Conversation for an integration (e.g. `telegram`, `whatsapp`).
+pub fn get_or_create_daily_external(platform: &str) -> Result<Conversation> {
+    let plat = platform.trim().to_lowercase();
+    let local_now = Local::now();
+    let date_slug = local_now.format("%Y-%m-%d").to_string();
+    let id = format!("ext-{plat}-{date_slug}");
+    let path = conv_path(&id)?;
+    if path.exists() {
+        let mut conv = load_conversation(&id)?;
+        if conv.kind != "external" || conv.platform.is_none() {
+            conv.kind = "external".to_string();
+            conv.platform = Some(plat);
+            let _ = save_conversation(&conv);
+        }
+        return Ok(conv);
+    }
+    let now = Utc::now();
+    let conv = Conversation {
+        id,
+        title: local_now.format("%b %-d, %Y").to_string(),
+        kind: "external".to_string(),
+        platform: Some(plat),
+        created_at: now,
+        updated_at: now,
+        archived: false,
+        search_summary: None,
+        summarized_turn_count: 0,
+        turns: Vec::new(),
+    };
+    save_conversation(&conv)?;
+    Ok(conv)
+}
+
+pub fn append_turn(id: &str, role: &str, content: &str) -> Result<Conversation> {
+    let mut conv = load_conversation(id)?;
+    conv.turns.push(SavedTurn {
+        role: role.to_string(),
+        content: content.to_string(),
+        timestamp: Utc::now(),
+    });
+    conv.updated_at = Utc::now();
+    save_conversation(&conv)?;
+    Ok(conv)
 }
 
 pub fn append_exchange(id: &str, user_msg: &str, assistant_msg: &str) -> Result<Conversation> {

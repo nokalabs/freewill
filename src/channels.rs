@@ -1,5 +1,5 @@
 use crate::agents::AgentRegistry;
-use crate::config::{load_config, load_memory_bundle, save_config, Config, TelegramConfig};
+use crate::config::{load_config, load_memory_bundle, save_config, Config};
 use crate::conversations;
 use crate::engine::{AgentSession, GatePolicy, StreamEvent, DEFAULT_SYSTEM_PROMPT};
 use crate::gatekeeper::ApprovalHub;
@@ -257,6 +257,7 @@ pub fn build_router(state: AppState) -> Router {
                                 id: c.id,
                                 title: c.title,
                                 kind: c.kind,
+                                platform: c.platform,
                                 updated_at: c.updated_at,
                                 turn_count: c.turns.len(),
                                 user_turns: 0,
@@ -325,6 +326,14 @@ pub fn build_router(state: AppState) -> Router {
                 let dl_status = st.voice.download_progress().await;
                 let voice_ready = !vst.voice_id.trim().is_empty() && is_voice_installed(&vst.voice_id);
 
+                let best_voice = if st.system.supports(12, 3, true).0 {
+                    "aria_en_hq"
+                } else if st.system.supports(8, 2, true).0 {
+                    "aria_en"
+                } else {
+                    "maya_lite"
+                };
+
                 let voices: Vec<Value> = VOICE_CATALOG
                     .iter()
                     .map(|v| {
@@ -349,6 +358,7 @@ pub fn build_router(state: AppState) -> Router {
                             "min_ram_gb": v.min_ram_gb,
                             "installed": installed,
                             "downloading": is_downloading,
+                            "recommended": v.id == best_voice,
                             "supported": supported,
                             "disabled_reason": reason,
                         })
@@ -425,12 +435,13 @@ pub fn build_router(state: AppState) -> Router {
                     .unwrap_or("")
                     .to_string();
 
-                let best_offline = OFFLINE_MODEL_CATALOG
-                    .iter()
-                    .rev()
-                    .find(|m| st.system.supports(m.min_ram_gb, m.min_disk_gb, false).0)
-                    .map(|m| m.id)
-                    .unwrap_or("qwen3-vl:2b");
+                let best_offline = if st.system.ram_gb >= 24 && st.system.supports(16, 8, false).0 {
+                    "qwen3-vl:8b"
+                } else if st.system.supports(12, 5, false).0 {
+                    "qwen3-vl:4b"
+                } else {
+                    "qwen3-vl:2b"
+                };
 
                 let models: Vec<Value> = OFFLINE_MODEL_CATALOG
                     .iter()
@@ -1311,136 +1322,4 @@ fn configure_aiplug_provider(cfg: &Config, provider: &str, api_key: &str, model:
         let _ = run_aiplug_cli(cfg, &["transport", "use", slug, "--yes"]);
     }
     json!({ "ok": true, "message": "Saved" })
-}
-
-pub async fn run_telegram_loop(
-    tg: TelegramConfig,
-    agent: SharedAgent,
-    approvals: ApprovalHub,
-    voice: VoiceEngine,
-) -> Result<()> {
-    let Some(token) = tg.bot_token else {
-        return Ok(());
-    };
-    let http = reqwest::Client::new();
-    let base = format!("https://api.telegram.org/bot{token}");
-    let mut offset: i64 = 0;
-
-    loop {
-        let url = format!("{base}/getUpdates?timeout=25&offset={offset}");
-        let Ok(resp) = http.get(&url).send().await else {
-            sleep(Duration::from_secs(5)).await;
-            continue;
-        };
-        let Ok(body) = resp.json::<Value>().await else {
-            sleep(Duration::from_secs(5)).await;
-            continue;
-        };
-
-        if let Some(items) = body.get("result").and_then(|r| r.as_array()) {
-            for item in items {
-                if let Some(uid) = item.get("update_id").and_then(|u| u.as_i64()) {
-                    offset = uid + 1;
-                }
-                let Some(msg) = item.get("message") else { continue };
-                let Some(chat_id) = msg.pointer("/chat/id").and_then(|c| c.as_i64()) else {
-                    continue;
-                };
-                if let Some(allowed) = tg.allowed_chat_id {
-                    if chat_id != allowed {
-                        continue;
-                    }
-                }
-
-                let mut input = msg.get("text").and_then(|t| t.as_str()).map(String::from);
-
-                if let Some(ref txt) = input {
-                    let cmd = txt.trim();
-                    if cmd == "/approve" || cmd == "/deny" {
-                        let ok = cmd == "/approve";
-                        let note = match approvals.resolve_latest(ok).await {
-                            Some(id) => format!(
-                                "Request #{id}: {}",
-                                if ok { "allowed" } else { "denied" }
-                            ),
-                            None => "No pending permission request.".to_string(),
-                        };
-                        let _ = send_tg(&http, &base, chat_id, &note).await;
-                        continue;
-                    }
-                }
-
-                if input.is_none() {
-                    if let Some(file_id) = msg.pointer("/voice/file_id").and_then(|f| f.as_str()) {
-                        if let Ok(bytes) = download_telegram_file(&http, &token, file_id).await {
-                            let fallback = {
-                                let guard = agent.lock().await;
-                                guard.client().clone()
-                            };
-                            if let Ok(t) = voice.transcribe(bytes, "voice.ogg", &fallback).await {
-                                if !t.is_empty() {
-                                    input = Some(t);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if let Some(prompt) = input {
-                    let agent_clone = Arc::clone(&agent);
-                    let approvals_clone = approvals.clone();
-                    let http_clone = http.clone();
-                    let base_clone = base.clone();
-                    tokio::spawn(async move {
-                        let policy = GatePolicy::AsyncQueue(approvals_clone);
-                        let reply = {
-                            let mut guard = agent_clone.lock().await;
-                            guard
-                                .turn(&prompt, &policy, false)
-                                .await
-                                .unwrap_or_else(|e| format!("Error: {e}"))
-                        };
-                        let _ = send_tg(&http_clone, &base_clone, chat_id, &reply).await;
-                    });
-                }
-            }
-        }
-    }
-}
-
-async fn send_tg(http: &reqwest::Client, base: &str, chat_id: i64, text: &str) -> Result<()> {
-    let _ = http
-        .post(format!("{base}/sendMessage"))
-        .json(&json!({ "chat_id": chat_id, "text": text }))
-        .send()
-        .await?;
-    Ok(())
-}
-
-async fn download_telegram_file(
-    http: &reqwest::Client,
-    token: &str,
-    file_id: &str,
-) -> Result<Vec<u8>> {
-    let meta: Value = http
-        .get(format!(
-            "https://api.telegram.org/bot{token}/getFile?file_id={file_id}"
-        ))
-        .send()
-        .await?
-        .json()
-        .await?;
-    let file_path = meta
-        .pointer("/result/file_path")
-        .and_then(|p| p.as_str())
-        .unwrap_or_default();
-    let bytes = http
-        .get(format!(
-            "https://api.telegram.org/file/bot{token}/{file_path}"
-        ))
-        .send()
-        .await?
-        .bytes()
-        .await?;
-    Ok(bytes.to_vec())
 }

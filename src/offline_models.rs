@@ -14,6 +14,7 @@ pub struct OfflineModelPreset {
     pub id: &'static str,
     pub label: &'static str,
     pub size_label: &'static str,
+    pub expected_mb: u64,
     pub min_ram_gb: u64,
     pub min_disk_gb: u64,
     pub traits: &'static str,
@@ -27,6 +28,7 @@ pub const OFFLINE_MODEL_CATALOG: &[OfflineModelPreset] = &[
         id: "qwen3-vl:2b",
         label: "Qwen3-VL 2B Fast",
         size_label: "~1.9 GB",
+        expected_mb: 1900,
         min_ram_gb: 8,
         min_disk_gb: 3,
         traits: "Ultra-fast local screen vision, typing, and quick device actions.",
@@ -36,6 +38,7 @@ pub const OFFLINE_MODEL_CATALOG: &[OfflineModelPreset] = &[
         id: "qwen3-vl:4b",
         label: "Qwen3-VL 4B Balanced",
         size_label: "~3.3 GB",
+        expected_mb: 3300,
         min_ram_gb: 12,
         min_disk_gb: 5,
         traits: "Sweet spot for local speed, accurate screen reading, and tool calling.",
@@ -45,6 +48,7 @@ pub const OFFLINE_MODEL_CATALOG: &[OfflineModelPreset] = &[
         id: "qwen3-vl:8b",
         label: "Qwen3-VL 8B Pro",
         size_label: "~6.2 GB",
+        expected_mb: 6200,
         min_ram_gb: 16,
         min_disk_gb: 8,
         traits: "Strongest local multimodal reasoning, coding, and complex screen tasks.",
@@ -267,6 +271,15 @@ pub fn start_model_pull<F>(
             }
         };
 
+        // Track every blob layer by digest (Ollama pulls vision projector + model weights separately),
+        // summing across all layers with an expected total floor so the MB counter never shrinks or jumps.
+        let expected_bytes: u64 = OFFLINE_MODEL_CATALOG
+            .iter()
+            .find(|m| m.id == model_id)
+            .map(|m| m.expected_mb * 1024 * 1024)
+            .unwrap_or(0);
+        let mut layers: std::collections::HashMap<String, (u64, u64)> = std::collections::HashMap::new();
+
         let mut buf = String::new();
         while let Ok(Some(chunk)) = resp.chunk().await {
             buf.push_str(&String::from_utf8_lossy(&chunk));
@@ -286,14 +299,28 @@ pub fn start_model_pull<F>(
                     let status_txt = val.get("status").and_then(|s| s.as_str()).unwrap_or("Downloading");
                     let completed = val.get("completed").and_then(|v| v.as_u64()).unwrap_or(0);
                     let total = val.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let mut st = status_lock.write().await;
+                    let digest = val
+                        .get("digest")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or("main")
+                        .to_string();
                     if total > 0 {
-                        let pct = (((completed as f64 / total as f64) * 95.0) as u8).clamp(4, 98);
-                        st.percent = pct;
+                        let entry = layers.entry(digest).or_insert((0, total));
+                        entry.0 = entry.0.max(completed);
+                        entry.1 = entry.1.max(total);
+                    }
+                    let sum_completed: u64 = layers.values().map(|(c, _)| *c).sum();
+                    let sum_total: u64 = layers.values().map(|(_, t)| *t).sum::<u64>().max(expected_bytes);
+
+                    let mut st = status_lock.write().await;
+                    if sum_total > 0 && sum_completed > 0 {
+                        let pct = (((sum_completed as f64 / sum_total as f64) * 95.0) as u8).clamp(4, 98);
+                        st.percent = st.percent.max(pct);
                         st.detail = format!(
-                            "Downloading {model_id} — {} / {} MB ({pct}%)",
-                            completed / (1024 * 1024),
-                            total / (1024 * 1024)
+                            "Downloading {model_id} — {} / {} MB ({}%)",
+                            sum_completed / (1024 * 1024),
+                            sum_total / (1024 * 1024),
+                            st.percent
                         );
                     } else {
                         st.detail = format!("{model_id}: {status_txt}");

@@ -582,6 +582,24 @@ impl VoiceEngine {
         Ok(Some(id))
     }
 
+    pub async fn is_ready(&self) -> bool {
+        let st = self.settings.read().await;
+        !st.voice_id.trim().is_empty() && is_voice_installed(&st.voice_id)
+    }
+
+    pub async fn synthesize_to_ogg_opus(&self, text: &str) -> Result<Vec<u8>> {
+        let Some(chunk_id) = self.synthesize_chunk(text).await? else {
+            bail!("Voice synthesis produced no audio (check active voice model)");
+        };
+        let wav = self
+            .read_chunk_bytes(chunk_id)
+            .await
+            .context("Could not read synthesized WAV chunk")?;
+        tokio::task::spawn_blocking(move || convert_wav_to_ogg_opus(&wav))
+            .await
+            .context("Audio encode task failed")?
+    }
+
     pub async fn read_chunk_bytes(&self, id: u64) -> Option<Vec<u8>> {
         let path = {
             let map = self.audio_chunks.lock().await;
@@ -944,7 +962,12 @@ impl VoiceEngine {
         let wav_bytes = if filename.ends_with(".wav") {
             audio_bytes.clone()
         } else {
-            convert_to_wav_16k(&audio_bytes).unwrap_or_else(|_| audio_bytes.clone())
+            let raw = audio_bytes.clone();
+            tokio::task::spawn_blocking(move || convert_to_wav_16k(&raw))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_else(|| audio_bytes.clone())
         };
 
         // Run pure-Rust RNNoise neural denoiser + frame-level speech VAD (~2ms) before Whisper:
@@ -1197,8 +1220,51 @@ fn clean_for_speech(s: &str, engine: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ").trim().to_string()
 }
 
+fn discover_ffmpeg() -> String {
+    for p in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"] {
+        if Path::new(p).exists() {
+            return p.to_string();
+        }
+    }
+    "ffmpeg".to_string()
+}
+
+fn convert_wav_to_ogg_opus(wav: &[u8]) -> Result<Vec<u8>> {
+    let mut child = Command::new(discover_ffmpeg())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            "pipe:0",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "32k",
+            "-vbr",
+            "on",
+            "-application",
+            "voip",
+            "-f",
+            "ogg",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(wav)?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() || out.stdout.is_empty() {
+        bail!("ffmpeg opus encoding failed");
+    }
+    Ok(out.stdout)
+}
+
 fn convert_to_wav_16k(input: &[u8]) -> Result<Vec<u8>> {
-    let mut child = Command::new("ffmpeg")
+    let mut child = Command::new(discover_ffmpeg())
         .args([
             "-hide_banner",
             "-loglevel",

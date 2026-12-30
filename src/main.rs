@@ -10,6 +10,7 @@ mod mcp;
 mod memory;
 mod offline_models;
 mod pulse;
+mod telegram;
 mod tools;
 mod voice;
 
@@ -192,7 +193,6 @@ async fn main() -> Result<()> {
             let cfg = config::load_config()?;
             let system = SystemProfile::detect();
             let addr = bind.unwrap_or_else(|| cfg.bind_addr.clone());
-            let tg_cfg = cfg.telegram.clone();
             let tick_secs = cfg.schedule_interval_secs;
 
             let voice = VoiceEngine::from_config(&cfg);
@@ -252,13 +252,14 @@ async fn main() -> Result<()> {
                 }
             });
 
-            if tg_cfg.bot_token.is_some() {
-                let tg_agent = Arc::clone(&shared);
+            // Always run the isolated Telegram loop — hot-connects automatically when Bot Token is saved.
+            {
+                let tg_cfg_lock = Arc::clone(&cfg_lock);
+                let tg_agents = agents.clone();
                 let tg_approvals = approvals.clone();
                 let tg_voice = voice.clone();
                 tokio::spawn(async move {
-                    let _ =
-                        channels::run_telegram_loop(tg_cfg, tg_agent, tg_approvals, tg_voice).await;
+                    telegram::run_telegram_loop(tg_cfg_lock, tg_agents, tg_approvals, tg_voice).await;
                 });
             }
 

@@ -43,8 +43,7 @@ final class NativeScreenBridge {
             let path = reqLine.count > 1 ? String(reqLine[1]) : "/"
             let bodyStr = parts.count > 1 ? parts.dropFirst().joined(separator: "\r\n\r\n") : ""
 
-            self.route(method: method, path: path, body: bodyStr) { status, contentType, respBody in
-                let payload = respBody.data(using: .utf8) ?? Data()
+            self.route(method: method, path: path, body: bodyStr) { status, contentType, payload in
                 let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
                 var full = Data(header.utf8)
                 full.append(payload)
@@ -59,8 +58,11 @@ final class NativeScreenBridge {
         method: String,
         path: String,
         body: String,
-        reply: @escaping (String, String, String) -> Void
+        replyData: @escaping (String, String, Data) -> Void
     ) {
+        let reply: (String, String, String) -> Void = { status, ct, text in
+            replyData(status, ct, text.data(using: .utf8) ?? Data())
+        }
         if path == "/status" {
             let ax = isAccessibilityTrusted(prompt: false)
             let sr = CGPreflightScreenCaptureAccess()
@@ -92,6 +94,17 @@ final class NativeScreenBridge {
         if path == "/screen-elements" {
             captureAndRunOCR { ok, text in
                 reply(ok ? "200 OK" : "403 Forbidden", "text/plain; charset=utf-8", text)
+            }
+            return
+        }
+
+        if path == "/screenshot" {
+            captureScreenshotPNG { pngData in
+                guard let png = pngData else {
+                    reply("403 Forbidden", "text/plain", "Screen Recording permission required")
+                    return
+                }
+                replyData("200 OK", "image/png", png)
             }
             return
         }
@@ -151,6 +164,36 @@ final class NativeScreenBridge {
             usleep(delay)
         }
         CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    private func captureScreenshotPNG(completion: @escaping (Data?) -> Void) {
+        if !CGPreflightScreenCaptureAccess() {
+            completion(nil)
+            return
+        }
+        if #available(macOS 14.0, *) {
+            SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, error in
+                guard error == nil, let display = content?.displays.first else {
+                    completion(nil)
+                    return
+                }
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                let config = SCStreamConfiguration()
+                config.width = max(1, Int(display.frame.width))
+                config.height = max(1, Int(display.frame.height))
+                config.showsCursor = true
+                SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { cgImage, capErr in
+                    guard capErr == nil, let img = cgImage else {
+                        completion(nil)
+                        return
+                    }
+                    let rep = NSBitmapImageRep(cgImage: img)
+                    completion(rep.representation(using: .png, properties: [:]))
+                }
+            }
+        } else {
+            completion(nil)
+        }
     }
 
     private func captureAndRunOCR(completion: @escaping (Bool, String) -> Void) {

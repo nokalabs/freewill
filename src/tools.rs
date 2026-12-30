@@ -5,6 +5,8 @@ use crate::engine::{check_gate, is_safe_command, truncate, GatePolicy};
 use crate::gatekeeper::PermissionGroup;
 use crate::memory;
 use crate::pulse::{self, PulseJob, PulseSchedule};
+use crate::telegram;
+use crate::voice::VoiceEngine;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -138,6 +140,42 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
         name: "remove_pulse",
         scope: ToolScope::MonitorOnly,
         summary: "Remove a Pulse schedule by ID",
+    },
+    // Native Telegram capabilities (Monitor-only)
+    ToolCatalogEntry {
+        name: "telegram_send_voice",
+        scope: ToolScope::MonitorOnly,
+        summary: "Synthesize speech with Monitor's local voice and send a playable voice note on Telegram",
+    },
+    ToolCatalogEntry {
+        name: "telegram_send_file",
+        scope: ToolScope::MonitorOnly,
+        summary: "Send any local file, photo, audio, or video from the user's Mac to Telegram",
+    },
+    ToolCatalogEntry {
+        name: "telegram_send_screenshot",
+        scope: ToolScope::MonitorOnly,
+        summary: "Capture a fresh live screenshot of the user's Mac and send it as a photo on Telegram",
+    },
+    ToolCatalogEntry {
+        name: "telegram_send_poll",
+        scope: ToolScope::MonitorOnly,
+        summary: "Create and send an interactive poll on Telegram",
+    },
+    ToolCatalogEntry {
+        name: "telegram_react",
+        scope: ToolScope::MonitorOnly,
+        summary: "React to the latest Telegram message with an emoji (e.g. 👍, 🔥, ❤️, 😂, 👀)",
+    },
+    ToolCatalogEntry {
+        name: "telegram_send_location",
+        scope: ToolScope::MonitorOnly,
+        summary: "Send a map location pin (or the Mac's current approximate location) on Telegram",
+    },
+    ToolCatalogEntry {
+        name: "telegram_send_message",
+        scope: ToolScope::MonitorOnly,
+        summary: "Send a proactive text message (with emojis) to the user on Telegram",
     },
     // Shared tools (available on demand to both Monitor and background agents)
     ToolCatalogEntry {
@@ -338,6 +376,13 @@ pub fn definition_by_name(name: &str) -> Option<Value> {
         "schedule_pulse" => Some(def_schedule_pulse()),
         "list_pulse" => Some(def_list_pulse()),
         "remove_pulse" => Some(def_remove_pulse()),
+        "telegram_send_voice" => Some(def_telegram_send_voice()),
+        "telegram_send_file" => Some(def_telegram_send_file()),
+        "telegram_send_screenshot" => Some(def_telegram_send_screenshot()),
+        "telegram_send_poll" => Some(def_telegram_send_poll()),
+        "telegram_react" => Some(def_telegram_react()),
+        "telegram_send_location" => Some(def_telegram_send_location()),
+        "telegram_send_message" => Some(def_telegram_send_message()),
         _ => None,
     }
 }
@@ -377,6 +422,7 @@ pub async fn execute_tool(
     gate: &GatePolicy,
     cfg: &Config,
     agents: &AgentRegistry,
+    voice: &VoiceEngine,
     active_conv_id: Option<&str>,
 ) -> String {
     match name {
@@ -689,6 +735,46 @@ pub async fn execute_tool(
                 Ok(false) => format!("Pulse job `{id}` not found"),
                 Err(e) => format!("Error: {e}"),
             }
+        }
+        "telegram_send_voice" => {
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let caption = args.get("caption").and_then(|v| v.as_str());
+            telegram::tool_send_voice(cfg, voice, text, caption).await
+        }
+        "telegram_send_file" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let caption = args.get("caption").and_then(|v| v.as_str());
+            telegram::tool_send_file(cfg, path, caption).await
+        }
+        "telegram_send_screenshot" => {
+            let caption = args.get("caption").and_then(|v| v.as_str());
+            telegram::tool_send_screenshot(cfg, caption).await
+        }
+        "telegram_send_poll" => {
+            let question = args.get("question").and_then(|v| v.as_str()).unwrap_or("");
+            let options: Vec<String> = args
+                .get("options")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let is_anonymous = args.get("is_anonymous").and_then(|v| v.as_bool()).unwrap_or(false);
+            let allows_multiple = args.get("allows_multiple_answers").and_then(|v| v.as_bool()).unwrap_or(false);
+            telegram::tool_send_poll(cfg, question, &options, is_anonymous, allows_multiple).await
+        }
+        "telegram_react" => {
+            let emoji = args.get("emoji").and_then(|v| v.as_str()).unwrap_or("");
+            let mid = args.get("message_id").and_then(|v| v.as_i64());
+            telegram::tool_react(cfg, emoji, mid).await
+        }
+        "telegram_send_location" => {
+            let lat = args.get("latitude").and_then(|v| v.as_f64());
+            let lon = args.get("longitude").and_then(|v| v.as_f64());
+            let title = args.get("title").and_then(|v| v.as_str());
+            telegram::tool_send_location(cfg, lat, lon, title).await
+        }
+        "telegram_send_message" => {
+            let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            telegram::tool_send_message(cfg, text).await
         }
         _ => format!("Unknown tool: {name}"),
     }
@@ -1758,6 +1844,110 @@ fn def_remove_pulse() -> Value {
             "type": "object",
             "properties": { "id": { "type": "string" } },
             "required": ["id"]
+        }
+    })
+}
+
+fn def_telegram_send_voice() -> Value {
+    json!({
+        "name": "telegram_send_voice",
+        "description": "Speak text using Monitor's local voice and send it as a playable Telegram voice note.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "description": "Natural spoken message to synthesize into a voice note" },
+                "caption": { "type": "string", "description": "Optional short caption under the voice note" }
+            },
+            "required": ["text"]
+        }
+    })
+}
+
+fn def_telegram_send_file() -> Value {
+    json!({
+        "name": "telegram_send_file",
+        "description": "Send any local file, image, audio, or video from the Mac to Telegram.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Absolute or ~/ path to the file on the Mac" },
+                "caption": { "type": "string", "description": "Optional caption" }
+            },
+            "required": ["path"]
+        }
+    })
+}
+
+fn def_telegram_send_screenshot() -> Value {
+    json!({
+        "name": "telegram_send_screenshot",
+        "description": "Capture a fresh live screenshot of the Mac screen and send it to Telegram as a photo.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "caption": { "type": "string", "description": "Optional caption" }
+            }
+        }
+    })
+}
+
+fn def_telegram_send_poll() -> Value {
+    json!({
+        "name": "telegram_send_poll",
+        "description": "Send an interactive poll on Telegram.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": { "type": "string" },
+                "options": { "type": "array", "items": { "type": "string" }, "description": "2 to 10 poll choices" },
+                "is_anonymous": { "type": "boolean" },
+                "allows_multiple_answers": { "type": "boolean" }
+            },
+            "required": ["question", "options"]
+        }
+    })
+}
+
+fn def_telegram_react() -> Value {
+    json!({
+        "name": "telegram_react",
+        "description": "React to the latest Telegram message with a Telegram reaction emoji (e.g. 👍, 🔥, ❤️, 😂, 👀, 🎉).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "emoji": { "type": "string" },
+                "message_id": { "type": "integer", "description": "Optional specific message_id (defaults to latest incoming message)" }
+            },
+            "required": ["emoji"]
+        }
+    })
+}
+
+fn def_telegram_send_location() -> Value {
+    json!({
+        "name": "telegram_send_location",
+        "description": "Send a Telegram map location pin. Omit latitude/longitude to send the Mac's current approximate location.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "latitude": { "type": "number" },
+                "longitude": { "type": "number" },
+                "title": { "type": "string", "description": "Optional venue/place title" }
+            }
+        }
+    })
+}
+
+fn def_telegram_send_message() -> Value {
+    json!({
+        "name": "telegram_send_message",
+        "description": "Send a proactive text message (emojis supported) to the user on Telegram.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string" }
+            },
+            "required": ["text"]
         }
     })
 }

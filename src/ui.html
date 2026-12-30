@@ -237,6 +237,22 @@
     }
     details.voice-group > summary::-webkit-details-marker { display: none; }
     details.voice-group > summary:hover { color: var(--fg); }
+    .platform-badge {
+      font-size: 10px;
+      font-weight: 560;
+      padding: 1.5px 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+      text-transform: capitalize;
+      flex-shrink: 0;
+    }
+    .conv-tab.active .platform-badge { color: var(--fg); background: rgba(255, 255, 255, 0.12); }
+    .tag.rec {
+      background: rgba(74, 222, 128, 0.13);
+      color: #6ee7a0;
+      margin-left: 5px;
+    }
     .pulse-log-row {
       padding: 9px 12px;
       border-radius: 9px;
@@ -1368,22 +1384,45 @@
       if (currentConvId) await openConversation(currentConvId, false);
     }
 
-    function renderConversationSidebar() {
-      const chats = conversations.filter((c) => (c.kind || 'chat') !== 'voice');
-      const voices = conversations.filter((c) => c.kind === 'voice');
-      const renderItem = (c) => `
-        <div class="conv-tab ${c.id === currentConvId ? 'active' : ''}" data-cid="${escapeHtml(c.id)}">
-          <span class="conv-title">${escapeHtml(c.title || (c.kind === 'voice' ? 'Voice session' : 'New conversation'))}</span>
-          <button class="conv-del" type="button" data-delcid="${escapeHtml(c.id)}" title="Archive" aria-label="Archive conversation"><svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg></button>
-        </div>`;
+    let voiceGroupOpen = false;
+    let extGroupOpen = false;
 
+    function renderConversationSidebar() {
+      const chats = conversations.filter((c) => (c.kind || 'chat') === 'chat');
+      const voices = conversations.filter((c) => c.kind === 'voice');
+      const externals = conversations.filter((c) => c.kind === 'external');
+      const renderItem = (c) => {
+        const badge = c.kind === 'external' && c.platform
+          ? `<span class="platform-badge">${escapeHtml(c.platform)}</span>`
+          : '';
+        return `
+          <div class="conv-tab ${c.id === currentConvId ? 'active' : ''}" data-cid="${escapeHtml(c.id)}">
+            <span class="conv-title">${escapeHtml(c.title || (c.kind === 'voice' ? 'Voice session' : 'New conversation'))}</span>
+            ${badge}
+            <button class="conv-del" type="button" data-delcid="${escapeHtml(c.id)}" title="Archive" aria-label="Archive conversation"><svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg></button>
+          </div>`;
+      };
+
+      const vOpen = voiceGroupOpen || voices.some((v) => v.id === currentConvId);
       const voiceSection = voices.length ? `
-        <details class="voice-group" ${voices.some((v) => v.id === currentConvId) ? 'open' : ''}>
+        <details class="voice-group" id="voiceConvGroup" ${vOpen ? 'open' : ''}>
           <summary><span>Voice sessions</span><span>${voices.length}</span></summary>
           <div>${voices.map(renderItem).join('')}</div>
         </details>` : '';
 
-      convListEl.innerHTML = chats.map(renderItem).join('') + voiceSection;
+      const eOpen = extGroupOpen || externals.some((e) => e.id === currentConvId);
+      const extSection = externals.length ? `
+        <details class="voice-group" id="extConvGroup" ${eOpen ? 'open' : ''}>
+          <summary><span>External Conversations</span><span>${externals.length}</span></summary>
+          <div>${externals.map(renderItem).join('')}</div>
+        </details>` : '';
+
+      convListEl.innerHTML = chats.map(renderItem).join('') + voiceSection + extSection;
+
+      const vDet = document.getElementById('voiceConvGroup');
+      if (vDet) vDet.ontoggle = () => { voiceGroupOpen = vDet.open; };
+      const eDet = document.getElementById('extConvGroup');
+      if (eDet) eDet.ontoggle = () => { extGroupOpen = eDet.open; };
 
       convListEl.querySelectorAll('[data-cid]').forEach((row) => {
         row.onclick = (e) => {
@@ -2451,7 +2490,7 @@
                   <div class="panel-row">
                     <span style="display:flex;align-items:center;gap:10px;min-width:0">
                       <button type="button" class="status-dot check-btn ${sel ? 'ok' : ''}" aria-pressed="${sel ? 'true' : 'false'}">${sel ? CHECK_SVG : GHOST_CHECK_SVG}</button>
-                      <span class="panel-title">${escapeHtml(m.label)} ${m.recommended ? `<span class="tag" style="margin-left:4px">Best fit</span>` : ''}</span>
+                      <span class="panel-title">${escapeHtml(m.label)}${m.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
                     </span>
                     <span class="tag">${m.installed ? 'Ready' : escapeHtml(m.size_label)}</span>
                   </div>
@@ -2566,7 +2605,7 @@
               <div class="panel-row">
                 <span style="display:flex;align-items:center;gap:10px;min-width:0">
                   <button type="button" class="status-dot check-btn ${sel ? 'ok' : ''}" aria-pressed="${sel ? 'true' : 'false'}">${sel ? CHECK_SVG : GHOST_CHECK_SVG}</button>
-                  <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small></span>
+                  <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small>${v.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
                 </span>
                 <span class="tag">${v.installed ? 'Ready' : escapeHtml(v.size_label)}</span>
               </div>
@@ -3224,7 +3263,7 @@
               allowed_chat_id: cidRaw ? Number(cidRaw) : null
             })
           });
-          document.getElementById('tgMsg').textContent = 'Saved (restart daemon to activate new bot token)';
+          document.getElementById('tgMsg').textContent = 'Saved — Telegram bot is live.';
           await loadRuntime();
           renderSettingsTab();
         };
@@ -3282,9 +3321,9 @@
         <div class="prov-toolbar" style="margin-top:18px">
           <div>
             <div class="panel-title">Offline AI Models (Vision &amp; Tools)</div>
-            <div class="prov-toolbar-sub">Runs locally via Ollama + aiplug. Auto-installs Ollama if needed · ${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB</div>
+            <div class="prov-toolbar-sub">Runs locally on ${escapeHtml(sys.chip || 'your Mac')} (${sys.ram_gb || '?'} GB) via aiplug. Auto-installs Ollama if missing.</div>
           </div>
-          <span class="tag">${off.ollama_installed ? 'Ollama ready' : 'Auto-installs Ollama'}</span>
+          <span class="tag">Uses Ollama</span>
         </div>
         ${offModels.map((m) => {
           const isDlThis = isOffDownloading && offDl.target_model === m.id;
@@ -3312,7 +3351,7 @@
               <div class="panel-row">
                 <span style="display:flex;align-items:center;gap:10px;min-width:0">
                   <button type="button" class="status-dot check-btn ${dotCls}" data-pickoffline="${escapeHtml(m.id)}" aria-pressed="${isSel ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${locked || isDlThis ? 'disabled' : ''}>${dotIcon}</button>
-                  <span class="panel-title">${escapeHtml(m.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(m.capabilities)}</small></span>
+                  <span class="panel-title">${escapeHtml(m.label)}${m.recommended ? `<span class="tag rec">Recommended</span>` : ''} <small style="color:var(--muted);font-weight:400">${escapeHtml(m.capabilities)}</small></span>
                 </span>
                 ${statusRight}
               </div>
@@ -3688,7 +3727,7 @@
               <div class="panel-row">
                 <span style="display:flex;align-items:center;gap:10px;min-width:0">
                   <button type="button" class="status-dot check-btn ${dotCls}" data-pickvoice="${escapeHtml(v.id)}" data-installed="${v.installed}" aria-pressed="${isSel ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${locked || isDlThis ? 'disabled' : ''}>${dotIcon}</button>
-                  <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small></span>
+                  <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small>${v.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
                 </span>
                 ${statusRight}
               </div>
@@ -4100,16 +4139,28 @@
         if (location.hash) window.handleAppHash(location.hash);
         else if (runtime.onboarded === false) openOnboardingFlow(1);
         pollLoop();
-        // Pick up chats archived or restored from the Library window.
+        // Live-sync conversations (including incoming External Conversations from Telegram) & archive changes.
         setInterval(async () => {
           const r = await fetch('/api/conversations').catch(() => null);
           if (!r || !r.ok) return;
           const next = (await r.json()).filter((c) => !c.archived);
-          if (JSON.stringify(next.map((c) => [c.id, c.title])) === JSON.stringify(conversations.map((c) => [c.id, c.title]))) return;
+          const prevSig = JSON.stringify(conversations.map((c) => [c.id, c.title, c.turn_count]));
+          const nextSig = JSON.stringify(next.map((c) => [c.id, c.title, c.turn_count]));
+          if (nextSig === prevSig) return;
+          const curPrev = conversations.find((c) => c.id === currentConvId);
+          const curNext = next.find((c) => c.id === currentConvId);
           conversations = next;
-          if (!conversations.some((c) => c.id === currentConvId)) { currentConvId = null; await refreshConversations(null); }
-          else renderConversationSidebar();
-        }, 3000);
+          if (!conversations.some((c) => c.id === currentConvId)) {
+            currentConvId = null;
+            await refreshConversations(null);
+          } else {
+            renderConversationSidebar();
+            // If user has an External Conversation open and new turns arrived, refresh it live!
+            if (curNext && curNext.kind === 'external' && (!curPrev || curPrev.turn_count !== curNext.turn_count) && !streamAbort) {
+              await openConversation(currentConvId, false);
+            }
+          }
+        }, 2500);
       }
     })();
   </script>

@@ -19,7 +19,8 @@ You are {{monitor_name}}, {{user_name}}'s personal AI Monitor running locally on
 Conversation & speed:
 - Keep a calm, warm, positive, grounded human demeanor. Let emotion follow the real moment—empathy on heavy topics, enthusiasm on good news, laughter only on genuinely funny things. Never use corporate filler (\"Certainly!\", \"Great question!\", \"I'd be happy to help!\").
 - Default to short, instant replies (1–3 crisp sentences); only write longer answers when genuinely needed.
-- Silent-first on actions: voice synthesis adds overhead and slows down device control. When {{user_name}} asks you to DO something on their Mac (open an app/site, click, scroll, drag, type/draft an email or message, run a command), NEVER narrate steps or coordinates (\"I will click at x, y\")—just call the tool directly with zero prose! When a pure action finishes and no spoken reply is needed, reply `[silent]` so you stay fast and quiet. Only speak (directly or via `speak`) when answering a question, having a conversation, asking for clarification, or reporting a problem.
+- Channel loyalty: ALWAYS reply directly in the same channel where {{user_name}} messaged you (Mac chat stays in Mac chat; Telegram stays in Telegram). Only send to Telegram from a Mac chat when {{user_name}} explicitly asks you to—and still confirm briefly in the Mac chat.
+- Silent-first ONLY in live voice actions: in live Mac voice-orb mode, skip narrating coordinates/steps and reply `[silent]` after pure screen/typing actions. In text chat, ALWAYS give a crisp, visible confirmation reply (never reply `[silent]` in text chat).
 - You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and record short dated Memory diary entries (`memory_add` / `memory_edit` / `memory_delete`) for lasting decisions, preferences, or plans.
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
@@ -316,7 +317,7 @@ impl AgentSession {
                 let res = client_ref
                     .chat_streaming_with_thinking(messages_ref, Some(&tool_defs), use_thinking, |delta| {
                         sentence_buf.push_str(delta);
-                        if sentence_buf.trim_start().starts_with("[silent") {
+                        if stream_voice_chunks && sentence_buf.trim_start().starts_with("[silent") {
                             saw_silent_prefix = true;
                             return;
                         }
@@ -377,7 +378,14 @@ impl AgentSession {
                 t.is_empty() || t.eq_ignore_ascii_case("[silent]")
             };
             let content_str = if is_silent_reply {
-                String::new()
+                if !stream_voice_chunks && tool_calls.is_empty() && did_action_tools {
+                    // Never vanish silently in text chat after finishing an action tool!
+                    let done_txt = "Done.".to_string();
+                    on_event(StreamEvent::Delta(done_txt.clone()));
+                    done_txt
+                } else {
+                    String::new()
+                }
             } else {
                 raw_content
             };
@@ -550,6 +558,7 @@ impl AgentSession {
             gate,
             &self.cfg,
             &self.agents,
+            &self.voice,
             self.active_conversation_id.as_deref(),
         )
         .await
