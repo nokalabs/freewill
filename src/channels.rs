@@ -347,6 +347,13 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .route(
+            "/api/remote/reconnect",
+            post(|State(st): State<AppState>| async move {
+                st.remote.reconnect_tunnel().await;
+                Json(st.remote.snapshot().await)
+            }),
+        )
+        .route(
             "/api/remote/unlock",
             post(|State(st): State<AppState>, headers: HeaderMap, Json(req): Json<RemoteUnlockReq>| async move {
                 let ip = remote::client_ip_from_headers(&headers);

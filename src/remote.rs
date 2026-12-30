@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::RwLock;
 
@@ -76,6 +77,7 @@ struct RemoteInner {
     auth: RwLock<AuthState>,
     tunnel_status: RwLock<TunnelStatus>,
     child: StdMutex<Option<Child>>,
+    generation: AtomicU64,
     local_port: u16,
 }
 
@@ -115,6 +117,7 @@ impl RemoteManager {
                     cloudflared_installed: installed,
                 }),
                 child: StdMutex::new(None),
+                generation: AtomicU64::new(0),
                 local_port,
             }),
         };
@@ -281,7 +284,7 @@ impl RemoteManager {
         let mut tunnel = self.inner.tunnel_status.read().await.clone();
         tunnel.cloudflared_installed = discover_cloudflared_bin().is_some();
 
-        let remote_url = if !tunnel.url.is_empty() {
+        let remote_url = if tunnel.state == "running" && !tunnel.url.is_empty() {
             format!("{}/remote", tunnel.url.trim_end_matches('/'))
         } else {
             String::new()
@@ -317,26 +320,32 @@ impl RemoteManager {
     }
 
     pub async fn stop_tunnel(&self) {
-        if let Ok(mut g) = self.inner.child.lock() {
-            if let Some(mut c) = g.take() {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
-        }
+        self.inner.generation.fetch_add(1, Ordering::SeqCst);
+        kill_child_slot(&self.inner.child);
         let mut st = self.inner.tunnel_status.write().await;
         st.state = "stopped".to_string();
         st.url.clear();
         st.detail.clear();
     }
 
+    pub async fn reconnect_tunnel(&self) {
+        self.stop_tunnel().await;
+        if self.inner.cfg.read().await.enabled {
+            self.start_tunnel_async();
+        }
+    }
+
     pub fn start_tunnel_async(&self) {
+        let my_gen = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let inner = Arc::clone(&self.inner);
         tokio::spawn(async move {
+            let is_current = |inn: &Arc<RemoteInner>| -> bool {
+                inn.generation.load(Ordering::SeqCst) == my_gen
+            };
+
+            kill_child_slot(&inner.child);
             {
                 let mut st = inner.tunnel_status.write().await;
-                if st.state == "installing" || st.state == "starting" || st.state == "running" {
-                    return;
-                }
                 st.state = "starting".to_string();
                 st.url.clear();
                 st.detail = "Checking Cloudflare Tunnel runtime…".to_string();
@@ -354,92 +363,304 @@ impl RemoteManager {
                 }
             };
 
-            // If user toggled Remote off while installing, abort cleanly
-            if !inner.cfg.read().await.enabled {
-                let mut st = inner.tunnel_status.write().await;
-                st.state = "stopped".to_string();
-                st.detail.clear();
+            if !is_current(&inner) || !inner.cfg.read().await.enabled {
                 return;
             }
 
-            let Some(cf_bin) = bin else {
+            // Phase 1: Try Cloudflare Quick Tunnel and VERIFY authoritative DNS + HTTPS 200 before marking live!
+            if let Some(cf_bin) = bin {
+                {
+                    let mut st = inner.tunnel_status.write().await;
+                    st.state = "starting".to_string();
+                    st.cloudflared_installed = true;
+                    st.detail = "Opening encrypted Cloudflare HTTPS tunnel…".to_string();
+                }
+
+                let target = format!("http://127.0.0.1:{}", inner.local_port);
+                if let Ok(mut child) = Command::new(&cf_bin)
+                    .args(["tunnel", "--url", &target, "--no-autoupdate"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                {
+                    let stderr = child.stderr.take();
+                    if let Ok(mut g) = inner.child.lock() {
+                        *g = Some(child);
+                    }
+                    let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
+                    let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<()>();
+
+                    if let Some(err_pipe) = stderr {
+                        tokio::task::spawn_blocking(move || {
+                            let reader = BufReader::new(err_pipe);
+                            let mut tx = Some(url_tx);
+                            for line in reader.lines().map_while(Result::ok) {
+                                if tx.is_some() {
+                                    if let Some(url) = extract_trycloudflare_url(&line) {
+                                        if let Some(sender) = tx.take() {
+                                            let _ = sender.send(url);
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = exit_tx.send(());
+                        });
+                    }
+
+                    let cf_url = tokio::time::timeout(std::time::Duration::from_secs(14), url_rx)
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok());
+
+                    if !is_current(&inner) || !inner.cfg.read().await.enabled {
+                        kill_child_slot(&inner.child);
+                        return;
+                    }
+
+                    if let Some(url) = cf_url {
+                        {
+                            let mut st = inner.tunnel_status.write().await;
+                            st.state = "verifying".to_string();
+                            st.detail = "Verifying Cloudflare DNS & HTTPS reachability…".to_string();
+                        }
+
+                        if verify_cloudflare_live(&url, &inner, my_gen).await {
+                            if !is_current(&inner) || !inner.cfg.read().await.enabled {
+                                kill_child_slot(&inner.child);
+                                return;
+                            }
+                            {
+                                let mut st = inner.tunnel_status.write().await;
+                                st.state = "running".to_string();
+                                st.url = url;
+                                st.detail = "Live encrypted HTTPS (Cloudflare)".to_string();
+                            }
+                            // Wait for process exit and auto-reconnect if still enabled
+                            let _ = exit_rx.await;
+                            if is_current(&inner) && inner.cfg.read().await.enabled {
+                                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                if is_current(&inner) && inner.cfg.read().await.enabled {
+                                    let mgr = RemoteManager { inner: Arc::clone(&inner) };
+                                    mgr.start_tunnel_async();
+                                }
+                            }
+                            return;
+                        }
+                    }
+                    // Cloudflare quick-tunnel DNS did not publish (known trycloudflare NXDOMAIN drop) -> clean up & fall back!
+                    kill_child_slot(&inner.child);
+                }
+            }
+
+            if !is_current(&inner) || !inner.cfg.read().await.enabled {
+                return;
+            }
+
+            // Phase 2: Instant zero-signup SSH HTTPS fallback (Pinggy wildcard DNS — resolves in ~2s, zero NXDOMAIN!)
+            {
+                let mut st = inner.tunnel_status.write().await;
+                st.state = "starting".to_string();
+                st.url.clear();
+                st.detail = "Cloudflare DNS delayed — opening instant HTTPS tunnel…".to_string();
+            }
+
+            let forward_spec = format!("0:127.0.0.1:{}", inner.local_port);
+            let ssh_spawn = Command::new("/usr/bin/ssh")
+                .args([
+                    "-p",
+                    "443",
+                    "-o",
+                    "StrictHostKeyChecking=no",
+                    "-o",
+                    "UserKnownHostsFile=/dev/null",
+                    "-o",
+                    "ServerAliveInterval=30",
+                    "-o",
+                    "ServerAliveCountMax=3",
+                    "-o",
+                    "ConnectTimeout=10",
+                    "-o",
+                    "ExitOnForwardFailure=yes",
+                    "-R",
+                    &forward_spec,
+                    "qr@a.pinggy.io",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
+
+            let mut child = match ssh_spawn {
+                Ok(c) => c,
+                Err(e) => {
+                    let mut st = inner.tunnel_status.write().await;
+                    st.state = "error".to_string();
+                    st.detail = format!("Could not open HTTPS tunnel ({e}). Click Reconnect to try again.");
+                    return;
+                }
+            };
+
+            let stdout = child.stdout.take();
+            if let Ok(mut g) = inner.child.lock() {
+                *g = Some(child);
+            }
+
+            let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
+            let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<()>();
+
+            if let Some(out_pipe) = stdout {
+                tokio::task::spawn_blocking(move || {
+                    let reader = BufReader::new(out_pipe);
+                    let mut tx = Some(url_tx);
+                    for line in reader.lines().map_while(Result::ok) {
+                        if tx.is_some() {
+                            if let Some(url) = extract_pinggy_url(&line) {
+                                if let Some(sender) = tx.take() {
+                                    let _ = sender.send(url);
+                                }
+                            }
+                        }
+                    }
+                    let _ = exit_tx.send(());
+                });
+            }
+
+            let pg_url = tokio::time::timeout(std::time::Duration::from_secs(12), url_rx)
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+
+            if !is_current(&inner) || !inner.cfg.read().await.enabled {
+                kill_child_slot(&inner.child);
+                return;
+            }
+
+            let Some(url) = pg_url else {
+                kill_child_slot(&inner.child);
                 let mut st = inner.tunnel_status.write().await;
                 st.state = "error".to_string();
-                st.detail = "Could not install cloudflared automatically. Check your internet connection and toggle again.".to_string();
+                st.detail = "Tunnel did not return a public URL. Check internet and click Reconnect.".to_string();
                 return;
             };
 
             {
                 let mut st = inner.tunnel_status.write().await;
-                st.state = "starting".to_string();
-                st.cloudflared_installed = true;
-                st.detail = "Opening encrypted Cloudflare HTTPS tunnel…".to_string();
+                st.state = "verifying".to_string();
+                st.detail = "Verifying live HTTPS connection…".to_string();
             }
 
-            // Kill any stale child first
-            if let Ok(mut g) = inner.child.lock() {
-                if let Some(mut old) = g.take() {
-                    let _ = old.kill();
-                    let _ = old.wait();
-                }
-            }
-
-            let target = format!("http://127.0.0.1:{}", inner.local_port);
-            let spawned = Command::new(&cf_bin)
-                .args(["tunnel", "--url", &target, "--no-autoupdate"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn();
-
-            let mut child = match spawned {
-                Ok(c) => c,
-                Err(e) => {
-                    let mut st = inner.tunnel_status.write().await;
-                    st.state = "error".to_string();
-                    st.detail = format!("Failed starting cloudflared: {e}");
+            let mut live_ok = false;
+            for _ in 0..4 {
+                if !is_current(&inner) || !inner.cfg.read().await.enabled {
+                    kill_child_slot(&inner.child);
                     return;
                 }
-            };
-
-            let stderr = child.stderr.take();
-            if let Ok(mut g) = inner.child.lock() {
-                *g = Some(child);
+                if probe_remote_https_lock(&url).await {
+                    live_ok = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
             }
 
-            // Read cloudflared stderr on a blocking thread to capture the live `https://*.trycloudflare.com` URL
-            if let Some(err_pipe) = stderr {
-                let inner_bg = Arc::clone(&inner);
-                tokio::task::spawn_blocking(move || {
-                    let reader = BufReader::new(err_pipe);
-                    let mut found_url = false;
-                    for line in reader.lines().map_while(Result::ok) {
-                        if !found_url {
-                            if let Some(url) = extract_trycloudflare_url(&line) {
-                                found_url = true;
-                                let mut st = inner_bg.tunnel_status.blocking_write();
-                                st.state = "running".to_string();
-                                st.url = url;
-                                st.detail = "Live encrypted HTTPS tunnel".to_string();
-                            }
-                        }
-                    }
-                    // Process exited
-                    let enabled = inner_bg.cfg.blocking_read().enabled;
-                    let mut st = inner_bg.tunnel_status.blocking_write();
-                    if enabled && st.state != "stopped" {
-                        st.state = "error".to_string();
-                        if st.url.is_empty() {
-                            st.detail = "Cloudflare tunnel closed before assigning a URL. Toggle off and on to retry.".to_string();
-                        } else {
-                            st.detail = "Tunnel disconnected. Toggle off and on to reconnect.".to_string();
-                        }
-                        st.url.clear();
-                    }
-                });
+            if !live_ok {
+                kill_child_slot(&inner.child);
+                let mut st = inner.tunnel_status.write().await;
+                st.state = "error".to_string();
+                st.detail = "HTTPS reachability check failed. Click Reconnect to try again.".to_string();
+                return;
+            }
+
+            {
+                let mut st = inner.tunnel_status.write().await;
+                st.state = "running".to_string();
+                st.url = url;
+                st.detail = "Live encrypted HTTPS (auto-renews)".to_string();
+            }
+
+            // Monitor tunnel lifecycle — seamlessly auto-reconnect when free window expires or network blips
+            let _ = exit_rx.await;
+            if is_current(&inner) && inner.cfg.read().await.enabled {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                if is_current(&inner) && inner.cfg.read().await.enabled {
+                    let mgr = RemoteManager { inner: Arc::clone(&inner) };
+                    mgr.start_tunnel_async();
+                }
             }
         });
     }
+}
+
+fn kill_child_slot(slot: &StdMutex<Option<Child>>) {
+    if let Ok(mut g) = slot.lock() {
+        if let Some(mut c) = g.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+async fn verify_cloudflare_live(url: &str, inner: &Arc<RemoteInner>, my_gen: u64) -> bool {
+    let host = url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if host.is_empty() {
+        return false;
+    }
+    // Check Cloudflare's authoritative NS first so we never poison the local/ISP DNS cache with NXDOMAIN!
+    for _ in 0..7 {
+        if inner.generation.load(Ordering::SeqCst) != my_gen || !inner.cfg.read().await.enabled {
+            return false;
+        }
+        let h = host.clone();
+        let has_dns = tokio::task::spawn_blocking(move || {
+            Command::new("/usr/bin/dig")
+                .args(["+short", "+time=2", "+tries=1", "@kevin.ns.cloudflare.com", &h])
+                .output()
+                .ok()
+                .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false);
+
+        if has_dns && probe_remote_https_lock(url).await {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    false
+}
+
+async fn probe_remote_https_lock(base_url: &str) -> bool {
+    let target = format!("{}/remote", base_url.trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap_or_default();
+    match client.get(&target).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let body = resp.text().await.unwrap_or_default();
+            body.contains("Unlock Freewill")
+        }
+        _ => false,
+    }
+}
+
+fn extract_pinggy_url(line: &str) -> Option<String> {
+    for tok in line.split_whitespace() {
+        let clean = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, ':' | '/' | '.' | '-'));
+        if clean.starts_with("https://")
+            && (clean.contains(".free.pinggy.net") || clean.contains(".pinggy-free.link"))
+        {
+            return Some(clean.trim_end_matches('/').to_string());
+        }
+    }
+    None
 }
 
 pub fn clamp_rotation_hours(h: u64) -> u64 {

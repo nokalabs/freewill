@@ -3576,7 +3576,7 @@
         return h > 0 ? `${h}h ${m}m` : `${m}m`;
       };
       const tun = r.tunnel || { state: 'stopped', url: '', detail: '' };
-      const tunBusy = tun.state === 'installing' || tun.state === 'starting';
+      const tunBusy = tun.state === 'installing' || tun.state === 'starting' || tun.state === 'verifying';
       const tunLive = tun.state === 'running' && !!r.remote_url;
 
       stBody.innerHTML = `
@@ -3593,7 +3593,10 @@
           <div class="panel-block">
             <div class="panel-row" style="margin-bottom:10px">
               <span class="panel-title">Security Key &amp; QR Pairing</span>
-              <span class="tag">${tunLive ? 'Live HTTPS' : (tunBusy ? 'Connecting…' : escapeHtml(tun.state))}</span>
+              <span style="display:inline-flex;align-items:center;gap:6px">
+                <span class="tag">${tunLive ? 'Live HTTPS' : (tun.state === 'verifying' ? 'Verifying…' : (tunBusy ? 'Connecting…' : escapeHtml(tun.state)))}</span>
+                ${!tunBusy ? `<button id="remReconnectBtn" class="flat-btn" type="button" style="height:26px;padding:0 9px;font-size:11.5px">Reconnect</button>` : ''}
+              </span>
             </div>
             ${tunBusy ? `<div style="font-size:12.5px;color:var(--fg);margin-bottom:10px">${escapeHtml(tun.detail || 'Starting Cloudflare tunnel…')}</div>` : ''}
             ${tun.state === 'error' ? `<div style="font-size:12.5px;color:#f87171;margin-bottom:10px">${escapeHtml(tun.detail || 'Tunnel error')}</div>` : ''}
@@ -3682,6 +3685,12 @@
       if (rotBtn) rotBtn.onclick = async () => {
         rotBtn.disabled = true;
         const next = await fetch('/api/remote/rotate', { method: 'POST' }).then((x) => x.json()).catch(() => null);
+        if (next) { cachedRemoteState = next; renderRemoteTab(false); }
+      };
+      const recBtn = document.getElementById('remReconnectBtn');
+      if (recBtn) recBtn.onclick = async () => {
+        recBtn.disabled = true;
+        const next = await fetch('/api/remote/reconnect', { method: 'POST' }).then((x) => x.json()).catch(() => null);
         if (next) { cachedRemoteState = next; renderRemoteTab(false); }
       };
       const copyBtn = document.getElementById('remCopyBtn');
