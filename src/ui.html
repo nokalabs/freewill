@@ -1287,6 +1287,7 @@
         <button data-sttab="voice" type="button">Voice</button>
         <button data-sttab="permissions" type="button">Permissions</button>
         <button data-sttab="integrations" type="button">Integrations</button>
+        <button data-sttab="remote" type="button">Remote</button>
         <button data-sttab="advanced" type="button">Advanced</button>
       </div>
       <div id="stBody" class="modal-body"></div>
@@ -3120,11 +3121,14 @@
     let cachedAiState = null;
     let cachedOfflineState = null;
     let cachedMacPerms = { accessibility: false, screen_recording: false };
+    let cachedRemoteState = null;
+    let remotePollTimer = null;
 
     function prefetchSettingsCaches() {
       fetch('/api/aiplug/state').then((r) => r.json()).then((d) => { cachedAiState = d; }).catch(() => {});
       fetch('/api/offline-models/state').then((r) => r.json()).then((d) => { cachedOfflineState = d; }).catch(() => {});
       fetch('/api/permissions/mac').then((r) => r.json()).then((d) => { cachedMacPerms = d; }).catch(() => {});
+      fetch('/api/remote/state').then((r) => r.json()).then((d) => { cachedRemoteState = d; }).catch(() => {});
     }
 
     async function openSettingsTab(tabName) {
@@ -3149,7 +3153,7 @@
       if (h === '#library') { openLibraryModal('memory'); return; }
       if (h === '#library-archived') { openLibraryModal('archived'); return; }
       if (h === '#library-pulse') { openLibraryModal('pulse'); return; }
-      const m = /^#settings(?:-(general|ai|voice|permissions|integrations|advanced))?(-open)?$/.exec(h || '');
+      const m = /^#settings(?:-(general|ai|voice|permissions|integrations|remote|advanced))?(-open)?$/.exec(h || '');
       if (!m) return;
       openSettingsTab(m[1] || 'general').then(() => {
         if (m[2]) document.querySelector('#stBody details.provider')?.setAttribute('open', '');
@@ -3190,6 +3194,7 @@
     function stopVoicePoll() {
       if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null; }
       if (offlinePollTimer) { clearInterval(offlinePollTimer); offlinePollTimer = null; }
+      if (remotePollTimer) { clearInterval(remotePollTimer); remotePollTimer = null; }
     }
 
     async function renderSettingsTab(refreshRuntime = true) {
@@ -3295,8 +3300,189 @@
           await loadRuntime();
           renderSettingsTab();
         };
+      } else if (activeStTab === 'remote') {
+        renderRemoteTab(true);
       } else if (activeStTab === 'advanced') {
         renderAdvancedTab();
+      }
+    }
+
+    /* ---------------- Settings: Remote Access (Cloudflare Quick Tunnel + 6-Digit Rotating PIN + QR) ---------------- */
+    async function renderRemoteTab(bgRefresh = true) {
+      stopVoicePoll();
+      let r = cachedRemoteState;
+      if (!r) {
+        r = await fetch('/api/remote/state').then((x) => x.json()).catch(() => null);
+        cachedRemoteState = r;
+      } else if (bgRefresh) {
+        fetch('/api/remote/state').then((x) => x.json()).then((next) => {
+          const changed = !cachedRemoteState
+            || next.pin !== cachedRemoteState.pin
+            || next.tunnel?.state !== cachedRemoteState.tunnel?.state
+            || next.tunnel?.url !== cachedRemoteState.tunnel?.url
+            || next.active_sessions !== cachedRemoteState.active_sessions;
+          cachedRemoteState = next;
+          if (changed && stModal.open && activeStTab === 'remote') renderRemoteTab(false);
+        }).catch(() => {});
+      }
+      if (!r) { stBody.innerHTML = `<div class="panel-block">Could not load Remote state.</div>`; return; }
+
+      const fmtPin = (p) => (p && p.length === 6) ? `${p.slice(0, 3)} ${p.slice(3)}` : (p || '------');
+      const fmtEta = (s) => {
+        if (!s || s <= 0) return 'rotating…';
+        const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+        return h > 0 ? `${h}h ${m}m` : `${m}m`;
+      };
+      const tun = r.tunnel || { state: 'stopped', url: '', detail: '' };
+      const tunBusy = tun.state === 'installing' || tun.state === 'starting';
+      const tunLive = tun.state === 'running' && !!r.remote_url;
+
+      stBody.innerHTML = `
+        <div class="panel-block">
+          <div class="setting-row">
+            <span style="display:flex;align-items:center;gap:10px">
+              <button id="remEnableDot" type="button" class="status-dot check-btn ${r.enabled ? 'ok' : ''}" aria-pressed="${r.enabled ? 'true' : 'false'}" title="Toggle Remote Access">${r.enabled ? CHECK_SVG : GHOST_CHECK_SVG}</button>
+              <div class="setting-text">Enable Mobile Remote (Cloudflare Tunnel)
+                <small>Zero signup. Auto-installs cloudflared and creates a private HTTPS URL protected by a rotating 6-digit key.</small>
+              </div>
+            </span>
+            <input id="remEnableToggle" class="toggle" type="checkbox" role="switch" aria-label="Enable Mobile Remote" ${r.enabled ? 'checked' : ''} />
+          </div>
+        </div>
+
+        ${r.enabled ? `
+          <div class="panel-block">
+            <div class="panel-row" style="margin-bottom:10px">
+              <span class="panel-title">Security Key &amp; QR Pairing</span>
+              <span class="tag">${tunLive ? 'Live HTTPS' : (tunBusy ? 'Connecting…' : escapeHtml(tun.state))}</span>
+            </div>
+            ${tunBusy ? `<div style="font-size:12.5px;color:var(--fg);margin-bottom:10px">${escapeHtml(tun.detail || 'Starting Cloudflare tunnel…')}</div>` : ''}
+            ${tun.state === 'error' ? `<div style="font-size:12.5px;color:#f87171;margin-bottom:10px">${escapeHtml(tun.detail || 'Tunnel error')}</div>` : ''}
+            <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+              ${r.qr_svg ? `<div style="width:136px;height:136px;border-radius:12px;overflow:hidden;background:#fff;padding:6px;flex-shrink:0">${r.qr_svg.replace('<svg ', '<svg style="width:100%;height:100%;display:block" ')}</div>` : ''}
+              <div style="flex:1;min-width:200px">
+                <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px">6-Digit Security Key (rotates in ${fmtEta(r.expires_in_secs)})</div>
+                <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+                  <span id="remPinVal" style="font-family:var(--font-mono);font-size:24px;font-weight:650;letter-spacing:0.12em;color:var(--fg);font-variant-numeric:tabular-nums">${escapeHtml(fmtPin(r.pin))}</span>
+                  <button id="remRotateBtn" class="flat-btn" type="button">Rotate Key</button>
+                </div>
+                <div style="font-size:11.5px;color:var(--muted);margin-bottom:10px">${r.active_sessions || 0} active remote session${r.active_sessions === 1 ? '' : 's'} · 5 wrong tries lock IP 15m</div>
+                ${r.remote_url ? `
+                  <div style="display:flex;gap:6px;align-items:center">
+                    <input id="remUrlIn" class="field" readonly value="${escapeHtml(r.remote_url)}" style="min-height:32px;height:32px;font-family:var(--font-mono);font-size:11px;padding:4px 9px" />
+                    <button id="remCopyBtn" class="flat-btn light" type="button">Copy</button>
+                  </div>` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-block">
+            <div class="panel-row" style="margin-bottom:12px">
+              <div>
+                <div class="panel-title">Key Rotation Cycle</div>
+                <div class="prov-toolbar-sub">Every cycle generates a new random 6-digit key and signs out all remotes.</div>
+              </div>
+              <select id="remRotHours" class="field" style="width:auto;min-width:112px;min-height:34px">
+                <option value="1" ${r.rotation_hours === 1 ? 'selected' : ''}>Every 1 hour</option>
+                <option value="3" ${r.rotation_hours === 3 ? 'selected' : ''}>Every 3 hours</option>
+                <option value="6" ${r.rotation_hours === 6 ? 'selected' : ''}>Every 6 hours</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">Voice Orb &amp; Chat
+                <small>Talk live to Monitor from your phone and send messages.</small>
+              </div>
+              <input id="remCapVoice" class="toggle" type="checkbox" role="switch" ${r.allow_voice_chat ? 'checked' : ''} />
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">Live Mac Screen View
+                <small>View your Mac screen from the Remote Screen tab.</small>
+              </div>
+              <input id="remCapScreen" class="toggle" type="checkbox" role="switch" ${r.allow_screen_view ? 'checked' : ''} />
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">Device &amp; Cursor Control
+                <small>Allow Monitor to click, type, and open apps when commanded remotely.</small>
+              </div>
+              <input id="remCapDevice" class="toggle" type="checkbox" role="switch" ${r.allow_device_control ? 'checked' : ''} />
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">Shell &amp; File Tools
+                <small>Allow Monitor to run terminal commands and edit files from Remote.</small>
+              </div>
+              <input id="remCapShell" class="toggle" type="checkbox" role="switch" ${r.allow_shell_files ? 'checked' : ''} />
+            </div>
+          </div>
+        ` : ''}
+      `;
+
+      const pushCfg = async (patch, rerender) => {
+        const nextReq = {
+          enabled: patch.enabled !== undefined ? patch.enabled : !!r.enabled,
+          rotation_hours: patch.rotation_hours !== undefined ? patch.rotation_hours : (r.rotation_hours || 3),
+          allow_voice_chat: patch.allow_voice_chat !== undefined ? patch.allow_voice_chat : !!r.allow_voice_chat,
+          allow_screen_view: patch.allow_screen_view !== undefined ? patch.allow_screen_view : !!r.allow_screen_view,
+          allow_device_control: patch.allow_device_control !== undefined ? patch.allow_device_control : !!r.allow_device_control,
+          allow_shell_files: patch.allow_shell_files !== undefined ? patch.allow_shell_files : !!r.allow_shell_files
+        };
+        const updated = await fetch('/api/remote/config', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(nextReq)
+        }).then((x) => x.json()).catch(() => null);
+        if (updated) {
+          cachedRemoteState = updated;
+          r = updated;
+          if (rerender) renderRemoteTab(false);
+        }
+      };
+
+      const enTog = document.getElementById('remEnableToggle');
+      const enDot = document.getElementById('remEnableDot');
+      const toggleEnable = (on) => {
+        enTog.checked = on;
+        enDot.classList.toggle('ok', on);
+        enDot.setAttribute('aria-pressed', on ? 'true' : 'false');
+        enDot.innerHTML = on ? CHECK_SVG : GHOST_CHECK_SVG;
+        pushCfg({ enabled: on }, true);
+      };
+      enTog.onchange = (e) => toggleEnable(e.target.checked);
+      enDot.onclick = () => toggleEnable(!r.enabled);
+
+      const rotBtn = document.getElementById('remRotateBtn');
+      if (rotBtn) rotBtn.onclick = async () => {
+        rotBtn.disabled = true;
+        const next = await fetch('/api/remote/rotate', { method: 'POST' }).then((x) => x.json()).catch(() => null);
+        if (next) { cachedRemoteState = next; renderRemoteTab(false); }
+      };
+      const copyBtn = document.getElementById('remCopyBtn');
+      if (copyBtn) copyBtn.onclick = () => {
+        navigator.clipboard?.writeText(r.remote_url).catch(() => {});
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+      };
+      const rotSel = document.getElementById('remRotHours');
+      if (rotSel) rotSel.onchange = () => pushCfg({ rotation_hours: Number(rotSel.value) }, false);
+
+      // In-place fluid toggles (zero DOM tear-down!)
+      const capVoice = document.getElementById('remCapVoice');
+      if (capVoice) capVoice.onchange = () => pushCfg({ allow_voice_chat: capVoice.checked }, false);
+      const capScreen = document.getElementById('remCapScreen');
+      if (capScreen) capScreen.onchange = () => pushCfg({ allow_screen_view: capScreen.checked }, false);
+      const capDevice = document.getElementById('remCapDevice');
+      if (capDevice) capDevice.onchange = () => pushCfg({ allow_device_control: capDevice.checked }, false);
+      const capShell = document.getElementById('remCapShell');
+      if (capShell) capShell.onchange = () => pushCfg({ allow_shell_files: capShell.checked }, false);
+
+      if (r.enabled && (tunBusy || !tunLive)) {
+        remotePollTimer = setInterval(async () => {
+          if (!stModal.open || activeStTab !== 'remote') { stopVoicePoll(); return; }
+          const next = await fetch('/api/remote/state').then((x) => x.json()).catch(() => null);
+          if (!next) return;
+          const changed = next.tunnel?.state !== r.tunnel?.state || next.tunnel?.url !== r.tunnel?.url || next.tunnel?.detail !== r.tunnel?.detail;
+          cachedRemoteState = next;
+          if (changed) renderRemoteTab(false);
+          if (next.tunnel?.state === 'running' || next.tunnel?.state === 'error' || !next.enabled) stopVoicePoll();
+        }, 1200);
       }
     }
 

@@ -10,6 +10,7 @@ mod mcp;
 mod memory;
 mod offline_models;
 mod pulse;
+mod remote;
 mod telegram;
 mod tools;
 mod voice;
@@ -269,6 +270,13 @@ async fn main() -> Result<()> {
                 });
             }
 
+            let local_port = addr
+                .rsplit(':')
+                .next()
+                .and_then(|p| p.parse::<u16>().ok())
+                .unwrap_or(3777);
+            let remote = remote::RemoteManager::new(cfg.remote.clone(), local_port);
+
             let app = channels::build_router(AppState {
                 cfg: cfg_lock,
                 system,
@@ -279,6 +287,7 @@ async fn main() -> Result<()> {
                 keep_awake,
                 pulse_tx: alert_tx,
                 offline_pull: Arc::new(RwLock::new(offline_models::OfflinePullStatus::idle())),
+                remote,
             });
             let listener = tokio::net::TcpListener::bind(&addr).await?;
             println!("Freewill daemon listening on http://{addr}");

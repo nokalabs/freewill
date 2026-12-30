@@ -1,6 +1,6 @@
 use crate::agents::AgentRegistry;
 use crate::aiplug::AiplugClient;
-use crate::config::{load_config, load_memory_bundle, save_config, Config};
+use crate::config::{load_config, load_memory_bundle, save_config, Config, RemoteConfig};
 use crate::conversations;
 use crate::engine::{AgentSession, GatePolicy, StreamEvent, DEFAULT_SYSTEM_PROMPT};
 use crate::gatekeeper::ApprovalHub;
@@ -10,15 +10,18 @@ use crate::offline_models::{
     self, OfflinePullStatus, OFFLINE_MODEL_CATALOG,
 };
 use crate::pulse;
+use crate::remote::{self, RemoteManager, UnlockResult, REMOTE_COOKIE_NAME, REMOTE_LOCK_HTML};
 use crate::tools::{ToolScope, TOOL_CATALOG};
 use crate::voice::{is_voice_installed, VoiceEngine, VOICE_CATALOG};
 use anyhow::Result;
 use axum::{
+    body::Body,
     extract::{Multipart, Path, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Request, StatusCode},
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
-        Html, IntoResponse,
+        Html, IntoResponse, Redirect, Response,
     },
     routing::{delete, get, post},
     Json, Router,
@@ -33,6 +36,8 @@ use tokio::time::{sleep, Duration};
 use tokio_stream::wrappers::ReceiverStream;
 
 const UI_HTML: &str = include_str!("ui.html");
+const REMOTE_UI_HTML: &str = include_str!("remote_ui.html");
+const REMOTE_ICON_SVG: &str = include_str!("../assets/freewill-logo.svg");
 const MARKED_JS: &str = include_str!("vendor_marked.js");
 
 pub type SharedAgent = Arc<Mutex<AgentSession>>;
@@ -97,6 +102,34 @@ pub struct AppState {
     pub keep_awake: KeepAwakeHandle,
     pub pulse_tx: mpsc::Sender<pulse::PulseTrigger>,
     pub offline_pull: Arc<RwLock<OfflinePullStatus>>,
+    pub remote: RemoteManager,
+}
+
+#[derive(Deserialize)]
+struct RemoteUnlockReq {
+    pin: String,
+}
+
+#[derive(Deserialize)]
+struct RemoteConfigReq {
+    enabled: bool,
+    #[serde(default = "default_rot_h")]
+    rotation_hours: u64,
+    #[serde(default = "default_true")]
+    allow_voice_chat: bool,
+    #[serde(default = "default_true")]
+    allow_screen_view: bool,
+    #[serde(default)]
+    allow_device_control: bool,
+    #[serde(default)]
+    allow_shell_files: bool,
+}
+
+fn default_rot_h() -> u64 {
+    3
+}
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -232,6 +265,181 @@ struct SpawnAgentReq {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(|| async { Html(UI_HTML) }))
+        .route("/remote", get(|| async { Html(REMOTE_UI_HTML) }))
+        .route(
+            "/remote/manifest.webmanifest",
+            get(|| async {
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    "application/manifest+json; charset=utf-8".parse().unwrap(),
+                );
+                let manifest = json!({
+                    "name": "Freewill Remote",
+                    "short_name": "Freewill",
+                    "start_url": "/remote",
+                    "scope": "/",
+                    "display": "standalone",
+                    "background_color": "#0a0a0c",
+                    "theme_color": "#0a0a0c",
+                    "icons": [{
+                        "src": "/remote/icon.svg",
+                        "sizes": "any",
+                        "type": "image/svg+xml",
+                        "purpose": "any maskable"
+                    }]
+                });
+                (headers, manifest.to_string())
+            }),
+        )
+        .route(
+            "/remote/icon.svg",
+            get(|| async {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::CONTENT_TYPE, "image/svg+xml".parse().unwrap());
+                (headers, REMOTE_ICON_SVG)
+            }),
+        )
+        .route(
+            "/api/remote/state",
+            get(|State(st): State<AppState>| async move { Json(st.remote.snapshot().await) }),
+        )
+        .route(
+            "/api/remote/config",
+            post(|State(st): State<AppState>, Json(req): Json<RemoteConfigReq>| async move {
+                let next = RemoteConfig {
+                    enabled: req.enabled,
+                    rotation_hours: remote::clamp_rotation_hours(req.rotation_hours),
+                    allow_voice_chat: req.allow_voice_chat,
+                    allow_screen_view: req.allow_screen_view,
+                    allow_device_control: req.allow_device_control,
+                    allow_shell_files: req.allow_shell_files,
+                };
+                let mut disk_cfg = load_config().unwrap_or_default();
+                disk_cfg.remote = next.clone();
+                let _ = save_config(&disk_cfg);
+                {
+                    let mut g = st.cfg.write().await;
+                    g.remote = next.clone();
+                }
+                st.remote.update_config(next).await;
+                Json(st.remote.snapshot().await)
+            }),
+        )
+        .route(
+            "/api/remote/rotate",
+            post(|State(st): State<AppState>| async move {
+                let _ = st.remote.rotate_key_now().await;
+                Json(st.remote.snapshot().await)
+            }),
+        )
+        .route(
+            "/api/remote/unlock",
+            post(|State(st): State<AppState>, headers: HeaderMap, Json(req): Json<RemoteUnlockReq>| async move {
+                let ip = remote::client_ip_from_headers(&headers);
+                match st.remote.unlock_with_pin(&ip, &req.pin).await {
+                    UnlockResult::Ok { token, max_age_secs } => {
+                        let secure_attr = if remote::is_remote_request(&headers) { "; Secure" } else { "" };
+                        let cookie = format!(
+                            "{REMOTE_COOKIE_NAME}={token}; HttpOnly{secure_attr}; SameSite=Strict; Path=/; Max-Age={max_age_secs}"
+                        );
+                        let mut resp_headers = HeaderMap::new();
+                        if let Ok(hv) = cookie.parse() {
+                            resp_headers.insert(header::SET_COOKIE, hv);
+                        }
+                        (StatusCode::OK, resp_headers, Json(json!({ "ok": true }))).into_response()
+                    }
+                    UnlockResult::InvalidPin { remaining_attempts } => (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({
+                            "ok": false,
+                            "error": format!("Invalid key ({remaining_attempts} attempts left).")
+                        })),
+                    )
+                        .into_response(),
+                    UnlockResult::LockedOut { retry_after_secs } => (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({
+                            "ok": false,
+                            "error": format!("Too many attempts. Locked for {} min.", (retry_after_secs + 59) / 60)
+                        })),
+                    )
+                        .into_response(),
+                    UnlockResult::Disabled => (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "ok": false, "error": "Remote access is disabled on this Mac." })),
+                    )
+                        .into_response(),
+                }
+            }),
+        )
+        .route(
+            "/api/remote/logout",
+            post(|State(st): State<AppState>, headers: HeaderMap| async move {
+                if let Some(tok) = remote::extract_cookie(&headers, REMOTE_COOKIE_NAME) {
+                    st.remote.revoke_session(&tok).await;
+                }
+                let mut resp_headers = HeaderMap::new();
+                if let Ok(hv) = format!("{REMOTE_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0").parse() {
+                    resp_headers.insert(header::SET_COOKIE, hv);
+                }
+                (StatusCode::OK, resp_headers, Json(json!({ "ok": true }))).into_response()
+            }),
+        )
+        .route(
+            "/api/remote/capabilities",
+            get(|State(st): State<AppState>| async move {
+                let cfg = st.cfg.read().await.clone();
+                let rcfg = st.remote.config().await;
+                let voice_ready = st.voice.is_ready().await;
+                let expires_in_secs = st.remote.expires_in_secs().await;
+                Json(json!({
+                    "monitor_name": cfg.effective_monitor_name(),
+                    "allow_voice_chat": rcfg.allow_voice_chat,
+                    "allow_screen_view": rcfg.allow_screen_view,
+                    "allow_device_control": rcfg.allow_device_control,
+                    "allow_shell_files": rcfg.allow_shell_files,
+                    "voice_ready": voice_ready,
+                    "expires_in_secs": expires_in_secs,
+                }))
+            }),
+        )
+        .route(
+            "/api/remote/screen",
+            get(|| async move {
+                let http = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(6))
+                    .build()
+                    .unwrap_or_default();
+                let png = match http.get("http://127.0.0.1:3778/screenshot").send().await {
+                    Ok(r) if r.status().is_success() => r.bytes().await.ok().map(|b| b.to_vec()),
+                    _ => None,
+                };
+                let png = match png {
+                    Some(b) if b.len() > 100 => Some(b),
+                    _ => {
+                        let tmp = std::env::temp_dir().join(format!("fw_rem_shot_{}.png", chrono::Utc::now().timestamp_millis()));
+                        let ok = Command::new("/usr/sbin/screencapture")
+                            .args(["-x", "-m", &tmp.to_string_lossy()])
+                            .status()
+                            .map(|s| s.success())
+                            .unwrap_or(false);
+                        let data = if ok { std::fs::read(&tmp).ok() } else { None };
+                        let _ = std::fs::remove_file(&tmp);
+                        data.filter(|b| b.len() > 100)
+                    }
+                };
+                match png {
+                    Some(bytes) => {
+                        let mut headers = HeaderMap::new();
+                        headers.insert(header::CONTENT_TYPE, "image/png".parse().unwrap());
+                        headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+                        (StatusCode::OK, headers, bytes).into_response()
+                    }
+                    None => (StatusCode::SERVICE_UNAVAILABLE, "Screen capture unavailable").into_response(),
+                }
+            }),
+        )
         .route(
             "/vendor/marked.min.js",
             get(|| async {
@@ -1096,9 +1304,18 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/chat/stream",
-            post(|State(st): State<AppState>, Json(req): Json<ChatReq>| async move {
+            post(|State(st): State<AppState>, headers: HeaderMap, Json(req): Json<ChatReq>| async move {
                 let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(128);
-                let policy = GatePolicy::AsyncQueue(st.approvals.clone());
+                let policy = if remote::is_remote_request(&headers) {
+                    let rcfg = st.remote.config().await;
+                    GatePolicy::RemoteScoped {
+                        hub: st.approvals.clone(),
+                        allow_device: rcfg.allow_device_control,
+                        allow_shell_files: rcfg.allow_shell_files,
+                    }
+                } else {
+                    GatePolicy::AsyncQueue(st.approvals.clone())
+                };
                 let agent = Arc::clone(&st.agent);
                 let conv_id = req.conversation_id.clone();
                 let user_msg = req.message.clone();
@@ -1151,7 +1368,77 @@ pub fn build_router(state: AppState) -> Router {
                 Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default())
             }),
         )
+        .layer(middleware::from_fn_with_state(state.clone(), remote_auth_middleware))
         .with_state(state)
+}
+
+/// Hard server-side security gate for every non-localhost request arriving over Cloudflare Tunnel.
+/// Unauthenticated remote visitors receive ONLY the standalone 6-digit PIN Lock Screen HTML
+/// (or 401 JSON on /api/*) — zero app code, conversations, or settings ever leave the Mac.
+async fn remote_auth_middleware(
+    State(st): State<AppState>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    if !remote::is_remote_request(req.headers()) {
+        return next.run(req).await;
+    }
+
+    let path = req.uri().path().to_string();
+
+    if !st.remote.is_enabled().await {
+        return (StatusCode::FORBIDDEN, "Remote access is disabled on this Mac.").into_response();
+    }
+
+    // Only PWA metadata and the unlock endpoint are reachable before PIN authentication
+    if path == "/remote/manifest.webmanifest"
+        || path == "/remote/icon.svg"
+        || path == "/api/remote/unlock"
+    {
+        return next.run(req).await;
+    }
+
+    if !st.remote.verify_session_cookie(req.headers()).await {
+        if path == "/" || path == "/remote" {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            return (StatusCode::OK, headers, Html(REMOTE_LOCK_HTML)).into_response();
+        }
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "locked" }))).into_response();
+    }
+
+    // Authenticated remote visitor: redirect root to the mobile-first /remote PWA
+    if path == "/" {
+        return Redirect::temporary("/remote").into_response();
+    }
+
+    // Hard-block all Mac-local admin/config endpoints from remote browsers
+    if path.starts_with("/api/settings")
+        || path.starts_with("/api/aiplug")
+        || path.starts_with("/api/offline-models")
+        || path.starts_with("/api/permissions")
+        || path.starts_with("/api/memory")
+        || path.starts_with("/api/schedules")
+        || path.starts_with("/api/agents")
+        || path == "/api/remote/state"
+        || path == "/api/remote/config"
+        || path == "/api/remote/rotate"
+        || path == "/api/runtime"
+        || path == "/api/autopilot"
+    {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "Admin endpoint restricted to local Mac" }))).into_response();
+    }
+
+    // Enforce granular remote capabilities server-side
+    let rcfg = st.remote.config().await;
+    if path == "/api/remote/screen" && !rcfg.allow_screen_view {
+        return (StatusCode::FORBIDDEN, "Screen view disabled for Remote").into_response();
+    }
+    if (path == "/api/chat/stream" || path.starts_with("/api/voice/")) && !rcfg.allow_voice_chat {
+        return (StatusCode::FORBIDDEN, "Voice & chat disabled for Remote").into_response();
+    }
+
+    next.run(req).await
 }
 
 /// Strips inline vocal/emotion cues AND any leaked model-internal tool/XML markup from

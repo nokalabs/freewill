@@ -30,7 +30,32 @@ pub struct Config {
     pub whisper_server_bin: Option<String>,
     pub whisper_model_path: Option<String>,
     pub telegram: TelegramConfig,
+    pub remote: RemoteConfig,
     pub mcp_servers: Vec<McpServerConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteConfig {
+    pub enabled: bool,
+    pub rotation_hours: u64, // 1 | 3 | 6
+    pub allow_voice_chat: bool,
+    pub allow_screen_view: bool,
+    pub allow_device_control: bool,
+    pub allow_shell_files: bool,
+}
+
+impl Default for RemoteConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            rotation_hours: 3,
+            allow_voice_chat: true,
+            allow_screen_view: true,
+            allow_device_control: false,
+            allow_shell_files: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -80,6 +105,7 @@ impl Default for Config {
             whisper_server_bin: None,
             whisper_model_path: None,
             telegram: TelegramConfig::default(),
+            remote: RemoteConfig::default(),
             mcp_servers: Vec::new(),
         }
     }

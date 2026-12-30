@@ -64,6 +64,11 @@ const SAFE_PREFIXES: &[&str] = &[
 pub enum GatePolicy {
     CliPrompt,
     AsyncQueue(ApprovalHub),
+    RemoteScoped {
+        hub: ApprovalHub,
+        allow_device: bool,
+        allow_shell_files: bool,
+    },
     TrustedAutopilot,
 }
 
@@ -676,6 +681,24 @@ pub async fn check_gate(
     is_safe: bool,
     gate: &GatePolicy,
 ) -> bool {
+    if let GatePolicy::RemoteScoped {
+        hub,
+        allow_device,
+        allow_shell_files,
+    } = gate
+    {
+        match group {
+            PermissionGroup::Device if !*allow_device => return false,
+            PermissionGroup::Commands | PermissionGroup::Files if !*allow_shell_files => return false,
+            _ => {}
+        }
+        if is_safe {
+            return true;
+        }
+        return hub
+            .request(session_id.unwrap_or("default"), group, action_desc.to_string())
+            .await;
+    }
     if is_safe {
         return true;
     }
@@ -685,6 +708,7 @@ pub async fn check_gate(
             hub.request(session_id.unwrap_or("default"), group, action_desc.to_string())
                 .await
         }
+        GatePolicy::RemoteScoped { .. } => false,
         GatePolicy::CliPrompt => {
             use std::io::{self, Write};
             print!("\n[Permission] Allow {} ({action_desc})? [y/N]: ", group.prompt_label());
