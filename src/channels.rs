@@ -1,4 +1,5 @@
 use crate::agents::AgentRegistry;
+use crate::aiplug::AiplugClient;
 use crate::config::{load_config, load_memory_bundle, save_config, Config};
 use crate::conversations;
 use crate::engine::{AgentSession, GatePolicy, StreamEvent, DEFAULT_SYSTEM_PROMPT};
@@ -316,14 +317,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/runtime",
             get(|State(st): State<AppState>| async move {
                 let cfg = st.cfg.read().await.clone();
-                let client = {
-                    let g = st.agent.lock().await;
-                    g.client().clone()
-                };
-                let aiplug_info = client.runtime_info().await;
+                // NEVER lock `st.agent` here — active LLM/tool turns must never stall the UI or Settings!
+                let client = AiplugClient::from_config(&cfg);
+                let (aiplug_info, vst, dl_status) = tokio::join!(
+                    client.runtime_info(),
+                    st.voice.current_settings(),
+                    st.voice.download_progress(),
+                );
                 let transports = list_aiplug_transports(&cfg);
-                let vst = st.voice.current_settings().await;
-                let dl_status = st.voice.download_progress().await;
                 let voice_ready = !vst.voice_id.trim().is_empty() && is_voice_installed(&vst.voice_id);
 
                 let best_voice = if st.system.supports(12, 3, true).0 {
@@ -531,16 +532,11 @@ pub fn build_router(state: AppState) -> Router {
             "/api/aiplug/state",
             get(|State(st): State<AppState>| async move {
                 let cfg = st.cfg.read().await.clone();
-                let client = {
-                    let g = st.agent.lock().await;
-                    g.client().clone()
-                };
+                // Never lock `st.agent` — read local config + fast gateway ping directly.
+                let client = AiplugClient::from_config(&cfg);
                 let info = client.runtime_info().await;
                 let gateway_ok = info.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                tokio::task::spawn_blocking(move || aiplug_state(&cfg, gateway_ok))
-                    .await
-                    .map(Json)
-                    .unwrap_or_else(|_| Json(json!({ "providers": [] })))
+                Json(aiplug_state(&cfg, gateway_ok))
             }),
         )
         .route(
@@ -1200,7 +1196,35 @@ fn run_aiplug_cli(cfg: &Config, args: &[&str]) -> (bool, String) {
     }
 }
 
+/// Fast sub-millisecond read of `~/.config/aiplug/config.json` (avoids spawning a ~400ms Node VM
+/// on every UI/Settings request); falls back to `aiplug transport list --json` only if missing.
 fn list_aiplug_transports(cfg: &Config) -> Value {
+    if let Some(home) = dirs::home_dir() {
+        let cfg_path = home.join(".config/aiplug/config.json");
+        if let Ok(raw) = std::fs::read_to_string(&cfg_path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                let active_slug = val.get("active").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some(map) = val.get("transports").and_then(|v| v.as_object()) {
+                    let arr: Vec<Value> = map
+                        .iter()
+                        .map(|(name, t)| {
+                            let model = t.get("model").and_then(|v| v.as_str()).unwrap_or("");
+                            let base_url = t.get("baseURL").and_then(|v| v.as_str()).unwrap_or("");
+                            let api_key = t.get("apiKey").and_then(|v| v.as_str()).unwrap_or("");
+                            json!({
+                                "name": name,
+                                "model": model,
+                                "baseURL": base_url,
+                                "apiKey": if api_key.is_empty() { "" } else { "****" },
+                                "active": if name == active_slug { "*" } else { "" },
+                            })
+                        })
+                        .collect();
+                    return Value::Array(arr);
+                }
+            }
+        }
+    }
     let (ok, raw) = run_aiplug_cli(cfg, &["transport", "list", "--json"]);
     if ok {
         serde_json::from_str(&raw).unwrap_or_else(|_| json!([]))

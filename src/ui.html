@@ -3106,14 +3106,30 @@
       }
     }
 
-    /* ---------------- Dedicated Multi-Tab Settings Modal ---------------- */
+    /* ---------------- Dedicated Multi-Tab Settings Modal (Preloaded, 0ms instant render) ---------------- */
+    let cachedAiState = null;
+    let cachedOfflineState = null;
+    let cachedMacPerms = { accessibility: false, screen_recording: false };
+
+    function prefetchSettingsCaches() {
+      fetch('/api/aiplug/state').then((r) => r.json()).then((d) => { cachedAiState = d; }).catch(() => {});
+      fetch('/api/offline-models/state').then((r) => r.json()).then((d) => { cachedOfflineState = d; }).catch(() => {});
+      fetch('/api/permissions/mac').then((r) => r.json()).then((d) => { cachedMacPerms = d; }).catch(() => {});
+    }
+
     async function openSettingsTab(tabName) {
       sidebar.classList.remove('open');
       closeAllModals(stModal);
       activeStTab = tabName || 'general';
       document.querySelectorAll('#stTabs button').forEach(b => b.classList.toggle('active', b.dataset.sttab === activeStTab));
       if (!stModal.open) stModal.showModal();
-      await renderSettingsTab();
+      // Paint immediately from preloaded cache (0ms), then refresh silently in the background!
+      renderSettingsTab(false);
+      loadRuntime().then(() => {
+        if (stModal.open && (activeStTab === 'voice' || activeStTab === 'integrations')) {
+          renderSettingsTab(false);
+        }
+      });
     }
 
     window.handleAppHash = (h) => {
@@ -3166,25 +3182,27 @@
       if (offlinePollTimer) { clearInterval(offlinePollTimer); offlinePollTimer = null; }
     }
 
-    async function renderSettingsTab() {
-      await loadRuntime();
+    async function renderSettingsTab(refreshRuntime = true) {
+      if (refreshRuntime && (!runtime || !runtime.system || !runtime.system.chip)) {
+        await loadRuntime();
+      }
       const sys = runtime.system || {};
 
       if (activeStTab === 'general') {
         stBody.innerHTML = `
           <div class="panel-block">
             <div class="panel-row">
-              <span class="panel-title">Monitor &amp; Profile</span>
+              <span class="panel-title">Profile &amp; Monitor</span>
               <button id="runOnboardingBtn" class="flat-btn" type="button">Restart Onboarding</button>
             </div>
             <div class="field-stack">
               <div class="field-group">
-                <label class="field-label" for="genMonitor">Monitor name (your main AI)</label>
-                <input id="genMonitor" class="field" value="${escapeHtml(monitorName())}" placeholder="e.g. Will" />
-              </div>
-              <div class="field-group">
                 <label class="field-label" for="genName">Your name</label>
                 <input id="genName" class="field" value="${escapeHtml(runtime.user_name || 'Ghazi')}" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="genMonitor">Monitor name (your main AI)</label>
+                <input id="genMonitor" class="field" value="${escapeHtml(monitorName())}" placeholder="e.g. Will" />
               </div>
               <div class="panel-row" style="margin-top:2px">
                 <span id="genSavedMsg" style="font-size:12px"></span>
@@ -3212,7 +3230,7 @@
         };
 
       } else if (activeStTab === 'ai') {
-        await renderAiTab();
+        await renderAiTab(null, true, true);
       } else if (activeStTab === 'voice') {
         renderVoiceTab(sys);
       } else if (activeStTab === 'permissions') {
@@ -3298,13 +3316,35 @@
     const EDIT_SVG = '<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
     let showAddProvider = false;
 
-    async function renderAiTab(preloaded) {
+    async function renderAiTab(preloaded, bgRefresh = false, useCache = false) {
       stopVoicePoll();
-      // Read local cloud & offline model state immediately (zero remote LLM calls on tab open)
-      const [st, off] = await Promise.all([
-        preloaded ? Promise.resolve(preloaded) : fetch('/api/aiplug/state').then((r) => r.json()).catch(() => ({ providers: [] })),
-        fetch('/api/offline-models/state').then((r) => r.json()).catch(() => ({ ollama_installed: false, models: [], download: { state: 'idle' } }))
-      ]);
+      // Paint IMMEDIATELY from preloaded cache (0ms) on tab switch; fetch fresh (~5ms) after mutations.
+      let st = preloaded || (useCache ? cachedAiState : null);
+      let off = useCache ? cachedOfflineState : null;
+      if (!st || !off) {
+        const [stRes, offRes] = await Promise.all([
+          st ? Promise.resolve(st) : fetch('/api/aiplug/state').then((r) => r.json()).catch(() => ({ providers: [] })),
+          off ? Promise.resolve(off) : fetch('/api/offline-models/state').then((r) => r.json()).catch(() => ({ ollama_installed: false, models: [], download: { state: 'idle' } }))
+        ]);
+        st = stRes;
+        off = offRes;
+        cachedAiState = st;
+        cachedOfflineState = off;
+      } else if (bgRefresh) {
+        const prevSig = JSON.stringify([st, off]);
+        Promise.all([
+          fetch('/api/aiplug/state').then((r) => r.json()).catch(() => st),
+          fetch('/api/offline-models/state').then((r) => r.json()).catch(() => off)
+        ]).then(([nextSt, nextOff]) => {
+          cachedAiState = nextSt;
+          cachedOfflineState = nextOff;
+          if (stModal.open && activeStTab === 'ai' && JSON.stringify([nextSt, nextOff]) !== prevSig) {
+            if (!stBody.contains(document.activeElement) || document.activeElement.tagName !== 'INPUT') {
+              renderAiTab(nextSt, false, true);
+            }
+          }
+        });
+      }
       const rawProvs = st.providers || [];
       const working = !!st.working;
       const provs = [...rawProvs].sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
@@ -3830,10 +3870,17 @@
       });
     }
 
-    /* ---------------- Settings: Permissions ---------------- */
-    async function renderPermissionsTab() {
+    /* ---------------- Settings: Permissions (instant render from cache + background refresh) ---------------- */
+    async function renderPermissionsTab(bgRefresh = true) {
       const autoOn = !!runtime.auto_allow;
-      const macPerms = await fetch('/api/permissions/mac').then((r) => r.json()).catch(() => ({ accessibility: false, screen_recording: false }));
+      const macPerms = cachedMacPerms || { accessibility: false, screen_recording: false };
+      if (bgRefresh) {
+        fetch('/api/permissions/mac').then((r) => r.json()).then((next) => {
+          const changed = next.accessibility !== macPerms.accessibility || next.screen_recording !== macPerms.screen_recording;
+          cachedMacPerms = next;
+          if (changed && stModal.open && activeStTab === 'permissions') renderPermissionsTab(false);
+        }).catch(() => {});
+      }
       const axOk = !!macPerms.accessibility;
       const srOk = !!macPerms.screen_recording;
       stBody.innerHTML = `
@@ -4131,13 +4178,18 @@
     }
 
     (async () => {
-      await loadRuntime();
       if (isOnboardingView) {
+        await loadRuntime();
         await startStandaloneOnboarding(initialOnboardingStep);
       } else if (isChatView) {
-        await refreshConversations(null);
-        if (location.hash) window.handleAppHash(location.hash);
-        else if (runtime.onboarded === false) openOnboardingFlow(1);
+        // Load conversations IMMEDIATELY without waiting on runtime/aiplug/ollama!
+        const convPromise = refreshConversations(null);
+        const rtPromise = loadRuntime().then(() => {
+          prefetchSettingsCaches();
+          if (location.hash) window.handleAppHash(location.hash);
+          else if (runtime.onboarded === false) openOnboardingFlow(1);
+        });
+        await Promise.all([convPromise, rtPromise]);
         pollLoop();
         // Live-sync conversations (including incoming External Conversations from Telegram) & archive changes.
         setInterval(async () => {
