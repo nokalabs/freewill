@@ -70,6 +70,7 @@ iconutil -c icns "$ICONSET" -o "$APP_DIR/Resources/AppIcon.icns"
 echo "==> Compiling single unified macOS app ($APP_PATH/Contents/MacOS/freewill)..."
 swiftc -O "$ROOT/macos/FreewillMenuBar.swift" "$ROOT/macos/NativeScreenBridge.swift" \
   -framework AppKit -framework WebKit -framework Carbon -framework Network \
+  -framework Speech -framework AVFoundation \
   -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework CoreGraphics \
   -o "$APP_DIR/MacOS/freewill"
 

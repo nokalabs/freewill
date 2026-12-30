@@ -82,22 +82,6 @@ pub const VOICE_CATALOG: &[VoicePreset] = &[
         requires_apple_silicon: true,
     },
     VoicePreset {
-        id: "arjun_hi",
-        label: "Arjun",
-        engine: "chatterbox_mtl",
-        hf_repo: "mlx-community/chatterbox-4bit",
-        ref_url: "https://storage.googleapis.com/chatterbox-demo-samples/mtl_prompts/hi/hi_prompts1.flac",
-        languages: "Hindi and English",
-        gender: "male",
-        supports_hindi: true,
-        traits: "Male voice. Switches between Hindi (Devanagari) and English mid-conversation.",
-        size_label: "~610 MB (shared with Meera)",
-        expected_mb: 610,
-        min_ram_gb: 8,
-        min_disk_gb: 2,
-        requires_apple_silicon: true,
-    },
-    VoicePreset {
         id: "maya_lite",
         label: "Maya Compact",
         engine: "kokoro_onnx",
@@ -116,9 +100,10 @@ pub const VOICE_CATALOG: &[VoicePreset] = &[
 ];
 
 pub fn preset_by_id(id: &str) -> &'static VoicePreset {
+    let normalized = if id == "arjun_hi" { "meera_hi" } else { id };
     VOICE_CATALOG
         .iter()
-        .find(|v| v.id == id)
+        .find(|v| v.id == normalized)
         .unwrap_or(&VOICE_CATALOG[0])
 }
 

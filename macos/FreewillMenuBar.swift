@@ -1,5 +1,7 @@
 import AppKit
+import AVFoundation
 import Carbon
+import Speech
 import WebKit
 
 private weak var globalAppDelegate: AppDelegate?
@@ -36,6 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var hudFadedByHover = false
     private var hudVoiceActive = false
     private let screenBridge = NativeScreenBridge()
+    private let wakeListener = NativeWakeWordListener()
+    private var wakeSyncTimer: Timer?
+    private var wakeEnabled = true
+    private var wakeVoiceReady = false
 
     private let baseURL = "http://127.0.0.1:3777"
 
@@ -50,9 +56,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         setupStatusItem()
         setupFloatingWaveHUD()
         registerGlobalHotKey()
+
+        wakeListener.onWakeDetected = { [weak self] in
+            DispatchQueue.main.async {
+                self?.handleWakeTriggered()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.syncWakeConfigFromDaemon()
+        }
+        wakeSyncTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: true) { [weak self] _ in
+            self?.syncWakeConfigFromDaemon()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        wakeSyncTimer?.invalidate()
+        wakeListener.stop()
         screenBridge.stop()
         mouseTimer?.invalidate()
         if let hk = hotKeyRef {
@@ -267,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     private func showFloatingWave(resumeConvId: String = "") {
+        wakeListener.pause()
         if let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
             let panelW = hudPanel.frame.width
             hudPanel.setFrameOrigin(NSPoint(x: screenFrame.maxX - panelW - 20, y: screenFrame.minY + 20))
@@ -296,6 +317,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             hudFadedByHover = false
             hudPanel.ignoresMouseEvents = false
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            self?.refreshWakeListenerState()
+        }
+    }
+
+    private func handleWakeTriggered() {
+        guard !hudVoiceActive else { return }
+        if wakeVoiceReady {
+            showFloatingWave()
+        } else {
+            showFullWindow(hash: "#settings-voice")
+        }
+    }
+
+    private func refreshWakeListenerState() {
+        if wakeEnabled && wakeVoiceReady && !hudVoiceActive {
+            wakeListener.startIfNeeded()
+        } else {
+            wakeListener.pause()
+        }
+    }
+
+    private func syncWakeConfigFromDaemon() {
+        guard let url = URL(string: "\(baseURL)/api/runtime") else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.5
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let self = self,
+                  let data = data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            let enabled = (obj["wake_enabled"] as? Bool) ?? true
+            let voiceReady = (obj["voice_ready"] as? Bool) ?? false
+            let phrase = (obj["wake_phrase"] as? String) ?? "hey will"
+            let monitor = (obj["monitor_name"] as? String) ?? "Will"
+            DispatchQueue.main.async {
+                self.wakeEnabled = enabled
+                self.wakeVoiceReady = voiceReady
+                self.wakeListener.updatePhrases(wakePhrase: phrase, monitorName: monitor)
+                self.refreshWakeListenerState()
+            }
+        }.resume()
     }
 
     /// Single-orb voice controller & standalone window bridge.
@@ -335,6 +397,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 }
             } else if action == "hud-stop" {
                 self.hideFloatingWave()
+            } else if action == "wake-sync" {
+                self.syncWakeConfigFromDaemon()
             } else if action.hasPrefix("hud-start") {
                 self.hudVoiceActive = true
                 self.mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(true);", completionHandler: nil)
@@ -583,6 +647,209 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         } else {
             decisionHandler(.prompt)
         }
+    }
+}
+
+/// Native on-device macOS wake-word listener ("Hey Will" / Monitor name).
+/// Runs via Apple Speech.framework + AVAudioEngine in the background, pauses whenever
+/// the floating Monitor orb owns the microphone, and recycles cleanly before the 60s task limit.
+final class NativeWakeWordListener {
+    var onWakeDetected: (() -> Void)?
+
+    private let queue = DispatchQueue(label: "com.nokalabs.freewill.wake", qos: .utility)
+    private var recognizer: SFSpeechRecognizer?
+    private var audioEngine: AVAudioEngine?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var recycleTimer: DispatchSourceTimer?
+    private var isRunning = false
+    private var isPaused = true
+    private var permissionRequested = false
+    private var lastTrigger = Date.distantPast
+    private var phrases: [String] = ["hey will", "hey freewill", "freewill"]
+
+    func updatePhrases(wakePhrase: String, monitorName: String) {
+        queue.async { [weak self] in
+            var list: [String] = []
+            let wp = wakePhrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let mn = monitorName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !wp.isEmpty { list.append(wp) }
+            if !mn.isEmpty {
+                list.append("hey \(mn)")
+                if mn.count >= 3 { list.append(mn) }
+            }
+            list.append("hey freewill")
+            list.append("freewill")
+            self?.phrases = Array(Set(list))
+        }
+    }
+
+    func startIfNeeded() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.isPaused = false
+            if self.isRunning { return }
+            self.ensurePermissionsAndStart()
+        }
+    }
+
+    func pause() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.isPaused = true
+            self.teardownEngine()
+        }
+    }
+
+    func stop() {
+        pause()
+    }
+
+    private func ensurePermissionsAndStart() {
+        let speechStatus = SFSpeechRecognizer.authorizationStatus()
+        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+
+        if speechStatus == .authorized && micStatus == .authorized {
+            beginRecognitionSession()
+            return
+        }
+        if speechStatus == .denied || speechStatus == .restricted || micStatus == .denied || micStatus == .restricted {
+            return
+        }
+        if permissionRequested { return }
+        permissionRequested = true
+
+        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+            guard status == .authorized else { return }
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                guard granted else { return }
+                self?.queue.async {
+                    guard let self = self, !self.isPaused, !self.isRunning else { return }
+                    self.beginRecognitionSession()
+                }
+            }
+        }
+    }
+
+    private func beginRecognitionSession() {
+        teardownEngine()
+        guard !isPaused else { return }
+
+        let rec = SFSpeechRecognizer(locale: Locale(identifier: "en-US")) ?? SFSpeechRecognizer()
+        guard let recognizer = rec, recognizer.isAvailable else {
+            scheduleRestart(delay: 5.0)
+            return
+        }
+        self.recognizer = recognizer
+
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition {
+            req.requiresOnDeviceRecognition = true
+        }
+        self.request = req
+
+        let engine = AVAudioEngine()
+        let inputNode = engine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0 && format.channelCount > 0 else {
+            scheduleRestart(delay: 3.0)
+            return
+        }
+
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak req] buffer, _ in
+            req?.append(buffer)
+        }
+
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            scheduleRestart(delay: 3.0)
+            return
+        }
+
+        self.audioEngine = engine
+        self.isRunning = true
+
+        self.task = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            guard let self = self else { return }
+            self.queue.async {
+                guard !self.isPaused else { return }
+                if let result = result {
+                    let transcript = result.bestTranscription.formattedString.lowercased()
+                    if self.matchesWake(transcript) {
+                        let now = Date()
+                        if now.timeIntervalSince(self.lastTrigger) > 3.0 {
+                            self.lastTrigger = now
+                            self.isPaused = true
+                            self.teardownEngine()
+                            self.onWakeDetected?()
+                            return
+                        }
+                    }
+                    if result.isFinal {
+                        self.scheduleRestart(delay: 0.4)
+                        return
+                    }
+                }
+                if error != nil {
+                    self.scheduleRestart(delay: 1.5)
+                }
+            }
+        }
+
+        // Apple speech sessions time out around 60s; recycle cleanly every 45s.
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 45.0)
+        timer.setEventHandler { [weak self] in
+            guard let self = self, !self.isPaused else { return }
+            self.beginRecognitionSession()
+        }
+        timer.resume()
+        self.recycleTimer = timer
+    }
+
+    private func matchesWake(_ text: String) -> Bool {
+        let cleaned = text.replacingOccurrences(of: "[^a-z0-9 ]", with: " ", options: .regularExpression)
+        let padded = " \(cleaned) "
+        for p in phrases {
+            let norm = p.replacingOccurrences(of: "[^a-z0-9 ]", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+            guard !norm.isEmpty else { continue }
+            if padded.contains(" \(norm) ") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func scheduleRestart(delay: TimeInterval) {
+        teardownEngine()
+        guard !isPaused else { return }
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self, !self.isPaused, !self.isRunning else { return }
+            self.beginRecognitionSession()
+        }
+    }
+
+    private func teardownEngine() {
+        recycleTimer?.cancel()
+        recycleTimer = nil
+        task?.cancel()
+        task = nil
+        request?.endAudio()
+        request = nil
+        if let engine = audioEngine {
+            if engine.isRunning {
+                engine.stop()
+            }
+            engine.inputNode.removeTap(onBus: 0)
+        }
+        audioEngine = nil
+        isRunning = false
     }
 }
 

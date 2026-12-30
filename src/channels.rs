@@ -244,6 +244,8 @@ struct VoiceSettingsReq {
     tts_speed: f32,
     wake_phrase: String,
     #[serde(default)]
+    wake_enabled: Option<bool>,
+    #[serde(default)]
     download_assets: bool,
     #[serde(default)]
     download_only: bool,
@@ -598,6 +600,7 @@ pub fn build_router(state: AppState) -> Router {
                     "onboarded": cfg.onboarded,
                     "user_name": cfg.user_name,
                     "monitor_name": cfg.effective_monitor_name(),
+                    "wake_enabled": cfg.wake_enabled,
                     "wake_phrase": cfg.wake_phrase,
                     "keep_awake": cfg.keep_awake,
                     "keep_awake_active": st.keep_awake.is_active(),
@@ -618,6 +621,10 @@ pub fn build_router(state: AppState) -> Router {
                     "telegram_configured": cfg.telegram.bot_token.is_some(),
                     "telegram_chat_id": cfg.telegram.allowed_chat_id,
                     "mcp_count": cfg.mcp_servers.len(),
+                    "mcp_servers": cfg.mcp_servers.iter().map(|m| json!({
+                        "name": m.name,
+                        "command": m.command,
+                    })).collect::<Vec<_>>(),
                 }))
             }),
         )
@@ -854,8 +861,11 @@ pub fn build_router(state: AppState) -> Router {
                 let already_installed = target_id.is_empty() || is_voice_installed(&target_id);
                 let speed = req.tts_speed.clamp(0.7, 1.4);
 
-                // Always persist wake phrase / speed immediately.
+                // Always persist wake phrase / wake enabled / speed immediately.
                 disk_cfg.tts_speed = speed;
+                if let Some(we) = req.wake_enabled {
+                    disk_cfg.wake_enabled = we;
+                }
                 if !req.wake_phrase.trim().is_empty() {
                     disk_cfg.wake_phrase = req.wake_phrase.trim().to_lowercase();
                 }
@@ -1399,7 +1409,7 @@ async fn remote_auth_middleware(
     }
 
     if !st.remote.verify_session_cookie(req.headers()).await {
-        if path == "/" || path == "/remote" {
+        if !path.starts_with("/api/") {
             let mut headers = HeaderMap::new();
             headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
             return (StatusCode::OK, headers, Html(REMOTE_LOCK_HTML)).into_response();
@@ -1407,26 +1417,36 @@ async fn remote_auth_middleware(
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "locked" }))).into_response();
     }
 
-    // Authenticated remote visitor: redirect root to the mobile-first /remote PWA
-    if path == "/" {
+    // Strict allowlist for authenticated remote visitors:
+    // ONLY the minimal mobile `/remote` UI and its scoped APIs are reachable.
+    // Full desktop UI (`/`), Settings, Library, Active Agents, Memory, Pulse, and MCP are NEVER served.
+    if !path.starts_with("/api/") {
+        if path == "/remote" || path == "/vendor/marked.min.js" {
+            return next.run(req).await;
+        }
         return Redirect::temporary("/remote").into_response();
     }
 
-    // Hard-block all Mac-local admin/config endpoints from remote browsers
-    if path.starts_with("/api/settings")
-        || path.starts_with("/api/aiplug")
-        || path.starts_with("/api/offline-models")
-        || path.starts_with("/api/permissions")
-        || path.starts_with("/api/memory")
-        || path.starts_with("/api/schedules")
-        || path.starts_with("/api/agents")
-        || path == "/api/remote/state"
-        || path == "/api/remote/config"
-        || path == "/api/remote/rotate"
-        || path == "/api/runtime"
-        || path == "/api/autopilot"
-    {
-        return (StatusCode::FORBIDDEN, Json(json!({ "error": "Admin endpoint restricted to local Mac" }))).into_response();
+    let method = req.method().clone();
+    let is_conv_route = path == "/api/conversations"
+        || (path.starts_with("/api/conversations/")
+            && !path["/api/conversations/".len()..].contains('/'));
+    let is_approval_route = path == "/api/approvals" || path.starts_with("/api/approvals/");
+    let api_allowed = path == "/api/remote/capabilities"
+        || path == "/api/remote/logout"
+        || path == "/api/remote/screen"
+        || path == "/api/chat/stream"
+        || path == "/api/voice/transcribe"
+        || path == "/api/voice/speak"
+        || (is_conv_route && (method == axum::http::Method::GET || method == axum::http::Method::POST))
+        || is_approval_route;
+
+    if !api_allowed {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Restricted to local Mac" })),
+        )
+            .into_response();
     }
 
     // Enforce granular remote capabilities server-side

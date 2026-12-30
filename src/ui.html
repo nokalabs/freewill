@@ -533,7 +533,7 @@
         scale: 0.975;
       }
     }
-    .modal-shell:focus { outline: none; }
+    .modal-shell:focus, .st-layout:focus { outline: none; }
     dialog.modal::backdrop {
       background: rgba(0, 0, 0, 0);
       transition: background 220ms var(--ease-fluid), display 220ms allow-discrete, overlay 220ms allow-discrete;
@@ -573,6 +573,102 @@
     .tab-strip button:hover { color: var(--fg); }
     .tab-strip button:active { scale: 0.97; }
     .tab-strip button.active { background: #272730; color: var(--fg); }
+
+    /* Dedicated 2-Column Settings Modal (Left Sidebar Navigation + Right Content Body) */
+    dialog.modal.settings-modal {
+      width: min(800px, 94vw);
+      height: min(616px, 86vh);
+      padding: 8px;
+      overflow: hidden;
+    }
+    .st-layout {
+      height: 100%;
+      display: flex;
+      gap: 6px;
+      min-height: 0;
+    }
+    .st-sidebar {
+      width: 188px;
+      flex-shrink: 0;
+      background: #141419;
+      border-radius: 10px;
+      padding: 14px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .st-sidebar h2 {
+      margin: 0 0 2px 10px;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: var(--fg);
+    }
+    .st-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      overflow-y: auto;
+    }
+    .st-nav button {
+      width: 100%;
+      height: 34px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 530;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      text-align: left;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 180ms var(--ease-fluid), color 180ms var(--ease-fluid), scale 140ms var(--ease-fluid);
+    }
+    .st-nav button .svg-icon { width: 15px; height: 15px; opacity: 0.78; flex-shrink: 0; }
+    .st-nav button:hover { background: rgba(255, 255, 255, 0.045); color: var(--fg); }
+    .st-nav button:active { scale: 0.98; }
+    .st-nav button.active { background: #23232c; color: var(--fg); }
+    .st-nav button.active .svg-icon { opacity: 1; }
+    .st-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .st-main-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 15px 18px 10px 22px;
+      flex-shrink: 0;
+    }
+    .st-main-head h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.018em;
+      color: var(--fg);
+    }
+    .settings-modal .modal-body {
+      padding: 4px 20px 22px 22px;
+    }
+    @media (max-width: 640px) {
+      .st-layout { flex-direction: column; }
+      .st-sidebar {
+        width: 100%;
+        border-right: 0;
+        border-bottom: 1px solid var(--divider);
+        padding: 12px 12px 10px;
+        gap: 8px;
+      }
+      .st-nav { flex-direction: row; overflow-x: auto; gap: 4px; }
+      .st-nav button { width: auto; flex-shrink: 0; }
+    }
 
     .modal-body { flex: 1; overflow-y: auto; padding-right: 2px; font-size: 13px; color: var(--muted); }
     .panel-block { padding: 13px 14px; border-radius: 11px; background: var(--surface); margin-bottom: 10px; }
@@ -1272,25 +1368,51 @@
     </div>
   </dialog>
 
-  <!-- Dedicated Multi-Tab Settings Modal (General · AI Provider · Voice · Permissions · Integrations) -->
-  <dialog id="settingsModal" class="modal" aria-labelledby="stTitle">
-    <div class="modal-shell" tabindex="-1" autofocus>
-      <div class="modal-head">
+  <!-- Dedicated 2-Column Settings Modal (Left Sidebar Navigation + Right Content Body) -->
+  <dialog id="settingsModal" class="modal settings-modal" aria-labelledby="stTitle">
+    <div class="st-layout" tabindex="-1" autofocus>
+      <aside class="st-sidebar" aria-label="Settings sections">
         <h2 id="stTitle">Settings</h2>
-        <button id="stCloseBtn" class="icon-btn" type="button" aria-label="Close settings">
-          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
-        </button>
+        <nav class="st-nav" id="stTabs">
+          <button data-sttab="general" class="active" type="button">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+            <span>General</span>
+          </button>
+          <button data-sttab="ai" type="button">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3"/><path d="M12 18v3"/><path d="m4.93 4.93 2.12 2.12"/><path d="m16.95 16.95 2.12 2.12"/><path d="M3 12h3"/><path d="M18 12h3"/><path d="m4.93 19.07 2.12-2.12"/><path d="m16.95 7.05 2.12-2.12"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>AI Provider</span>
+          </button>
+          <button data-sttab="voice" type="button">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
+            <span>Voice</span>
+          </button>
+          <button data-sttab="permissions" type="button">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v6c0 5 3.5 8 7 9 3.5-1 7-4 7-9V6l-7-3Z"/></svg>
+            <span>Permissions</span>
+          </button>
+          <button data-sttab="integrations" type="button">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <span>Integrations</span>
+          </button>
+          <button data-sttab="remote" type="button">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>
+            <span>Remote</span>
+          </button>
+          <button data-sttab="advanced" type="button">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="10" cy="18" r="2"/></svg>
+            <span>Advanced</span>
+          </button>
+        </nav>
+      </aside>
+      <div class="st-main">
+        <div class="st-main-head">
+          <h3 id="stSectionTitle">General</h3>
+          <button id="stCloseBtn" class="icon-btn" type="button" aria-label="Close settings">
+            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div id="stBody" class="modal-body"></div>
       </div>
-      <div class="tab-strip" id="stTabs">
-        <button data-sttab="general" class="active" type="button">General</button>
-        <button data-sttab="ai" type="button">AI Provider</button>
-        <button data-sttab="voice" type="button">Voice</button>
-        <button data-sttab="permissions" type="button">Permissions</button>
-        <button data-sttab="integrations" type="button">Integrations</button>
-        <button data-sttab="remote" type="button">Remote</button>
-        <button data-sttab="advanced" type="button">Advanced</button>
-      </div>
-      <div id="stBody" class="modal-body"></div>
     </div>
   </dialog>
 
@@ -2255,6 +2377,23 @@
           openSettingsTab('voice');
           return;
         }
+        if (window.webkit?.messageHandlers?.freewillVoice) {
+          const next = !runtime.wake_enabled;
+          runtime.wake_enabled = next;
+          wakeBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
+          await fetch('/api/settings/voice', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              voice_id: runtime.voice_id || '',
+              tts_speed: runtime.tts_speed || 1.0,
+              wake_phrase: runtime.wake_phrase || ('hey ' + monitorName().toLowerCase()),
+              wake_enabled: next,
+              download_assets: false
+            })
+          });
+          try { window.webkit.messageHandlers.freewillVoice.postMessage('wake-sync'); } catch (_) {}
+          return;
+        }
         if (wakeStandby) {
           wakeStandby = false;
           wakeBtn.setAttribute('aria-pressed', 'false');
@@ -2494,22 +2633,92 @@
           tabCloud.classList.toggle('active', obState.aiTab === 'cloud');
 
           if (obState.aiTab === 'offline') {
+            const offDl = obState.offlineData?.download || { state: 'idle', percent: 0, detail: '', target_model: '' };
+            const isOffDl = offDl.state === 'downloading' && !!offDl.target_model;
             aiBody.innerHTML = models.length ? models.map((m) => {
+              const isDlThis = isOffDl && offDl.target_model === m.id;
               const sel = obState.offlineModel === m.id;
+              const dotCls = isDlThis ? 'busy' : (!m.installed ? 'dl-btn' : (sel ? 'ok' : ''));
+              const dotIcon = isDlThis ? SPIN_SVG : (!m.installed ? DOWNLOAD_SVG : (sel ? CHECK_SVG : GHOST_CHECK_SVG));
+              const dotTitle = isDlThis ? 'Downloading…' : (!m.installed ? `Download ${m.label} (${m.size_label})` : (sel ? `${m.label} selected` : `Select ${m.label}`));
               return `
                 <div class="voice-card ${sel ? 'selected' : ''}" style="cursor:pointer" data-ob-off="${escapeHtml(m.id)}">
                   <div class="panel-row">
                     <span style="display:flex;align-items:center;gap:10px;min-width:0">
-                      <button type="button" class="status-dot check-btn ${sel ? 'ok' : ''}" aria-pressed="${sel ? 'true' : 'false'}">${sel ? CHECK_SVG : GHOST_CHECK_SVG}</button>
+                      <button type="button" class="status-dot check-btn ${dotCls}" data-ob-off-dl="${escapeHtml(m.id)}" data-installed="${m.installed ? 'true' : 'false'}" aria-pressed="${sel && m.installed ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${isDlThis ? 'disabled' : ''}>${dotIcon}</button>
                       <span class="panel-title">${escapeHtml(m.label)}${m.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
                     </span>
-                    <span class="tag">${m.installed ? 'Ready' : escapeHtml(m.size_label)}</span>
+                    <span class="tag" data-ob-off-pct="${escapeHtml(m.id)}">${isDlThis ? `Downloading ${offDl.percent || 5}%` : (m.installed ? 'Ready' : escapeHtml(m.size_label))}</span>
                   </div>
-                  <div class="voice-meta" style="margin-left:34px;margin-bottom:0">${escapeHtml(m.traits)}</div>
+                  <div class="voice-meta" style="margin-left:34px;margin-bottom:${isDlThis ? '6px' : '0'}">${escapeHtml(m.traits)}</div>
+                  ${isDlThis ? `
+                    <div style="margin:4px 0 2px 34px">
+                      <div data-ob-off-lbl="${escapeHtml(m.id)}" style="font-size:11.5px;color:var(--fg)">${escapeHtml(offDl.detail || 'Downloading…')}</div>
+                      <div class="progress-track"><div data-ob-off-fill="${escapeHtml(m.id)}" class="progress-fill" style="width:${offDl.percent || 5}%"></div></div>
+                    </div>` : ''}
                 </div>`;
             }).join('') : `<div class="panel-block" style="font-size:12.5px">No offline multimodal models match this Mac's memory — switch to Cloud Provider above.</div>`;
 
-            // Update card selection in-place (zero DOM tear-down)
+            const startObOffPoll = () => {
+              stopVoicePoll();
+              offlinePollTimer = setInterval(async () => {
+                if (obStep !== 3) { stopVoicePoll(); return; }
+                const p = await fetch('/api/offline-models/progress').then((r) => r.json()).catch(() => null);
+                if (!p) return;
+                const mid = p.target_model || '';
+                const lbl = aiBody.querySelector(`[data-ob-off-lbl="${CSS.escape(mid)}"]`);
+                const fill = aiBody.querySelector(`[data-ob-off-fill="${CSS.escape(mid)}"]`);
+                const pct = aiBody.querySelector(`[data-ob-off-pct="${CSS.escape(mid)}"]`);
+                if (lbl) lbl.textContent = p.detail || 'Downloading…';
+                if (fill) fill.style.width = (p.percent || 5) + '%';
+                if (pct) pct.textContent = `Downloading ${p.percent || 5}%`;
+                if (p.state === 'ready' || p.state === 'error' || p.state === 'idle') {
+                  stopVoicePoll();
+                  const fresh = await fetch('/api/offline-models/state').then((r) => r.json()).catch(() => obState.offlineData);
+                  obState.offlineData = fresh;
+                  cachedOfflineState = fresh;
+                  renderOnboardingStep();
+                }
+              }, 700);
+            };
+            if (isOffDl) startObOffPoll();
+
+            aiBody.querySelectorAll('[data-ob-off-dl]').forEach((btn) => {
+              btn.onclick = async (e) => {
+                e.stopPropagation();
+                const mid = btn.dataset.obOffDl;
+                const inst = btn.dataset.installed === 'true';
+                obState.offlineModel = mid;
+                obState.aiDirty = true;
+                if (!inst) {
+                  btn.disabled = true;
+                  btn.classList.remove('dl-btn');
+                  btn.classList.add('busy');
+                  btn.innerHTML = SPIN_SVG;
+                  await fetch('/api/offline-models/select', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ model: mid, download_only: true })
+                  });
+                  const fresh = await fetch('/api/offline-models/state').then((r) => r.json()).catch(() => obState.offlineData);
+                  obState.offlineData = fresh;
+                  cachedOfflineState = fresh;
+                  renderOnboardingStep();
+                } else {
+                  aiBody.querySelectorAll('[data-ob-off]').forEach((c) => {
+                    const isSel = c.dataset.obOff === obState.offlineModel;
+                    c.classList.toggle('selected', isSel);
+                    const dot = c.querySelector('.check-btn');
+                    if (dot && dot.dataset.installed === 'true') {
+                      dot.classList.toggle('ok', isSel);
+                      dot.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+                      dot.innerHTML = isSel ? CHECK_SVG : GHOST_CHECK_SVG;
+                    }
+                  });
+                }
+              };
+            });
+
+            // Clicking card highlights selection in-place while preserving download icon on undownloaded models
             aiBody.querySelectorAll('[data-ob-off]').forEach((card) => {
               card.onclick = () => {
                 obState.offlineModel = card.dataset.obOff;
@@ -2518,7 +2727,7 @@
                   const isSel = c.dataset.obOff === obState.offlineModel;
                   c.classList.toggle('selected', isSel);
                   const dot = c.querySelector('.check-btn');
-                  if (dot) {
+                  if (dot && dot.dataset.installed === 'true') {
                     dot.classList.toggle('ok', isSel);
                     dot.setAttribute('aria-pressed', isSel ? 'true' : 'false');
                     dot.innerHTML = isSel ? CHECK_SVG : GHOST_CHECK_SVG;
@@ -2609,18 +2818,29 @@
 
       } else if (obStep === 4) {
         const voices = (runtime.voices || []).filter((v) => v.supported);
+        const vDl = runtime.download || { state: 'idle', percent: 0, detail: '', target_voice: '' };
+        const isVDl = vDl.state === 'downloading' && !!vDl.target_voice;
         const voiceCardsHtml = voices.map((v) => {
+          const isDlThis = isVDl && vDl.target_voice === v.id;
           const sel = obState.voiceId === v.id;
+          const dotCls = isDlThis ? 'busy' : (!v.installed ? 'dl-btn' : (sel ? 'ok' : ''));
+          const dotIcon = isDlThis ? SPIN_SVG : (!v.installed ? DOWNLOAD_SVG : (sel ? CHECK_SVG : GHOST_CHECK_SVG));
+          const dotTitle = isDlThis ? 'Downloading…' : (!v.installed ? `Download ${v.label} (${v.size_label})` : (sel ? `${v.label} selected` : `Select ${v.label}`));
           return `
             <div class="voice-card ${sel ? 'selected' : ''}" style="cursor:pointer" data-ob-voice="${escapeHtml(v.id)}">
               <div class="panel-row">
                 <span style="display:flex;align-items:center;gap:10px;min-width:0">
-                  <button type="button" class="status-dot check-btn ${sel ? 'ok' : ''}" aria-pressed="${sel ? 'true' : 'false'}">${sel ? CHECK_SVG : GHOST_CHECK_SVG}</button>
+                  <button type="button" class="status-dot check-btn ${dotCls}" data-ob-voice-dl="${escapeHtml(v.id)}" data-installed="${v.installed ? 'true' : 'false'}" aria-pressed="${sel && v.installed ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${isDlThis ? 'disabled' : ''}>${dotIcon}</button>
                   <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small>${v.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
                 </span>
-                <span class="tag">${v.installed ? 'Ready' : escapeHtml(v.size_label)}</span>
+                <span class="tag" data-ob-v-pct="${escapeHtml(v.id)}">${isDlThis ? `Downloading ${vDl.percent || 5}%` : (v.installed ? 'Ready' : escapeHtml(v.size_label))}</span>
               </div>
-              <div class="voice-meta" style="margin-left:34px;margin-bottom:0">${escapeHtml(v.traits)}</div>
+              <div class="voice-meta" style="margin-left:34px;margin-bottom:${isDlThis ? '6px' : '0'}">${escapeHtml(v.traits)}</div>
+              ${isDlThis ? `
+                <div style="margin:4px 0 2px 34px">
+                  <div data-ob-v-lbl="${escapeHtml(v.id)}" style="font-size:11.5px;color:var(--fg)">${escapeHtml(vDl.detail || 'Downloading…')}</div>
+                  <div class="progress-track"><div data-ob-v-fill="${escapeHtml(v.id)}" class="progress-fill" style="width:${vDl.percent || 5}%"></div></div>
+                </div>` : ''}
             </div>`;
         }).join('');
 
@@ -2632,12 +2852,9 @@
             </div>
             <div class="panel-block" style="margin-bottom:0;flex-shrink:0">
               <div class="setting-row">
-                <span style="display:flex;align-items:center;gap:10px">
-                  <button id="obVoiceDot" type="button" class="status-dot check-btn ${obState.voiceEnabled ? 'ok' : ''}" aria-pressed="${obState.voiceEnabled ? 'true' : 'false'}">${obState.voiceEnabled ? CHECK_SVG : GHOST_CHECK_SVG}</button>
-                  <div class="setting-text">Enable voice conversation
-                    <small>Talk hands-free with the floating Monitor orb.</small>
-                  </div>
-                </span>
+                <div class="setting-text">Enable voice conversation
+                  <small>Talk hands-free with the floating Monitor orb.</small>
+                </div>
                 <input id="obVoiceToggle" class="toggle" type="checkbox" role="switch" aria-label="Enable voice conversation" ${obState.voiceEnabled ? 'checked' : ''} />
               </div>
             </div>
@@ -2653,7 +2870,6 @@
           </div>`;
 
         const voiceToggle = document.getElementById('obVoiceToggle');
-        const voiceDot = document.getElementById('obVoiceDot');
         const voiceDrawer = document.getElementById('obVoiceDrawer');
         const voiceFootText = document.getElementById('obVoiceFootText');
 
@@ -2662,15 +2878,72 @@
           obState.voiceEnabled = on;
           obState.voiceDirty = true;
           voiceToggle.checked = on;
-          voiceDot.classList.toggle('ok', on);
-          voiceDot.setAttribute('aria-pressed', on ? 'true' : 'false');
-          voiceDot.innerHTML = on ? CHECK_SVG : GHOST_CHECK_SVG;
           voiceDrawer.classList.toggle('is-open', on);
           voiceDrawer.setAttribute('aria-hidden', on ? 'false' : 'true');
           voiceFootText.textContent = on ? 'Selected voice downloads once locally.' : 'Text-only mode selected.';
         };
         voiceToggle.onchange = (e) => setVoiceOn(e.target.checked);
-        voiceDot.onclick = () => setVoiceOn(!obState.voiceEnabled);
+
+        if (isVDl) {
+          stopVoicePoll();
+          voicePollTimer = setInterval(async () => {
+            if (obStep !== 4) { stopVoicePoll(); return; }
+            const st = await fetch('/api/onboarding/progress').then((r) => r.json()).catch(() => null);
+            if (!st) return;
+            runtime.download = st;
+            const vid = st.target_voice || '';
+            const lbl = stage.querySelector(`[data-ob-v-lbl="${CSS.escape(vid)}"]`);
+            const fill = stage.querySelector(`[data-ob-v-fill="${CSS.escape(vid)}"]`);
+            const pct = stage.querySelector(`[data-ob-v-pct="${CSS.escape(vid)}"]`);
+            if (lbl) lbl.textContent = st.detail || 'Downloading…';
+            if (fill) fill.style.width = (st.percent || 5) + '%';
+            if (pct) pct.textContent = `Downloading ${st.percent || 5}%`;
+            if (st.state === 'ready' || st.state === 'error' || st.state === 'idle') {
+              stopVoicePoll();
+              await loadRuntime();
+              renderOnboardingStep();
+            }
+          }, 650);
+        }
+
+        stage.querySelectorAll('[data-ob-voice-dl]').forEach((btn) => {
+          btn.onclick = async (e) => {
+            e.stopPropagation();
+            const vid = btn.dataset.obVoiceDl;
+            const inst = btn.dataset.installed === 'true';
+            obState.voiceId = vid;
+            obState.voiceDirty = true;
+            if (!inst) {
+              btn.disabled = true;
+              btn.classList.remove('dl-btn');
+              btn.classList.add('busy');
+              btn.innerHTML = SPIN_SVG;
+              await fetch('/api/settings/voice', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  voice_id: vid,
+                  tts_speed: runtime.tts_speed || 1.0,
+                  wake_phrase: 'hey ' + (obState.monitorName || 'will').toLowerCase(),
+                  download_assets: true,
+                  download_only: true
+                })
+              });
+              await loadRuntime();
+              renderOnboardingStep();
+            } else {
+              stage.querySelectorAll('[data-ob-voice]').forEach((c) => {
+                const isSel = c.dataset.obVoice === obState.voiceId;
+                c.classList.toggle('selected', isSel);
+                const dot = c.querySelector('.check-btn');
+                if (dot && dot.dataset.installed === 'true') {
+                  dot.classList.toggle('ok', isSel);
+                  dot.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+                  dot.innerHTML = isSel ? CHECK_SVG : GHOST_CHECK_SVG;
+                }
+              });
+            }
+          };
+        });
 
         stage.querySelectorAll('[data-ob-voice]').forEach((card) => {
           card.onclick = () => {
@@ -2680,7 +2953,7 @@
               const isSel = c.dataset.obVoice === obState.voiceId;
               c.classList.toggle('selected', isSel);
               const dot = c.querySelector('.check-btn');
-              if (dot) {
+              if (dot && dot.dataset.installed === 'true') {
                 dot.classList.toggle('ok', isSel);
                 dot.setAttribute('aria-pressed', isSel ? 'true' : 'false');
                 dot.innerHTML = isSel ? CHECK_SVG : GHOST_CHECK_SVG;
@@ -3131,11 +3404,23 @@
       fetch('/api/remote/state').then((r) => r.json()).then((d) => { cachedRemoteState = d; }).catch(() => {});
     }
 
+    const ST_TITLES = {
+      general: 'General',
+      ai: 'AI Provider',
+      voice: 'Voice',
+      permissions: 'Permissions',
+      integrations: 'Integrations',
+      remote: 'Remote',
+      advanced: 'Advanced'
+    };
+    const stSectionTitle = document.getElementById('stSectionTitle');
+
     async function openSettingsTab(tabName) {
       sidebar.classList.remove('open');
       closeAllModals(stModal);
       activeStTab = tabName || 'general';
       document.querySelectorAll('#stTabs button').forEach(b => b.classList.toggle('active', b.dataset.sttab === activeStTab));
+      if (stSectionTitle) stSectionTitle.textContent = ST_TITLES[activeStTab] || 'Settings';
       if (!stModal.open) stModal.showModal();
       // Paint immediately from preloaded cache (0ms), then refresh silently in the background!
       renderSettingsTab(false);
@@ -3177,6 +3462,7 @@
         stopVoicePoll();
         activeStTab = b.dataset.sttab;
         document.querySelectorAll('#stTabs button').forEach(x => x.classList.toggle('active', x === b));
+        if (stSectionTitle) stSectionTitle.textContent = ST_TITLES[activeStTab] || 'Settings';
         renderSettingsTab();
       };
     });
@@ -3251,14 +3537,22 @@
       } else if (activeStTab === 'permissions') {
         renderPermissionsTab();
       } else if (activeStTab === 'integrations') {
+        const mcpList = Array.isArray(runtime.mcp_servers) ? runtime.mcp_servers : [];
+        const mcpHtml = mcpList.length
+          ? `<div style="margin-top:10px">${mcpList.map((s) => `
+              <div class="tool-dir-row">
+                <div>
+                  <span style="color:var(--fg);font-weight:540">${escapeHtml(s.name)}</span>
+                  <div style="color:var(--muted);margin-top:2px;font-family:var(--font-mono);font-size:11px">${escapeHtml(s.command)}</div>
+                </div>
+                <span class="status-pill ok">Connected</span>
+              </div>`).join('')}</div>`
+          : `<div style="margin-top:8px;font-size:12px">No MCP servers connected. Add external tools (Gmail, Calendar, GitHub, Browser) under <code>[[mcp_servers]]</code> in <code>~/.freewill/config.toml</code>.</div>`;
         stBody.innerHTML = `
           <div class="panel-block">
             <div class="panel-row">
-              <span style="display:flex;align-items:center;gap:10px">
-                <span class="status-dot ${runtime.telegram_configured ? 'ok' : ''}">${runtime.telegram_configured ? CHECK_SVG : ''}</span>
-                <span class="panel-title">Telegram Bot</span>
-              </span>
-              <span class="status-pill ${runtime.telegram_configured ? 'ok' : ''}">${runtime.telegram_configured ? 'Enabled' : 'Not set'}</span>
+              <span class="panel-title">Telegram Bot</span>
+              <span class="status-pill ${runtime.telegram_configured ? 'ok' : ''}">${runtime.telegram_configured ? 'Connected' : 'Not set'}</span>
             </div>
             <div class="field-stack">
               <div class="field-group">
@@ -3277,13 +3571,10 @@
           </div>
           <div class="panel-block">
             <div class="panel-row">
-              <span style="display:flex;align-items:center;gap:10px">
-                <span class="status-dot ${(runtime.mcp_count || 0) > 0 ? 'ok' : ''}">${(runtime.mcp_count || 0) > 0 ? CHECK_SVG : ''}</span>
-                <span class="panel-title">MCP Servers</span>
-              </span>
-              <span class="status-pill ${(runtime.mcp_count || 0) > 0 ? 'ok' : ''}">${runtime.mcp_count || 0} configured</span>
+              <span class="panel-title">MCP Servers</span>
+              ${mcpList.length ? `<span class="tag">${mcpList.length} connected</span>` : `<span style="font-size:12px;color:var(--muted)">None</span>`}
             </div>
-            <div style="margin-top:8px;font-size:12px">Add external open-source MCP servers (Gmail, Calendar, GitHub, Browser) under <code>[[mcp_servers]]</code> in <code>~/.freewill/config.toml</code>.</div>
+            ${mcpHtml}
           </div>
         `;
         document.getElementById('tgSaveBtn').onclick = async () => {
@@ -3340,12 +3631,9 @@
       stBody.innerHTML = `
         <div class="panel-block">
           <div class="setting-row">
-            <span style="display:flex;align-items:center;gap:10px">
-              <button id="remEnableDot" type="button" class="status-dot check-btn ${r.enabled ? 'ok' : ''}" aria-pressed="${r.enabled ? 'true' : 'false'}" title="Toggle Remote Access">${r.enabled ? CHECK_SVG : GHOST_CHECK_SVG}</button>
-              <div class="setting-text">Enable Mobile Remote (Cloudflare Tunnel)
-                <small>Zero signup. Auto-installs cloudflared and creates a private HTTPS URL protected by a rotating 6-digit key.</small>
-              </div>
-            </span>
+            <div class="setting-text">Enable Mobile Remote (Cloudflare Tunnel)
+              <small>Zero signup. Auto-installs cloudflared and creates a private HTTPS URL protected by a rotating 6-digit key.</small>
+            </div>
             <input id="remEnableToggle" class="toggle" type="checkbox" role="switch" aria-label="Enable Mobile Remote" ${r.enabled ? 'checked' : ''} />
           </div>
         </div>
@@ -3437,16 +3725,7 @@
       };
 
       const enTog = document.getElementById('remEnableToggle');
-      const enDot = document.getElementById('remEnableDot');
-      const toggleEnable = (on) => {
-        enTog.checked = on;
-        enDot.classList.toggle('ok', on);
-        enDot.setAttribute('aria-pressed', on ? 'true' : 'false');
-        enDot.innerHTML = on ? CHECK_SVG : GHOST_CHECK_SVG;
-        pushCfg({ enabled: on }, true);
-      };
-      enTog.onchange = (e) => toggleEnable(e.target.checked);
-      enDot.onclick = () => toggleEnable(!r.enabled);
+      enTog.onchange = (e) => pushCfg({ enabled: e.target.checked }, true);
 
       const rotBtn = document.getElementById('remRotateBtn');
       if (rotBtn) rotBtn.onclick = async () => {
@@ -3693,12 +3972,9 @@
             </div>
           </div>
           <div class="setting-row">
-            <span style="display:flex;align-items:center;gap:10px">
-              <button id="aiChatThinkingDot" type="button" class="status-dot check-btn ${thinkOn ? 'ok' : ''}" aria-pressed="${thinkOn ? 'true' : 'false'}" title="Toggle thinking mode in text chat">${thinkOn ? CHECK_SVG : GHOST_CHECK_SVG}</button>
-              <div class="setting-text">Thinking mode in text chat
-                <small>Off by default for snappy replies. Voice mode always keeps thinking off; background agents always keep thinking on.</small>
-              </div>
-            </span>
+            <div class="setting-text">Thinking mode in text chat
+              <small>Off by default for snappy replies. Voice mode always keeps thinking off; background agents always keep thinking on.</small>
+            </div>
             <input id="aiChatThinking" class="toggle" type="checkbox" role="switch" aria-label="Thinking mode in text chat" ${thinkOn ? 'checked' : ''} />
           </div>
         </div>
@@ -3755,22 +4031,14 @@
       });
 
       const thinkToggle = document.getElementById('aiChatThinking');
-      const thinkDot = document.getElementById('aiChatThinkingDot');
-      let curThink = thinkOn;
-      const setThinkingMode = async (enabled) => {
-        curThink = enabled;
-        thinkToggle.checked = enabled;
-        thinkDot.classList.toggle('ok', enabled);
-        thinkDot.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-        thinkDot.innerHTML = enabled ? CHECK_SVG : GHOST_CHECK_SVG;
+      thinkToggle.onchange = async (e) => {
+        const enabled = e.target.checked;
         runtime.chat_thinking = enabled;
         await fetch('/api/settings/advanced', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ chat_thinking: enabled })
         });
       };
-      thinkToggle.onchange = (e) => setThinkingMode(e.target.checked);
-      thinkDot.onclick = () => setThinkingMode(!curThink);
 
       document.getElementById('toggleAddProvBtn').onclick = () => {
         showAddProvider = !showAddProvider;
@@ -3918,13 +4186,15 @@
       const isAnyDownloading = dl.state === 'downloading' && !!dl.target_voice;
       const textOnlyActive = curId === '';
 
+      const wakeOn = runtime.wake_enabled !== false;
       stBody.innerHTML = `
         <div class="panel-block" style="font-size:12.5px">
-          <div class="panel-row">
-            <span class="panel-title">Voice</span>
-            <span class="tag">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB</span>
+          <div class="setting-row">
+            <div class="setting-text">Wake-phrase activation
+              <small>Listen on-device in the background for "${escapeHtml(runtime.wake_phrase || ('hey ' + monitorName().toLowerCase()))}" to open the floating Monitor orb.</small>
+            </div>
+            <input id="vcWakeToggle" class="toggle" type="checkbox" role="switch" aria-label="Wake-phrase activation" ${wakeOn ? 'checked' : ''} />
           </div>
-          <div style="margin-top:6px">Click any checkmark circle to switch voices. Models not yet on your Mac download first, then enable automatically when complete.</div>
           <div class="field-stack">
             <div class="field-group">
               <label class="field-label" for="vcWake">Wake phrase</label>
@@ -3994,14 +4264,26 @@
       `;
 
       const wake = () => document.getElementById('vcWake').value;
+      const wakeToggle = document.getElementById('vcWakeToggle');
+      if (wakeToggle) wakeToggle.onchange = async (e) => {
+        const enabled = e.target.checked;
+        runtime.wake_enabled = enabled;
+        if (wakeBtn) wakeBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        await fetch('/api/settings/voice', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ voice_id: curId, tts_speed: runtime.tts_speed || 1.0, wake_phrase: wake(), wake_enabled: enabled, download_assets: false })
+        });
+        try { window.webkit?.messageHandlers?.freewillVoice?.postMessage('wake-sync'); } catch (_) {}
+      };
       document.getElementById('vcWakeSave').onclick = async () => {
         const btn = document.getElementById('vcWakeSave');
         btn.textContent = 'Saving…';
         await fetch('/api/settings/voice', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ voice_id: curId, tts_speed: runtime.tts_speed || 1.0, wake_phrase: wake(), download_assets: false })
+          body: JSON.stringify({ voice_id: curId, tts_speed: runtime.tts_speed || 1.0, wake_phrase: wake(), wake_enabled: wakeToggle ? wakeToggle.checked : true, download_assets: false })
         });
         await loadRuntime();
+        try { window.webkit?.messageHandlers?.freewillVoice?.postMessage('wake-sync'); } catch (_) {}
         btn.textContent = 'Saved';
         setTimeout(() => { btn.textContent = 'Save'; }, 1200);
       };
@@ -4099,12 +4381,9 @@
       stBody.innerHTML = `
         <div class="panel-block">
           <div class="setting-row">
-            <span style="display:flex;align-items:center;gap:10px">
-              <button id="permAutoDot" type="button" class="status-dot check-btn ${autoOn ? 'ok' : ''}" aria-pressed="${autoOn ? 'true' : 'false'}" title="Toggle allow actions without asking">${autoOn ? CHECK_SVG : GHOST_CHECK_SVG}</button>
-              <div class="setting-text">Allow actions without asking
-                <small>Shell commands, file edits, cursor moves and clicks run straight away. Passwords, 2FA and CAPTCHAs always wait for you.</small>
-              </div>
-            </span>
+            <div class="setting-text">Allow actions without asking
+              <small>Shell commands, file edits, cursor moves and clicks run straight away. Passwords, 2FA and CAPTCHAs always wait for you.</small>
+            </div>
             <input id="permAuto" class="toggle" type="checkbox" role="switch" aria-label="Allow actions without asking" ${autoOn ? 'checked' : ''} />
           </div>
         </div>
@@ -4138,14 +4417,8 @@
           </div>
         </div>`;
       const permToggle = document.getElementById('permAuto');
-      const permDot = document.getElementById('permAutoDot');
-      let curAuto = autoOn;
-      const setPerm = async (enabled) => {
-        curAuto = enabled;
-        permToggle.checked = enabled;
-        permDot.classList.toggle('ok', enabled);
-        permDot.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-        permDot.innerHTML = enabled ? CHECK_SVG : GHOST_CHECK_SVG;
+      permToggle.onchange = async (e) => {
+        const enabled = e.target.checked;
         runtime.auto_allow = enabled;
         autopilotBtn?.setAttribute('aria-pressed', enabled ? 'true' : 'false');
         await fetch('/api/autopilot', {
@@ -4153,8 +4426,6 @@
           body: JSON.stringify({ enabled })
         });
       };
-      permToggle.onchange = (e) => setPerm(e.target.checked);
-      permDot.onclick = () => setPerm(!curAuto);
       const axBtn = document.getElementById('grantAxBtn');
       if (axBtn) axBtn.onclick = async () => {
         await fetch('/api/permissions/mac/grant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'accessibility' }) });
@@ -4180,19 +4451,15 @@
       stBody.innerHTML = `
         <div class="panel-block">
           <div class="setting-row">
-            <span style="display:flex;align-items:center;gap:10px">
-              <button id="advKeepAwakeDot" type="button" class="status-dot check-btn ${awakeOn ? 'ok' : ''}" aria-pressed="${awakeOn ? 'true' : 'false'}" title="Toggle keep Mac awake">${awakeOn ? CHECK_SVG : GHOST_CHECK_SVG}</button>
-              <div class="setting-text">Keep Mac awake when lid closed (AC power)
-                <small>Runs macOS <code>caffeinate -s</code> while Freewill is open so Monitor stays reachable on Telegram &amp; Pulse when plugged in. Avoid closing the lid inside a bag.</small>
-              </div>
-            </span>
+            <div class="setting-text">Keep Mac awake when lid closed (AC power)
+              <small>Runs macOS <code>caffeinate -s</code> while Freewill is open so Monitor stays reachable on Telegram &amp; Pulse when plugged in. Avoid closing the lid inside a bag.</small>
+            </div>
             <input id="advKeepAwake" class="toggle" type="checkbox" role="switch" aria-label="Keep Mac awake when lid closed" ${awakeOn ? 'checked' : ''} />
           </div>
         </div>
 
         <details class="provider">
           <summary>
-            <span class="status-dot ok">${CHECK_SVG}</span>
             <span class="prov-main">
               <div class="prov-name">Monitor System Prompt</div>
               <div class="prov-model">${isCustom ? 'Custom prompt active' : `Preset active (${escapeHtml(monitorName())} as Monitor)`}</div>
@@ -4218,7 +4485,6 @@
 
         <details class="provider">
           <summary>
-            <span class="status-dot ok">${CHECK_SVG}</span>
             <span class="prov-main">
               <div class="prov-name">Tool Directory (On-Demand Loading)</div>
               <div class="prov-model">${catalog.length} tools — only names &amp; capabilities load upfront; schemas load via <code>load_tools</code></div>
@@ -4238,22 +4504,14 @@
       `;
 
       const awakeToggle = document.getElementById('advKeepAwake');
-      const awakeDot = document.getElementById('advKeepAwakeDot');
-      let curAwake = awakeOn;
-      const setAwake = async (enabled) => {
-        curAwake = enabled;
-        awakeToggle.checked = enabled;
-        awakeDot.classList.toggle('ok', enabled);
-        awakeDot.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-        awakeDot.innerHTML = enabled ? CHECK_SVG : GHOST_CHECK_SVG;
+      awakeToggle.onchange = async (e) => {
+        const enabled = e.target.checked;
         runtime.keep_awake = enabled;
         await fetch('/api/settings/advanced', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ keep_awake: enabled })
         });
       };
-      awakeToggle.onchange = (e) => setAwake(e.target.checked);
-      awakeDot.onclick = () => setAwake(!curAwake);
       document.getElementById('advResetBtn').onclick = async () => {
         document.getElementById('advPrompt').value = runtime.default_system_prompt || '';
         await fetch('/api/settings/advanced', {
@@ -4286,6 +4544,9 @@
         const mdl = act?.model || '';
         if (runtimeMeta) runtimeMeta.textContent = mdl ? `${tr} · ${mdl}` : tr;
         if (promptInput) promptInput.placeholder = `Message ${monitorName()}...`;
+        if (wakeBtn && window.webkit?.messageHandlers?.freewillVoice) {
+          wakeBtn.setAttribute('aria-pressed', runtime.wake_enabled !== false ? 'true' : 'false');
+        }
       } catch (_) {}
     }
 
