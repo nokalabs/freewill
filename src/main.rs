@@ -202,6 +202,12 @@ async fn main() -> Result<()> {
                     let _ = v_warm.ensure_whisper_server().await;
                     v_warm.prewarm();
                 });
+                // Auto-start local Ollama daemon if installed so offline models respond immediately
+                tokio::spawn(async move {
+                    if offline_models::discover_ollama_bin().is_some() {
+                        let _ = offline_models::ensure_ollama_running().await;
+                    }
+                });
             }
 
             let agents = AgentRegistry::new();

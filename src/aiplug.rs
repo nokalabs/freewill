@@ -203,116 +203,146 @@ impl AiplugClient {
             }
         }
 
-        let mut resp = self
-            .http
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .with_context(|| format!("Failed calling aiplug at {}", self.base_url))?;
+        for attempt in 0..2 {
+            let mut resp = self
+                .http
+                .post(&url)
+                .json(&body)
+                .send()
+                .await
+                .with_context(|| format!("Failed calling aiplug at {}", self.base_url))?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            let raw = resp.text().await.unwrap_or_default();
-            bail!("aiplug returned HTTP {}: {}", status, raw);
-        }
-
-        let mut buffer = String::new();
-        let mut full_content = String::new();
-        let mut sanitizer = StreamSanitizer::new();
-        let mut tool_calls: Vec<ToolCall> = Vec::new();
-        let mut total_tokens: Option<usize> = None;
-
-        while let Some(chunk) = resp.chunk().await? {
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = buffer.find('\n') {
-                let line = buffer[..pos].trim().to_string();
-                buffer.drain(..=pos);
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let payload = data.trim();
-                if payload.is_empty() || payload == "[DONE]" {
-                    continue;
-                }
-                let Ok(val) = serde_json::from_str::<Value>(payload) else {
-                    continue;
-                };
-                if let Some(err_msg) = val.pointer("/error/message").and_then(|m| m.as_str()) {
-                    bail!("aiplug stream error: {err_msg}");
-                }
-                if let Some(tok) = val
-                    .pointer("/usage/totalTokens")
-                    .or_else(|| val.pointer("/usage/total_tokens"))
-                    .and_then(|v| v.as_u64())
+            let status = resp.status();
+            if !status.is_success() {
+                let raw = resp.text().await.unwrap_or_default();
+                if attempt == 0
+                    && (raw.contains("fetch failed") || raw.contains("ECONNREFUSED"))
+                    && crate::offline_models::discover_ollama_bin().is_some()
+                    && !crate::offline_models::is_ollama_running().await
                 {
-                    total_tokens = Some(tok as usize);
+                    if crate::offline_models::ensure_ollama_running().await {
+                        continue;
+                    }
                 }
-                if let Some(delta_txt) = val
-                    .pointer("/choices/0/delta/content")
-                    .and_then(|c| c.as_str())
-                {
-                    if !delta_txt.is_empty() {
-                        let clean = sanitizer.push(delta_txt);
-                        if !clean.is_empty() {
-                            full_content.push_str(&clean);
-                            on_delta(&clean);
+                bail!("aiplug returned HTTP {}: {}", status, raw);
+            }
+
+            let mut buffer = String::new();
+            let mut full_content = String::new();
+            let mut sanitizer = StreamSanitizer::new();
+            let mut tool_calls: Vec<ToolCall> = Vec::new();
+            let mut total_tokens: Option<usize> = None;
+            let mut retry_ollama = false;
+
+            while let Some(chunk) = resp.chunk().await? {
+                buffer.push_str(&String::from_utf8_lossy(&chunk));
+                while let Some(pos) = buffer.find('\n') {
+                    let line = buffer[..pos].trim().to_string();
+                    buffer.drain(..=pos);
+                    let Some(data) = line.strip_prefix("data:") else {
+                        continue;
+                    };
+                    let payload = data.trim();
+                    if payload.is_empty() || payload == "[DONE]" {
+                        continue;
+                    }
+                    let Ok(val) = serde_json::from_str::<Value>(payload) else {
+                        continue;
+                    };
+                    if let Some(err_msg) = val.pointer("/error/message").and_then(|m| m.as_str()) {
+                        if attempt == 0
+                            && full_content.is_empty()
+                            && (err_msg.contains("fetch failed") || err_msg.contains("ECONNREFUSED"))
+                            && crate::offline_models::discover_ollama_bin().is_some()
+                            && !crate::offline_models::is_ollama_running().await
+                        {
+                            if crate::offline_models::ensure_ollama_running().await {
+                                retry_ollama = true;
+                                break;
+                            }
+                        }
+                        bail!("aiplug stream error: {err_msg}");
+                    }
+                    if let Some(tok) = val
+                        .pointer("/usage/totalTokens")
+                        .or_else(|| val.pointer("/usage/total_tokens"))
+                        .and_then(|v| v.as_u64())
+                    {
+                        total_tokens = Some(tok as usize);
+                    }
+                    if let Some(delta_txt) = val
+                        .pointer("/choices/0/delta/content")
+                        .and_then(|c| c.as_str())
+                    {
+                        if !delta_txt.is_empty() {
+                            let clean = sanitizer.push(delta_txt);
+                            if !clean.is_empty() {
+                                full_content.push_str(&clean);
+                                on_delta(&clean);
+                            }
+                        }
+                    }
+                    if let Some(arr) = val
+                        .pointer("/choices/0/delta/tool_calls")
+                        .and_then(|t| t.as_array())
+                    {
+                        for tc in arr {
+                            let id = tc
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("call")
+                                .to_string();
+                            let name = tc
+                                .pointer("/function/name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let arguments = tc
+                                .pointer("/function/arguments")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("{}")
+                                .to_string();
+                            if !name.is_empty() {
+                                tool_calls.push(ToolCall {
+                                    id,
+                                    kind: "function".to_string(),
+                                    function: FunctionCall { name, arguments },
+                                });
+                            }
                         }
                     }
                 }
-                if let Some(arr) = val
-                    .pointer("/choices/0/delta/tool_calls")
-                    .and_then(|t| t.as_array())
-                {
-                    for tc in arr {
-                        let id = tc
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("call")
-                            .to_string();
-                        let name = tc
-                            .pointer("/function/name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let arguments = tc
-                            .pointer("/function/arguments")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("{}")
-                            .to_string();
-                        if !name.is_empty() {
-                            tool_calls.push(ToolCall {
-                                id,
-                                kind: "function".to_string(),
-                                function: FunctionCall { name, arguments },
-                            });
-                        }
-                    }
+                if retry_ollama {
+                    break;
                 }
             }
-        }
+            if retry_ollama {
+                continue;
+            }
 
-        let tail = sanitizer.finish();
-        if !tail.is_empty() {
-            full_content.push_str(&tail);
-            on_delta(&tail);
-        }
+            let tail = sanitizer.finish();
+            if !tail.is_empty() {
+                full_content.push_str(&tail);
+                on_delta(&tail);
+            }
 
-        let tokens = total_tokens.unwrap_or_else(|| estimate_tokens(messages) + full_content.len() / 4);
-        let msg = WireResponseMessage {
-            role: "assistant".to_string(),
-            content: if full_content.is_empty() {
-                None
-            } else {
-                Some(full_content)
-            },
-            tool_calls: if tool_calls.is_empty() {
-                None
-            } else {
-                Some(tool_calls)
-            },
-        };
-        Ok((msg, tokens))
+            let tokens = total_tokens.unwrap_or_else(|| estimate_tokens(messages) + full_content.len() / 4);
+            let msg = WireResponseMessage {
+                role: "assistant".to_string(),
+                content: if full_content.is_empty() {
+                    None
+                } else {
+                    Some(full_content)
+                },
+                tool_calls: if tool_calls.is_empty() {
+                    None
+                } else {
+                    Some(tool_calls)
+                },
+            };
+            return Ok((msg, tokens));
+        }
+        bail!("aiplug request failed after Ollama startup retry")
     }
 
     pub async fn transcribe(&self, audio_bytes: Vec<u8>, filename: &str) -> Result<String> {
