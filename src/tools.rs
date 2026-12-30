@@ -2,6 +2,7 @@ use crate::agents::AgentRegistry;
 use crate::config::{home_dir, Config};
 use crate::conversations;
 use crate::engine::{check_gate, is_safe_command, truncate, GatePolicy};
+use crate::gatekeeper::PermissionGroup;
 use crate::memory;
 use crate::pulse::{self, PulseJob, PulseSchedule};
 use serde_json::{json, Value};
@@ -28,6 +29,11 @@ pub struct ToolCatalogEntry {
 /// on demand via `load_tools`.
 pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
     // Monitor-only orchestration & user-facing capabilities
+    ToolCatalogEntry {
+        name: "speak",
+        scope: ToolScope::MonitorOnly,
+        summary: "Speak a short message aloud to the user during voice mode (only use when a spoken reply or clarification is actually helpful; stay silent for pure actions)",
+    },
     ToolCatalogEntry {
         name: "spawn_agent",
         scope: ToolScope::MonitorOnly,
@@ -236,6 +242,7 @@ pub fn can_monitor_use(name: &str) -> bool {
 pub fn monitor_core_tools() -> Vec<Value> {
     vec![
         def_load_tools(),
+        def_speak(),
         def_spawn_agent(),
         def_list_agents(),
         def_dissolve_agent(),
@@ -297,6 +304,7 @@ pub fn build_agent_active_tools(loaded: &HashSet<String>) -> Vec<Value> {
 pub fn definition_by_name(name: &str) -> Option<Value> {
     match name {
         "load_tools" => Some(def_load_tools()),
+        "speak" => Some(def_speak()),
         "spawn_agent" => Some(def_spawn_agent()),
         "list_agents" => Some(def_list_agents()),
         "message_agent" => Some(def_message_agent()),
@@ -460,7 +468,7 @@ pub async fn execute_tool(
             if cmd.is_empty() {
                 return "Error: missing `command`".to_string();
             }
-            if !check_gate(cmd, is_safe_command(cmd), gate).await {
+            if !check_gate(active_conv_id, PermissionGroup::Commands, cmd, is_safe_command(cmd), gate).await {
                 return format!("Denied by permission check: `{cmd}`");
             }
             run_shell_raw(cmd)
@@ -469,7 +477,7 @@ pub async fn execute_tool(
         "write_file" => {
             let path = expand_tilde(args.get("path").and_then(|v| v.as_str()).unwrap_or(""));
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            if !check_gate(&format!("write_file -> {path}"), is_in_freewill_home(&path), gate).await
+            if !check_gate(active_conv_id, PermissionGroup::Files, &format!("write {path}"), is_in_freewill_home(&path), gate).await
             {
                 return format!("Denied by permission check: write `{path}`");
             }
@@ -488,7 +496,7 @@ pub async fn execute_tool(
             if target.is_empty() {
                 return "Error: `target` must not be empty".to_string();
             }
-            if !check_gate(&format!("edit_file -> {path}"), is_in_freewill_home(&path), gate).await
+            if !check_gate(active_conv_id, PermissionGroup::Files, &format!("edit {path}"), is_in_freewill_home(&path), gate).await
             {
                 return format!("Denied by permission check: edit `{path}`");
             }
@@ -511,14 +519,14 @@ pub async fn execute_tool(
         "github_cli" => {
             let gh_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("");
             let full = format!("gh {gh_args}");
-            if !check_gate(&full, is_safe_gh(gh_args), gate).await {
+            if !check_gate(active_conv_id, PermissionGroup::Commands, &full, is_safe_gh(gh_args), gate).await {
                 return format!("Denied by permission check: `{full}`");
             }
             run_shell_raw(&full)
         }
-        "mac_system" => tool_mac_system(args, gate).await,
-        "mac_personal" => tool_mac_personal(args, gate).await,
-        "mac_screen_act" => tool_mac_screen_act(args, gate).await,
+        "mac_system" => tool_mac_system(args, gate, active_conv_id).await,
+        "mac_personal" => tool_mac_personal(args, gate, active_conv_id).await,
+        "mac_screen_act" => tool_mac_screen_act(args, gate, active_conv_id).await,
         "search_knowledge" => tool_search_knowledge(args),
         "read_conversation" => tool_read_conversation(args),
         "rename_conversation" => {
@@ -875,7 +883,7 @@ async fn tool_web_fetch(args: &Value) -> String {
     }
 }
 
-async fn tool_mac_system(args: &Value, gate: &GatePolicy) -> String {
+async fn tool_mac_system(args: &Value, gate: &GatePolicy, session_id: Option<&str>) -> String {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     let value = args.get("value").and_then(|v| v.as_str()).unwrap_or("");
     let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("Freewill");
@@ -907,7 +915,7 @@ async fn tool_mac_system(args: &Value, gate: &GatePolicy) -> String {
             } else {
                 expand_tilde(value)
             };
-            if !check_gate(&format!("screenshot -> {dest}"), false, gate).await {
+            if !check_gate(session_id, PermissionGroup::Device, &format!("screenshot -> {dest}"), false, gate).await {
                 return "Denied by permission check".to_string();
             }
             match Command::new("screencapture").args(["-x", &dest]).status() {
@@ -940,7 +948,7 @@ async fn tool_mac_system(args: &Value, gate: &GatePolicy) -> String {
             if trimmed.is_empty() {
                 return "Error: provide an app name, URL, or file path in `value`".to_string();
             }
-            if !check_gate(&format!("open {trimmed}"), false, gate).await {
+            if !check_gate(session_id, PermissionGroup::Device, &format!("open {trimmed}"), false, gate).await {
                 return "Denied by permission check".to_string();
             }
             let is_url_or_path = trimmed.contains("://")
@@ -979,7 +987,7 @@ async fn tool_mac_system(args: &Value, gate: &GatePolicy) -> String {
     }
 }
 
-async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
+async fn tool_mac_personal(args: &Value, gate: &GatePolicy, session_id: Option<&str>) -> String {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
     let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("Note from Freewill");
@@ -989,7 +997,7 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
             "tell application \"Reminders\" to get name of reminders whose completed is false",
         ),
         "reminders_add" => {
-            if !check_gate(&format!("Add Reminder: {text}"), false, gate).await {
+            if !check_gate(session_id, PermissionGroup::Device, &format!("Add Reminder: {text}"), false, gate).await {
                 return "Denied by permission check".to_string();
             }
             run_osascript(&format!(
@@ -1001,7 +1009,7 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
             "tell application \"Calendar\" to get summary of events of calendars whose start date ≥ (current date) - 1 * days and start date ≤ (current date) + 2 * days",
         ),
         "notes_create" => {
-            if !check_gate(&format!("Create Apple Note: {title}"), false, gate).await {
+            if !check_gate(session_id, PermissionGroup::Device, &format!("Create Apple Note: {title}"), false, gate).await {
                 return "Denied by permission check".to_string();
             }
             run_osascript(&format!(
@@ -1014,7 +1022,7 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
         ),
         "music_play_pause" => run_osascript("tell application \"Music\" to playpause"),
         "shortcut" => {
-            if !check_gate(&format!("shortcuts run {text}"), false, gate).await {
+            if !check_gate(session_id, PermissionGroup::Commands, &format!("shortcuts run {text}"), false, gate).await {
                 return "Denied by permission check".to_string();
             }
             match Command::new("shortcuts").args(["run", text]).output() {
@@ -1023,7 +1031,7 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
             }
         }
         "osascript" => {
-            if !check_gate(&format!("osascript: {text}"), false, gate).await {
+            if !check_gate(session_id, PermissionGroup::Commands, &format!("osascript: {text}"), false, gate).await {
                 return "Denied by permission check".to_string();
             }
             run_osascript(text)
@@ -1071,7 +1079,7 @@ async fn tool_mac_screen_see() -> String {
     }
 }
 
-async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy) -> String {
+async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy, session_id: Option<&str>) -> String {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
     let x = args.get("x").and_then(|v| v.as_i64()).unwrap_or(0);
     let y = args.get("y").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -1094,7 +1102,7 @@ async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy) -> String {
         "open_url" => format!("open URL `{text}`"),
         _ => format!("mac_screen_act `{action}`"),
     };
-    if !check_gate(&desc, false, gate).await {
+    if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
         return format!("Denied by permission check: {desc}");
     }
 
@@ -1167,6 +1175,20 @@ async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy) -> String {
         }
         Err(e) => format!("Screen action failed: {e}"),
     }
+}
+
+fn def_speak() -> Value {
+    json!({
+        "name": "speak",
+        "description": "Speak a short message aloud to the user during voice mode. Voice synthesis adds latency, so ONLY call `speak` when a spoken answer, feedback, or clarification is genuinely helpful. For pure device actions (opening apps/URLs, clicking, scrolling, typing), do NOT speak—just run the action tools silently.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "description": "Short natural spoken words to say aloud" }
+            },
+            "required": ["text"]
+        }
+    })
 }
 
 fn def_mac_screen_see() -> Value {

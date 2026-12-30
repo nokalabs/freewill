@@ -5,6 +5,9 @@ use crate::engine::{AgentSession, GatePolicy, StreamEvent, DEFAULT_SYSTEM_PROMPT
 use crate::gatekeeper::ApprovalHub;
 use crate::hardware::SystemProfile;
 use crate::memory;
+use crate::offline_models::{
+    self, OfflinePullStatus, OFFLINE_MODEL_CATALOG,
+};
 use crate::pulse;
 use crate::tools::{ToolScope, TOOL_CATALOG};
 use crate::voice::{is_voice_installed, VoiceEngine, VOICE_CATALOG};
@@ -92,6 +95,12 @@ pub struct AppState {
     pub voice: VoiceEngine,
     pub keep_awake: KeepAwakeHandle,
     pub pulse_tx: mpsc::Sender<pulse::PulseTrigger>,
+    pub offline_pull: Arc<RwLock<OfflinePullStatus>>,
+}
+
+#[derive(Deserialize)]
+struct OfflineSelectReq {
+    model: String,
 }
 
 #[derive(Deserialize)]
@@ -389,6 +398,117 @@ pub fn build_router(state: AppState) -> Router {
                     "telegram_chat_id": cfg.telegram.allowed_chat_id,
                     "mcp_count": cfg.mcp_servers.len(),
                 }))
+            }),
+        )
+        .route(
+            "/api/offline-models/state",
+            get(|State(st): State<AppState>| async move {
+                let cfg = st.cfg.read().await.clone();
+                let ollama_installed = offline_models::discover_ollama_bin().is_some();
+                let ollama_running = offline_models::is_ollama_running().await;
+                let installed_set = if ollama_running {
+                    offline_models::list_installed_models().await
+                } else {
+                    std::collections::HashSet::new()
+                };
+                let dl = st.offline_pull.read().await.clone();
+                let transports = tokio::task::spawn_blocking(move || list_aiplug_transports(&cfg))
+                    .await
+                    .unwrap_or_else(|_| json!([]));
+                let active_ollama_model = transports
+                    .as_array()
+                    .and_then(|arr| {
+                        arr.iter().find(|t| {
+                            t.get("name").and_then(|n| n.as_str()) == Some("ollama")
+                                && t.get("active").and_then(|a| a.as_str()) == Some("*")
+                        })
+                    })
+                    .and_then(|t| t.get("model").and_then(|m| m.as_str()))
+                    .unwrap_or("")
+                    .to_string();
+
+                let models: Vec<Value> = OFFLINE_MODEL_CATALOG
+                    .iter()
+                    .map(|m| {
+                        let (supported, reason) = st.system.supports(m.min_ram_gb, m.min_disk_gb, false);
+                        let is_dl = dl.state == "downloading" && dl.target_model == m.id;
+                        let installed = !is_dl && installed_set.contains(m.id);
+                        json!({
+                            "id": m.id,
+                            "label": m.label,
+                            "size_label": m.size_label,
+                            "min_ram_gb": m.min_ram_gb,
+                            "traits": m.traits,
+                            "capabilities": m.capabilities,
+                            "installed": installed,
+                            "downloading": is_dl,
+                            "active": active_ollama_model == m.id && installed,
+                            "supported": supported,
+                            "disabled_reason": reason,
+                        })
+                    })
+                    .collect();
+
+                Json(json!({
+                    "ollama_installed": ollama_installed,
+                    "ollama_running": ollama_running,
+                    "active_model": active_ollama_model,
+                    "download": dl,
+                    "models": models,
+                }))
+            }),
+        )
+        .route(
+            "/api/offline-models/progress",
+            get(|State(st): State<AppState>| async move {
+                Json(st.offline_pull.read().await.clone())
+            }),
+        )
+        .route(
+            "/api/offline-models/select",
+            post(|State(st): State<AppState>, Json(req): Json<OfflineSelectReq>| async move {
+                let model = req.model.trim().to_string();
+                if model.is_empty() {
+                    return Json(json!({ "ok": false, "message": "Model ID is required" }));
+                }
+                if !offline_models::ensure_ollama_running().await {
+                    return Json(json!({
+                        "ok": false,
+                        "message": "Ollama is not installed or could not start. Run `brew install ollama`."
+                    }));
+                }
+                let installed = offline_models::list_installed_models().await;
+                if installed.contains(&model) {
+                    let cfg = st.cfg.read().await.clone();
+                    let m_clone = model.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        configure_aiplug_provider(&cfg, "ollama", "", &m_clone, true)
+                    })
+                    .await
+                    .unwrap_or_else(|_| json!({ "ok": false, "message": "internal error" }));
+                    let _ = Command::new("pkill").args(["-f", "aiplug.*serve"]).status();
+                    sleep(Duration::from_millis(250)).await;
+                    let client = {
+                        let cfg2 = st.cfg.read().await.clone();
+                        crate::aiplug::AiplugClient::from_config(&cfg2)
+                    };
+                    let _ = client.ensure_online().await;
+                    return Json(json!({
+                        "ok": res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                        "downloading": false,
+                        "message": res.get("message").and_then(|v| v.as_str()).unwrap_or("Activated")
+                    }));
+                }
+
+                let cfg_snap = st.cfg.read().await.clone();
+                let pull_lock = Arc::clone(&st.offline_pull);
+                offline_models::start_model_pull(model.clone(), pull_lock, move |ready_model| {
+                    tokio::task::spawn_blocking(move || {
+                        let _ = configure_aiplug_provider(&cfg_snap, "ollama", "", &ready_model, true);
+                        let _ = Command::new("pkill").args(["-f", "aiplug.*serve"]).status();
+                    });
+                });
+                Json(json!({ "ok": true, "downloading": true }))
             }),
         )
         .route(

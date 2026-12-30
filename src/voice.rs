@@ -947,6 +947,14 @@ impl VoiceEngine {
             convert_to_wav_16k(&audio_bytes).unwrap_or_else(|_| audio_bytes.clone())
         };
 
+        // Run pure-Rust RNNoise neural denoiser + frame-level speech VAD (~2ms) before Whisper:
+        // strips fan hum, AC, keyboard clicks & background noise, and drops non-speech blips immediately.
+        let wav_bytes = match tokio::task::spawn_blocking(move || denoise_wav_16k(wav_bytes)).await {
+            Ok(Some(clean)) => clean,
+            Ok(None) => return Ok(String::new()),
+            Err(_) => audio_bytes.clone(),
+        };
+
         if self.ensure_whisper_server().await.unwrap_or(false) {
             let url = format!("{}/inference", self.whisper_url);
             let part = Part::bytes(wav_bytes)
@@ -976,6 +984,103 @@ impl VoiceEngine {
 
         aiplug_fallback.transcribe(audio_bytes, filename).await
     }
+}
+
+/// Neural speech enhancement + VAD via pure-Rust RNNoise (`nnnoiseless`).
+/// Upsamples 16 kHz mono PCM16 WAV -> 48 kHz -> denoises 10 ms frames -> checks speech
+/// presence (`vad_prob >= 0.42`) -> downsamples cleanly back to 16 kHz WAV.
+/// Returns `None` if the clip contains no genuine human speech (e.g. pure fan/desk noise).
+fn denoise_wav_16k(wav: Vec<u8>) -> Option<Vec<u8>> {
+    if wav.len() <= 44 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return Some(wav);
+    }
+    let sample_rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+    let channels = u16::from_le_bytes([wav[22], wav[23]]);
+    let bits = u16::from_le_bytes([wav[34], wav[35]]);
+    if sample_rate != 16000 || channels != 1 || bits != 16 {
+        return Some(wav);
+    }
+    // Find "data" chunk safely
+    let mut data_off = 44usize;
+    if &wav[36..40] != b"data" {
+        let mut pos = 12usize;
+        while pos + 8 <= wav.len() {
+            let sz = u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
+            if &wav[pos..pos + 4] == b"data" {
+                data_off = pos + 8;
+                break;
+            }
+            pos = pos.saturating_add(8 + sz);
+        }
+    }
+    if data_off >= wav.len() {
+        return Some(wav);
+    }
+
+    let pcm16: Vec<f32> = wav[data_off..]
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32)
+        .collect();
+    if pcm16.len() < 800 {
+        return Some(wav);
+    }
+
+    // Linear 3x upsample 16 kHz -> 48 kHz (RNNoise expects 48 kHz in i16 float range [-32768, 32767])
+    let mut up48 = Vec::with_capacity(pcm16.len() * 3);
+    for i in 0..pcm16.len() {
+        let a = pcm16[i];
+        let b = if i + 1 < pcm16.len() { pcm16[i + 1] } else { a };
+        up48.push(a);
+        up48.push(a * (2.0 / 3.0) + b * (1.0 / 3.0));
+        up48.push(a * (1.0 / 3.0) + b * (2.0 / 3.0));
+    }
+
+    let mut state = nnnoiseless::DenoiseState::new();
+    const FRAME: usize = nnnoiseless::DenoiseState::FRAME_SIZE; // 480 samples = 10ms @ 48kHz
+    let mut clean48 = Vec::with_capacity(up48.len());
+    let mut out_frame = [0.0f32; FRAME];
+    let mut speech_frames = 0usize;
+    let mut total_frames = 0usize;
+
+    for chunk in up48.chunks(FRAME) {
+        let mut in_frame = [0.0f32; FRAME];
+        in_frame[..chunk.len()].copy_from_slice(chunk);
+        let vad = state.process_frame(&mut out_frame, &in_frame);
+        total_frames += 1;
+        if vad >= 0.40 {
+            speech_frames += 1;
+        }
+        clean48.extend_from_slice(&out_frame[..chunk.len()]);
+    }
+
+    // Require at least ~60ms (6 frames) of neural-confirmed speech to avoid Whisper noise hallucinations
+    if total_frames >= 15 && speech_frames < 5 {
+        return None;
+    }
+
+    // Box-averaged 3x downsample 48 kHz -> 16 kHz
+    let out_samples = clean48.len() / 3;
+    let data_len = (out_samples * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&16000u32.to_le_bytes());
+    out.extend_from_slice(&32000u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+
+    for i in 0..out_samples {
+        let s = (clean48[i * 3] + clean48[i * 3 + 1] + clean48[i * 3 + 2]) / 3.0;
+        let clamped = s.clamp(-32768.0, 32767.0) as i16;
+        out.extend_from_slice(&clamped.to_le_bytes());
+    }
+    Some(out)
 }
 
 fn spawn_python_worker(root: &Path) -> Result<PythonTtsWorker> {

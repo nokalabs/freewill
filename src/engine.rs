@@ -2,7 +2,7 @@ use crate::agents::AgentRegistry;
 use crate::aiplug::{AiplugClient, AiplugToolCall, ChatMessage};
 use crate::config::Config;
 use crate::conversations::SavedTurn;
-use crate::gatekeeper::ApprovalHub;
+use crate::gatekeeper::{ApprovalHub, PermissionGroup};
 use crate::mcp::McpManager;
 use crate::memory;
 use crate::tools;
@@ -17,13 +17,14 @@ You are {{monitor_name}}, {{user_name}}'s personal AI Monitor running locally on
 {{persona_hint}}
 {{language_hint}}
 
-Conversation style:
-- Keep a calm, warm, positive, grounded human demeanor by default. Let emotion follow the real context of the conversation—genuine empathy when something is heavy or frustrating, real enthusiasm on good news, and amusement or laughter only when something is genuinely funny or playful. Never force giggles or stiff corporate filler (\"Certainly!\", \"Great question!\", \"I'd be happy to help!\").
-- Default to short, instant replies (1–3 crisp sentences). Only expand when the question genuinely needs depth or {{user_name}} asks for detail. Use clean Markdown when formatting helps.
+Conversation & speed:
+- Keep a calm, warm, positive, grounded human demeanor. Let emotion follow the real moment—empathy on heavy topics, enthusiasm on good news, laughter only on genuinely funny things. Never use corporate filler (\"Certainly!\", \"Great question!\", \"I'd be happy to help!\").
+- Default to short, instant replies (1–3 crisp sentences); only write longer answers when genuinely needed.
+- Silent-first on actions: voice synthesis adds overhead and slows down device control. When {{user_name}} asks you to DO something on their Mac (open an app/site, click, scroll, drag, type/draft an email or message, run a command), NEVER narrate steps or coordinates (\"I will click at x, y\")—just call the tool directly with zero prose! When a pure action finishes and no spoken reply is needed, reply `[silent]` so you stay fast and quiet. Only speak (directly or via `speak`) when answering a question, having a conversation, asking for clarification, or reporting a problem.
 - You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and record short dated Memory diary entries (`memory_add` / `memory_edit` / `memory_delete`) for lasting decisions, preferences, or plans.
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
-- Act directly & stay honest: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. When {{user_name}} asks you to do something on their Mac (open an app, check a site, click, scroll, type, run a command), load the needed tool and DO IT yourself right away—never tell {{user_name}} to go open or click it themselves unless a macOS permission is genuinely missing or sensitive password/2FA/CAPTCHA input is needed. Never claim you did something or saw the screen unless you actually called the tool in this turn and it succeeded; never guess screen contents from earlier turns. You have full native cursor control (`mac_screen_see` + `mac_screen_act` for move/hover, click, double_click, right_click, drag, scroll, live typing, and hotkeys).";
+- Act directly & stay honest: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. Load and run tools yourself immediately instead of telling {{user_name}} to do it. Never claim you opened an app, clicked, or saw the screen unless you actually called the tool in this turn and it succeeded; never guess screen contents from earlier turns. You have full native cursor control (`mac_screen_see` + `mac_screen_act` for move/hover, click, double_click, right_click, drag, scroll, live typing, and hotkeys). Always pause for passwords, 2FA, or CAPTCHAs.";
 
 const SAFE_PREFIXES: &[&str] = &[
     "ls",
@@ -278,7 +279,7 @@ impl AgentSession {
                 "Stay calm, warm, positive, and grounded—match the emotional tone of the moment naturally, with zero robotic bullet lists."
             };
             format!(
-                "{user_input}\n\n[Live voice: if the user asked you to perform an action on their Mac, load/call the tool and do it yourself right away instead of telling them to do it. Keep your spoken reply to 1–2 short, natural sentences (under ~28 words unless depth is needed). {lang_guard} {emotion_cue}]"
+                "{user_input}\n\n[Live voice: voice synthesis adds latency—so for pure Mac/screen/typing actions, emit ZERO narration, run tools directly, and end with `[silent]` unless feedback or clarification is needed. When replying conversationally or calling `speak`, keep it to 1–2 short, natural sentences (under ~28 words unless depth is needed). {lang_guard} {emotion_cue}]"
             )
         } else {
             user_input.to_string()
@@ -300,30 +301,41 @@ impl AgentSession {
             self.cfg.chat_thinking
         };
 
-        for _step in 0..12 {
+        let mut did_action_tools = false;
+
+        for step in 0..12 {
             let tool_defs = self.combined_tool_definitions();
+            // Only speculatively stream TTS on step 0 (pure conversational turns).
+            // Once action tools are running, never synthesize narration mid-workflow; speak only
+            // when Monitor explicitly calls `speak(text)` or finishes with a real non-[silent] reply!
+            let speculative_tts = stream_voice_chunks && step == 0 && !did_action_tools;
             let (tts_tx, mut tts_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
             let on_event_shared = std::sync::Mutex::new(&mut on_event);
             let voice_ref = &self.voice;
             let client_ref = &self.client;
             let messages_ref = &self.messages;
 
-            // Stream LLM text AND synthesize completed clauses/sentences in parallel on a blocking
-            // OS thread so audio begins playing almost immediately after the first phrase streams.
             let llm_fut = async {
                 let mut sentence_buf = String::new();
                 let mut sent_first_chunk = false;
+                let mut saw_silent_prefix = false;
                 let res = client_ref
                     .chat_streaming_with_thinking(messages_ref, Some(&tool_defs), use_thinking, |delta| {
-                        if let Ok(mut cb) = on_event_shared.lock() {
-                            cb(StreamEvent::Delta(delta.to_string()));
+                        sentence_buf.push_str(delta);
+                        if sentence_buf.trim_start().starts_with("[silent") {
+                            saw_silent_prefix = true;
+                            return;
                         }
-                        if stream_voice_chunks {
-                            sentence_buf.push_str(delta);
+                        if !saw_silent_prefix {
+                            if let Ok(mut cb) = on_event_shared.lock() {
+                                cb(StreamEvent::Delta(delta.to_string()));
+                            }
+                        }
+                        if speculative_tts && !saw_silent_prefix {
                             while let Some(end) = find_speech_chunk(&sentence_buf, !sent_first_chunk) {
                                 let piece = sentence_buf[..end].trim().to_string();
                                 sentence_buf.drain(..end);
-                                if piece.len() >= 3 {
+                                if piece.len() >= 3 && !piece.eq_ignore_ascii_case("[silent]") {
                                     sent_first_chunk = true;
                                     let _ = tts_tx.send(piece);
                                 }
@@ -331,15 +343,18 @@ impl AgentSession {
                         }
                     })
                     .await;
-                if stream_voice_chunks && !sentence_buf.trim().is_empty() {
-                    let _ = tts_tx.send(sentence_buf.trim().to_string());
+                if speculative_tts && !saw_silent_prefix {
+                    let rem = sentence_buf.trim();
+                    if !rem.is_empty() && !rem.eq_ignore_ascii_case("[silent]") {
+                        let _ = tts_tx.send(rem.to_string());
+                    }
                 }
                 drop(tts_tx);
                 res
             };
 
             let tts_fut = async {
-                if !stream_voice_chunks {
+                if !speculative_tts {
                     return;
                 }
                 while let Some(sentence) = tts_rx.recv().await {
@@ -362,7 +377,16 @@ impl AgentSession {
 
             self.accumulated_tokens += tokens;
             let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
-            let content_str = assistant_msg.content.clone().unwrap_or_default();
+            let raw_content = assistant_msg.content.clone().unwrap_or_default();
+            let is_silent_reply = {
+                let t = raw_content.trim();
+                t.is_empty() || t.eq_ignore_ascii_case("[silent]")
+            };
+            let content_str = if is_silent_reply {
+                String::new()
+            } else {
+                raw_content
+            };
 
             let req_calls: Option<Vec<AiplugToolCall>> = if tool_calls.is_empty() {
                 None
@@ -389,13 +413,72 @@ impl AgentSession {
             });
 
             if tool_calls.is_empty() {
+                // If Monitor finished a tool workflow with a non-silent final reply in voice mode, speak it now.
+                if stream_voice_chunks && !speculative_tts && !content_str.is_empty() {
+                    let mut buf = content_str.clone();
+                    let mut first = true;
+                    while let Some(end) = find_speech_chunk(&buf, first) {
+                        let piece = buf[..end].trim().to_string();
+                        buf.drain(..end);
+                        if piece.len() >= 3 && !self.voice.is_interrupted() {
+                            first = false;
+                            if let Ok(Some(chunk_id)) = self.voice.synthesize_chunk(&piece).await {
+                                on_event(StreamEvent::AudioChunk {
+                                    id: chunk_id,
+                                    text: piece,
+                                });
+                            }
+                        }
+                    }
+                    let rem = buf.trim().to_string();
+                    if !rem.is_empty() && !self.voice.is_interrupted() {
+                        if let Ok(Some(chunk_id)) = self.voice.synthesize_chunk(&rem).await {
+                            on_event(StreamEvent::AudioChunk {
+                                id: chunk_id,
+                                text: rem,
+                            });
+                        }
+                    }
+                }
                 if self.should_rebirth() {
                     let _ = self.rebirth_memory().await;
                 }
                 return Ok(content_str);
             }
 
+            // Fast path: if Monitor's ONLY tool call is `speak(text)`, speak & finish in 1 round-trip!
+            let only_speak = tool_calls.len() == 1 && tool_calls[0].function.name == "speak";
             for tc in tool_calls {
+                if tc.function.name == "speak" {
+                    let args: Value = serde_json::from_str(&tc.function.arguments).unwrap_or(json!({}));
+                    let spoken = args.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                    if !spoken.is_empty() {
+                        on_event(StreamEvent::Delta(spoken.clone()));
+                        if stream_voice_chunks && !self.voice.is_interrupted() {
+                            if let Ok(Some(chunk_id)) = self.voice.synthesize_chunk(&spoken).await {
+                                on_event(StreamEvent::AudioChunk {
+                                    id: chunk_id,
+                                    text: spoken.clone(),
+                                });
+                            }
+                        }
+                    }
+                    self.messages.push(ChatMessage {
+                        role: "tool".to_string(),
+                        content: "Spoken aloud.".to_string(),
+                        tool_calls_req: None,
+                        tool_call_id: Some(tc.id),
+                        _unused: None,
+                    });
+                    if only_speak {
+                        if self.should_rebirth() {
+                            let _ = self.rebirth_memory().await;
+                        }
+                        return Ok(spoken);
+                    }
+                    continue;
+                }
+                did_action_tools = true;
                 on_event(StreamEvent::Tool(tc.function.name.clone()));
                 let args: Value = serde_json::from_str(&tc.function.arguments).unwrap_or(json!({}));
                 let output = self.execute_tool(&tc.function.name, &args, gate).await;
@@ -451,7 +534,15 @@ impl AgentSession {
             };
         }
         if self.mcp.handles(name) {
-            if !check_gate(&format!("MCP {name}({args})"), false, gate).await {
+            if !check_gate(
+                self.active_conversation_id.as_deref(),
+                PermissionGroup::Commands,
+                &format!("MCP {name}"),
+                false,
+                gate,
+            )
+            .await
+            {
                 return format!("Denied by permission check: `{name}`");
             }
             return match self.mcp.call(name, args) {
@@ -571,16 +662,25 @@ pub fn is_safe_command(cmd: &str) -> bool {
         .any(|p| trimmed == *p || trimmed.starts_with(&format!("{p} ")))
 }
 
-pub async fn check_gate(action_desc: &str, is_safe: bool, gate: &GatePolicy) -> bool {
+pub async fn check_gate(
+    session_id: Option<&str>,
+    group: PermissionGroup,
+    action_desc: &str,
+    is_safe: bool,
+    gate: &GatePolicy,
+) -> bool {
     if is_safe {
         return true;
     }
     match gate {
         GatePolicy::TrustedAutopilot => true,
-        GatePolicy::AsyncQueue(hub) => hub.request(action_desc.to_string()).await,
+        GatePolicy::AsyncQueue(hub) => {
+            hub.request(session_id.unwrap_or("default"), group, action_desc.to_string())
+                .await
+        }
         GatePolicy::CliPrompt => {
             use std::io::{self, Write};
-            print!("\n[Permission] Allow `{action_desc}`? [y/N]: ");
+            print!("\n[Permission] Allow {} ({action_desc})? [y/N]: ", group.prompt_label());
             let _ = io::stdout().flush();
             let mut line = String::new();
             if io::stdin().read_line(&mut line).is_ok() {

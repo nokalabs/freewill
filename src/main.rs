@@ -8,6 +8,7 @@ mod gatekeeper;
 mod hardware;
 mod mcp;
 mod memory;
+mod offline_models;
 mod pulse;
 mod tools;
 mod voice;
@@ -270,6 +271,7 @@ async fn main() -> Result<()> {
                 voice,
                 keep_awake,
                 pulse_tx: alert_tx,
+                offline_pull: Arc::new(RwLock::new(offline_models::OfflinePullStatus::idle())),
             });
             let listener = tokio::net::TcpListener::bind(&addr).await?;
             println!("Freewill daemon listening on http://{addr}");

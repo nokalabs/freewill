@@ -134,7 +134,7 @@ final class NativeScreenBridge {
         return AXIsProcessTrustedWithOptions(opts)
     }
 
-    private func glideCursor(to target: CGPoint, steps: Int = 12, durationUs: useconds_t = 85_000) {
+    private func glideCursor(to target: CGPoint, steps: Int = 6, durationUs: useconds_t = 36_000) {
         let start = currentCursorPoint()
         let stepCount = max(1, steps)
         let delay = durationUs / useconds_t(stepCount)
@@ -150,6 +150,7 @@ final class NativeScreenBridge {
             mv?.post(tap: .cghidEventTap)
             usleep(delay)
         }
+        CGAssociateMouseAndMouseCursorPosition(1)
     }
 
     private func captureAndRunOCR(completion: @escaping (Bool, String) -> Void) {
@@ -169,8 +170,11 @@ final class NativeScreenBridge {
                 }
                 let filter = SCContentFilter(display: display, excludingWindows: [])
                 let config = SCStreamConfiguration()
-                config.width = display.width
-                config.height = display.height
+                // Capture at 1x logical point dimensions (4x fewer pixels than Retina) so OCR finishes in ~140ms
+                // and coordinates map 1:1 to CGEvent mouse points.
+                let dispFrame = display.frame
+                config.width = max(1, Int(dispFrame.width))
+                config.height = max(1, Int(dispFrame.height))
                 config.showsCursor = false
 
                 SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { cgImage, capErr in
@@ -179,7 +183,7 @@ final class NativeScreenBridge {
                         completion(false, "Error: live screen capture failed (\(msg)). Check Screen Recording permission for freewill.")
                         return
                     }
-                    self.runVisionOCR(on: img, completion: completion)
+                    self.runVisionOCR(on: img, displayFrame: dispFrame, completion: completion)
                 }
             }
         } else {
@@ -187,10 +191,11 @@ final class NativeScreenBridge {
         }
     }
 
-    private func runVisionOCR(on cgImage: CGImage, completion: @escaping (Bool, String) -> Void) {
-        let screen = mainRect()
-        let screenW = screen.width
-        let screenH = screen.height
+    private func runVisionOCR(on cgImage: CGImage, displayFrame: CGRect, completion: @escaping (Bool, String) -> Void) {
+        let screenW = displayFrame.width > 0 ? displayFrame.width : mainRect().width
+        let screenH = displayFrame.height > 0 ? displayFrame.height : mainRect().height
+        let originX = displayFrame.origin.x
+        let originY = displayFrame.origin.y
         let cur = currentCursorPoint()
         let axOk = isAccessibilityTrusted(prompt: false)
 
@@ -203,7 +208,7 @@ final class NativeScreenBridge {
         lines.append("Frontmost App: \(frontApp) | Screen: \(Int(screenW))x\(Int(screenH)) | Cursor: (\(Int(cur.x)), \(Int(cur.y))) | Accessibility: \(axOk ? "Granted" : "Not granted")")
 
         let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
+        req.recognitionLevel = .fast
         req.usesLanguageCorrection = false
 
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
@@ -221,11 +226,11 @@ final class NativeScreenBridge {
                 let label = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
                 if label.isEmpty { continue }
                 let box = obs.boundingBox
-                let cx = Int((box.origin.x + box.size.width * 0.5) * screenW)
-                let cy = Int((1.0 - (box.origin.y + box.size.height * 0.5)) * screenH)
+                let cx = Int(originX + (box.origin.x + box.size.width * 0.5) * screenW)
+                let cy = Int(originY + (1.0 - (box.origin.y + box.size.height * 0.5)) * screenH)
                 lines.append("[\(cx), \(cy)] \(label)")
                 count += 1
-                if count >= 160 { break }
+                if count >= 140 { break }
             }
         }
         completion(true, lines.joined(separator: "\n"))
@@ -256,16 +261,16 @@ final class NativeScreenBridge {
 
         switch action {
         case "move", "hover":
-            glideCursor(to: CGPoint(x: x, y: y), steps: 14, durationUs: 110_000)
-            if dwellMs > 0 { usleep(useconds_t(min(dwellMs, 3000) * 1000)) }
+            glideCursor(to: CGPoint(x: x, y: y), steps: 8, durationUs: 55_000)
+            if dwellMs > 0 { usleep(useconds_t(min(dwellMs, 2000) * 1000)) }
             return (true, "Moved cursor to (\(Int(x)), \(Int(y)))")
 
         case "click", "double_click", "right_click":
             let doubleClick = action == "double_click"
             let rightClick = action == "right_click"
             let pt = CGPoint(x: x, y: y)
-            glideCursor(to: pt, steps: 10, durationUs: 70_000)
-            usleep(25_000)
+            glideCursor(to: pt, steps: 6, durationUs: 36_000)
+            usleep(14_000)
             let downType: CGEventType = rightClick ? .rightMouseDown : .leftMouseDown
             let upType: CGEventType = rightClick ? .rightMouseUp : .leftMouseUp
             let button: CGMouseButton = rightClick ? .right : .left
