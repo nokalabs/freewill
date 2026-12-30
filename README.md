@@ -15,8 +15,6 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-18181b?style=flat" alt="MIT Licence" /></a>
 </p>
 
----
-
 ## What it does
 
 - **Monitor & background agents** — one coordinator delegates parallel tasks to focused agents and reports back cleanly.
