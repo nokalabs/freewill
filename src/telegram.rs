@@ -521,19 +521,209 @@ async fn send_text(http: &reqwest::Client, base: &str, chat_id: i64, text: &str)
     Ok(())
 }
 
+fn escape_html_tg(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Converts standard Markdown (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``,
+/// fenced code blocks, `# headings`, `> blockquotes`, `- bullets`, `[label](url)`)
+/// into safe Telegram Bot API HTML (`parse_mode: "HTML"`).
+pub fn markdown_to_telegram_html(md: &str) -> String {
+    let mut out = String::with_capacity(md.len() + 32);
+    let mut in_code_block = false;
+    let mut code_buf = String::new();
+    let lines: Vec<&str> = md.lines().collect();
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let trimmed = raw_line.trim_start();
+        if trimmed.starts_with("```") {
+            if in_code_block {
+                out.push_str("<pre><code>");
+                out.push_str(&escape_html_tg(code_buf.trim_end_matches('\n')));
+                out.push_str("</code></pre>");
+                code_buf.clear();
+                in_code_block = false;
+                if idx + 1 < lines.len() {
+                    out.push('\n');
+                }
+            } else {
+                in_code_block = true;
+                code_buf.clear();
+            }
+            continue;
+        }
+        if in_code_block {
+            code_buf.push_str(raw_line);
+            code_buf.push('\n');
+            continue;
+        }
+
+        // Blockquotes (`> text`)
+        if let Some(rest) = trimmed.strip_prefix("> ") {
+            out.push_str("<blockquote>");
+            out.push_str(&format_inline_md(rest));
+            out.push_str("</blockquote>");
+        } else if let Some(h) = strip_md_heading(trimmed) {
+            out.push_str("<b>");
+            out.push_str(&format_inline_md(h));
+            out.push_str("</b>");
+        } else if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            out.push_str("• ");
+            out.push_str(&format_inline_md(item));
+        } else {
+            out.push_str(&format_inline_md(raw_line));
+        }
+
+        if idx + 1 < lines.len() {
+            out.push('\n');
+        }
+    }
+
+    // Handle an unclosed code fence gracefully while streaming mid-block
+    if in_code_block && !code_buf.is_empty() {
+        out.push_str("<pre><code>");
+        out.push_str(&escape_html_tg(code_buf.trim_end_matches('\n')));
+        out.push_str("</code></pre>");
+    }
+
+    out
+}
+
+fn strip_md_heading(line: &str) -> Option<&str> {
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        line[hashes..].strip_prefix(' ').map(str::trim)
+    } else {
+        None
+    }
+}
+
+fn format_inline_md(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut i = 0;
+
+    while i < n {
+        // Inline code: `...`
+        if chars[i] == '`' {
+            if let Some(end) = chars[i + 1..].iter().position(|&c| c == '`') {
+                let inner: String = chars[i + 1..i + 1 + end].iter().collect();
+                out.push_str("<code>");
+                out.push_str(&escape_html_tg(&inner));
+                out.push_str("</code>");
+                i += end + 2;
+                continue;
+            }
+        }
+        // Markdown link: [label](https://...)
+        if chars[i] == '[' {
+            if let Some(close_br) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let after = i + 1 + close_br + 1;
+                if after < n && chars[after] == '(' {
+                    if let Some(close_p) = chars[after + 1..].iter().position(|&c| c == ')') {
+                        let label: String = chars[i + 1..i + 1 + close_br].iter().collect();
+                        let url: String = chars[after + 1..after + 1 + close_p].iter().collect();
+                        if url.starts_with("http://") || url.starts_with("https://") {
+                            out.push_str("<a href=\"");
+                            out.push_str(&escape_html_tg(&url).replace('"', "&quot;"));
+                            out.push_str("\">");
+                            out.push_str(&escape_html_tg(&label));
+                            out.push_str("</a>");
+                            i = after + 1 + close_p + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        // Bold: **text** or __text__
+        if i + 1 < n && ((chars[i] == '*' && chars[i + 1] == '*') || (chars[i] == '_' && chars[i + 1] == '_')) {
+            let marker = chars[i];
+            if let Some(rel_end) = find_double_marker(&chars[i + 2..], marker) {
+                if rel_end > 0 {
+                    let inner: String = chars[i + 2..i + 2 + rel_end].iter().collect();
+                    out.push_str("<b>");
+                    out.push_str(&format_inline_md(&inner));
+                    out.push_str("</b>");
+                    i += 2 + rel_end + 2;
+                    continue;
+                }
+            }
+        }
+        // Strikethrough: ~~text~~
+        if i + 1 < n && chars[i] == '~' && chars[i + 1] == '~' {
+            if let Some(rel_end) = find_double_marker(&chars[i + 2..], '~') {
+                if rel_end > 0 {
+                    let inner: String = chars[i + 2..i + 2 + rel_end].iter().collect();
+                    out.push_str("<s>");
+                    out.push_str(&format_inline_md(&inner));
+                    out.push_str("</s>");
+                    i += 2 + rel_end + 2;
+                    continue;
+                }
+            }
+        }
+        // Italic: *text* (avoid matching standalone `* ` or mid-word underscores)
+        if chars[i] == '*' && i + 1 < n && chars[i + 1] != ' ' && chars[i + 1] != '*' {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == '*') {
+                if rel_end > 0 && chars[i + rel_end] != ' ' {
+                    let inner: String = chars[i + 1..i + 1 + rel_end].iter().collect();
+                    out.push_str("<i>");
+                    out.push_str(&format_inline_md(&inner));
+                    out.push_str("</i>");
+                    i += rel_end + 2;
+                    continue;
+                }
+            }
+        }
+
+        match chars[i] {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
+fn find_double_marker(slice: &[char], marker: char) -> Option<usize> {
+    for j in 0..slice.len().saturating_sub(1) {
+        if slice[j] == marker && slice[j + 1] == marker {
+            return Some(j);
+        }
+    }
+    None
+}
+
 async fn send_text_returning_id(
     http: &reqwest::Client,
     base: &str,
     chat_id: i64,
     text: &str,
 ) -> Result<i64> {
+    let html = markdown_to_telegram_html(text);
     let resp = http
+        .post(format!("{base}/sendMessage"))
+        .json(&json!({ "chat_id": chat_id, "text": html, "parse_mode": "HTML" }))
+        .send()
+        .await?;
+    let val: Value = resp.json().await.unwrap_or_default();
+    if val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Ok(val.pointer("/result/message_id").and_then(|m| m.as_i64()).unwrap_or(0));
+    }
+    // Safe plain-text fallback if a mid-stream fragment ever has invalid HTML
+    let fallback = http
         .post(format!("{base}/sendMessage"))
         .json(&json!({ "chat_id": chat_id, "text": text }))
         .send()
         .await?;
-    let val: Value = resp.json().await.unwrap_or_default();
-    Ok(val.pointer("/result/message_id").and_then(|m| m.as_i64()).unwrap_or(0))
+    let fval: Value = fallback.json().await.unwrap_or_default();
+    Ok(fval.pointer("/result/message_id").and_then(|m| m.as_i64()).unwrap_or(0))
 }
 
 async fn edit_text(
@@ -546,15 +736,28 @@ async fn edit_text(
     if message_id <= 0 {
         return Ok(());
     }
-    let _ = http
+    let html = markdown_to_telegram_html(text);
+    let resp = http
         .post(format!("{base}/editMessageText"))
         .json(&json!({
             "chat_id": chat_id,
             "message_id": message_id,
-            "text": text
+            "text": html,
+            "parse_mode": "HTML"
         }))
         .send()
         .await?;
+    if !resp.status().is_success() {
+        let _ = http
+            .post(format!("{base}/editMessageText"))
+            .json(&json!({
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": text
+            }))
+            .send()
+            .await;
+    }
     Ok(())
 }
 
@@ -897,4 +1100,19 @@ async fn resolve_device_location(http: &reqwest::Client) -> Result<(f64, f64, St
         }
     }
     bail!("Network location lookup unavailable")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_markdown_to_telegram_html() {
+        let md = "## Plan\n- **Bold** and *italic* and `x < 5 & y > 2`\n> Note with [Link](https://nokalabs.com)\n```rust\nlet a = 1 < 2;\n```";
+        let html = markdown_to_telegram_html(md);
+        assert!(html.contains("<b>Plan</b>"));
+        assert!(html.contains("• <b>Bold</b> and <i>italic</i> and <code>x &lt; 5 &amp; y &gt; 2</code>"));
+        assert!(html.contains("<blockquote>Note with <a href=\"https://nokalabs.com\">Link</a></blockquote>"));
+        assert!(html.contains("<pre><code>let a = 1 &lt; 2;</code></pre>"));
+    }
 }
