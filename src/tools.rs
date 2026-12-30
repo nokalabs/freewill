@@ -351,7 +351,7 @@ pub async fn execute_worker_safe_tool(name: &str, args: &Value) -> String {
         "search_files" => tool_search_files(args),
         "web_search" => tool_web_search(args).await,
         "web_fetch" => tool_web_fetch(args).await,
-        "mac_screen_see" => tool_mac_screen_see(),
+        "mac_screen_see" => tool_mac_screen_see().await,
         "github_cli" => {
             let gh_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("");
             if !is_safe_gh(gh_args) {
@@ -507,7 +507,7 @@ pub async fn execute_tool(
         "search_files" => tool_search_files(args),
         "web_search" => tool_web_search(args).await,
         "web_fetch" => tool_web_fetch(args).await,
-        "mac_screen_see" => tool_mac_screen_see(),
+        "mac_screen_see" => tool_mac_screen_see().await,
         "github_cli" => {
             let gh_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("");
             let full = format!("gh {gh_args}");
@@ -1032,12 +1032,10 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy) -> String {
     }
 }
 
+pub const NATIVE_BRIDGE_URL: &str = "http://127.0.0.1:3778";
+
 pub fn mac_ui_bin() -> String {
     if let Some(home) = dirs::home_dir() {
-        let app_bin = home.join("Applications/Freewill.app/Contents/MacOS/freewill-mac-ui");
-        if app_bin.exists() {
-            return app_bin.to_string_lossy().to_string();
-        }
         let cargo_bin = home.join(".cargo/bin/freewill-mac-ui");
         if cargo_bin.exists() {
             return cargo_bin.to_string_lossy().to_string();
@@ -1046,7 +1044,20 @@ pub fn mac_ui_bin() -> String {
     "freewill-mac-ui".to_string()
 }
 
-fn tool_mac_screen_see() -> String {
+async fn tool_mac_screen_see() -> String {
+    // Prefer the in-process ScreenCaptureKit + Vision OCR bridge inside `Freewill.app`
+    // so Screen Recording & Accessibility belong to one single signed app (`freewill`).
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .unwrap_or_default();
+    if let Ok(resp) = http.get(format!("{NATIVE_BRIDGE_URL}/screen-elements")).send().await {
+        if let Ok(txt) = resp.text().await {
+            if !txt.trim().is_empty() {
+                return truncate(&txt, 9000);
+            }
+        }
+    }
     match Command::new(mac_ui_bin()).arg("screen-elements").output() {
         Ok(o) => {
             let s = String::from_utf8_lossy(&o.stdout).to_string();
@@ -1085,6 +1096,24 @@ async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy) -> String {
     };
     if !check_gate(&desc, false, gate).await {
         return format!("Denied by permission check: {desc}");
+    }
+
+    // Route through `Freewill.app` in-process native bridge first so Accessibility applies cleanly.
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_default();
+    if let Ok(resp) = http
+        .post(format!("{NATIVE_BRIDGE_URL}/act"))
+        .json(args)
+        .send()
+        .await
+    {
+        if let Ok(txt) = resp.text().await {
+            if !txt.trim().is_empty() {
+                return txt;
+            }
+        }
     }
 
     let bin = mac_ui_bin();

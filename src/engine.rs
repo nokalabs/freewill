@@ -69,7 +69,7 @@ pub enum GatePolicy {
 pub enum StreamEvent {
     Delta(String),
     Tool(String),
-    AudioChunk(u64),
+    AudioChunk { id: u64, text: String },
 }
 
 pub struct AgentSession {
@@ -348,7 +348,10 @@ impl AgentSession {
                     }
                     if let Ok(Some(chunk_id)) = voice_ref.synthesize_chunk(&sentence).await {
                         if let Ok(mut cb) = on_event_shared.lock() {
-                            cb(StreamEvent::AudioChunk(chunk_id));
+                            cb(StreamEvent::AudioChunk {
+                                id: chunk_id,
+                                text: sentence,
+                            });
                         }
                     }
                 }

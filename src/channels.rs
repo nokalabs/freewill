@@ -796,6 +796,19 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/permissions/mac",
             get(|| async move {
+                let http = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(3))
+                    .build()
+                    .unwrap_or_default();
+                if let Ok(resp) = http
+                    .get(format!("{}/status", crate::tools::NATIVE_BRIDGE_URL))
+                    .send()
+                    .await
+                {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        return Json(val);
+                    }
+                }
                 let bin = crate::tools::mac_ui_bin();
                 let res = tokio::task::spawn_blocking(move || {
                     Command::new(bin)
@@ -813,6 +826,20 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/permissions/mac/grant",
             post(|Json(req): Json<MacPermReq>| async move {
+                let http = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(4))
+                    .build()
+                    .unwrap_or_default();
+                if let Ok(resp) = http
+                    .post(format!("{}/grant", crate::tools::NATIVE_BRIDGE_URL))
+                    .json(&json!({ "kind": req.kind }))
+                    .send()
+                    .await
+                {
+                    if let Ok(val) = resp.json::<Value>().await {
+                        return Json(val);
+                    }
+                }
                 let bin = crate::tools::mac_ui_bin();
                 let arg = if req.kind == "screen_recording" {
                     "prompt-screen-recording"
@@ -849,9 +876,11 @@ pub fn build_router(state: AppState) -> Router {
                 if audio.is_empty() {
                     return Json(json!({ "text": "", "error": "empty audio" }));
                 }
+                // CRITICAL: NEVER lock `st.agent` here! During tool permission prompts,
+                // `/api/chat/stream` holds `st.agent` while waiting for vocal "yes"/"no" approval.
                 let fallback = {
-                    let guard = st.agent.lock().await;
-                    guard.client().clone()
+                    let cfg = st.cfg.read().await.clone();
+                    crate::aiplug::AiplugClient::from_config(&cfg)
                 };
                 match st.voice.transcribe(audio, &fname, &fallback).await {
                     Ok(text) => Json(json!({ "text": text })),
@@ -946,8 +975,12 @@ pub fn build_router(state: AppState) -> Router {
                             let payload = match ev {
                                 StreamEvent::Delta(d) => json!({ "type": "delta", "delta": d }),
                                 StreamEvent::Tool(t) => json!({ "type": "tool", "name": t }),
-                                StreamEvent::AudioChunk(id) => {
-                                    json!({ "type": "audio", "url": format!("/api/voice/chunk/{id}") })
+                                StreamEvent::AudioChunk { id, text } => {
+                                    json!({
+                                        "type": "audio",
+                                        "url": format!("/api/voice/chunk/{id}"),
+                                        "text": strip_emotion_tags_display(&text)
+                                    })
                                 }
                             };
                             let _ = tx_events.try_send(Ok(Event::default().data(payload.to_string())));
@@ -979,9 +1012,10 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Strips inline vocal/emotion cues like `[chuckle]`, `[laugh]`, `[sigh]`, `[smile]` from
-/// displayed/saved text while leaving them intact in the live TTS speech script.
+/// Strips inline vocal/emotion cues AND any leaked model-internal tool/XML markup from
+/// displayed/saved text while leaving vocal cues intact in the live TTS speech script.
 fn strip_emotion_tags_display(text: &str) -> String {
+    let text = crate::aiplug::strip_leaked_markup(text);
     const CUE_WORDS: &[&str] = &[
         "laugh", "laughs", "laughing", "chuckle", "chuckles", "chuckling", "giggle", "giggles",
         "sigh", "sighs", "sighing", "gasp", "gasps", "cough", "coughs", "groan", "sniff",

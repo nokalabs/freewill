@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var mouseTimer: Timer?
     private var hudFadedByHover = false
     private var hudVoiceActive = false
+    private let screenBridge = NativeScreenBridge()
 
     private let baseURL = "http://127.0.0.1:3777"
 
@@ -40,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         globalAppDelegate = self
         NSApp.setActivationPolicy(.accessory)
         NSApp.appearance = NSAppearance(named: .darkAqua)
+        screenBridge.start(port: 3778)
         ensureDaemonRunning()
 
         setupMainMenu()
@@ -49,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        screenBridge.stop()
         mouseTimer?.invalidate()
         if let hk = hotKeyRef {
             UnregisterEventHotKey(hk)
@@ -428,7 +431,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         if isDaemonHealthy() { return }
 
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let bin = home.appendingPathComponent(".cargo/bin/freewill")
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/freewill-daemon")
+        let fallback = home.appendingPathComponent(".cargo/bin/freewill")
+        let bin = FileManager.default.isExecutableFile(atPath: bundled.path) ? bundled : fallback
         guard FileManager.default.isExecutableFile(atPath: bin.path) else { return }
 
         let proc = Process()
@@ -462,7 +467,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.run()
+@main
+struct FreewillAppMain {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.run()
+    }
+}

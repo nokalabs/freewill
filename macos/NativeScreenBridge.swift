@@ -1,0 +1,385 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+import Network
+import ScreenCaptureKit
+import Vision
+
+/// In-process macOS ScreenCaptureKit + Vision OCR + Accessibility cursor/keyboard bridge.
+/// Runs inside `Freewill.app/Contents/MacOS/freewill` on `127.0.0.1:3778` so ONE single
+/// signed macOS app owns Screen Recording, Accessibility, and Microphone permissions.
+final class NativeScreenBridge {
+    private var listener: NWListener?
+    private let queue = DispatchQueue(label: "com.nokalabs.freewill.native-bridge", qos: .userInitiated)
+
+    func start(port: UInt16 = 3778) {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
+        guard let lst = try? NWListener(using: params) else { return }
+        lst.newConnectionHandler = { [weak self] conn in
+            self?.handleConnection(conn)
+        }
+        lst.start(queue: queue)
+        listener = lst
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+    }
+
+    private func handleConnection(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
+            guard let self = self, let data = data, let raw = String(data: data, encoding: .utf8) else {
+                conn.cancel()
+                return
+            }
+            let parts = raw.components(separatedBy: "\r\n\r\n")
+            let headLines = (parts.first ?? "").components(separatedBy: "\r\n")
+            let reqLine = (headLines.first ?? "").split(separator: " ")
+            let method = reqLine.count > 0 ? String(reqLine[0]) : "GET"
+            let path = reqLine.count > 1 ? String(reqLine[1]) : "/"
+            let bodyStr = parts.count > 1 ? parts.dropFirst().joined(separator: "\r\n\r\n") : ""
+
+            self.route(method: method, path: path, body: bodyStr) { status, contentType, respBody in
+                let payload = respBody.data(using: .utf8) ?? Data()
+                let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
+                var full = Data(header.utf8)
+                full.append(payload)
+                conn.send(content: full, completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+            }
+        }
+    }
+
+    private func route(
+        method: String,
+        path: String,
+        body: String,
+        reply: @escaping (String, String, String) -> Void
+    ) {
+        if path == "/status" {
+            let ax = isAccessibilityTrusted(prompt: false)
+            let sr = CGPreflightScreenCaptureAccess()
+            reply("200 OK", "application/json", "{\"accessibility\":\(ax ? "true" : "false"),\"screen_recording\":\(sr ? "true" : "false")}")
+            return
+        }
+
+        if path == "/grant" && method == "POST" {
+            let obj = (try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]) ?? [:]
+            let kind = (obj["kind"] as? String) ?? "accessibility"
+            DispatchQueue.main.async {
+                if kind == "screen_recording" {
+                    let ok = CGRequestScreenCaptureAccess()
+                    if !ok, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                        NSWorkspace.shared.open(url)
+                    }
+                    reply("200 OK", "application/json", "{\"screen_recording\":\(ok ? "true" : "false")}")
+                } else {
+                    let ok = self.isAccessibilityTrusted(prompt: true)
+                    if !ok, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                        NSWorkspace.shared.open(url)
+                    }
+                    reply("200 OK", "application/json", "{\"accessibility\":\(ok ? "true" : "false")}")
+                }
+            }
+            return
+        }
+
+        if path == "/screen-elements" {
+            captureAndRunOCR { ok, text in
+                reply(ok ? "200 OK" : "403 Forbidden", "text/plain; charset=utf-8", text)
+            }
+            return
+        }
+
+        if path == "/act" && method == "POST" {
+            let obj = (try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]) ?? [:]
+            let (ok, msg) = executeAction(obj)
+            reply(ok ? "200 OK" : "400 Bad Request", "text/plain; charset=utf-8", msg)
+            return
+        }
+
+        reply("404 Not Found", "text/plain", "Not found")
+    }
+
+    private func mainRect() -> CGRect {
+        var r = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        if Thread.isMainThread {
+            r = NSScreen.main?.frame ?? r
+        } else {
+            DispatchQueue.main.sync {
+                r = NSScreen.main?.frame ?? r
+            }
+        }
+        return r
+    }
+
+    private func currentCursorPoint() -> CGPoint {
+        var pt = CGPoint.zero
+        let work = {
+            let loc = NSEvent.mouseLocation
+            let screenH = NSScreen.main?.frame.height ?? 900
+            pt = CGPoint(x: loc.x, y: screenH - loc.y)
+        }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
+        return pt
+    }
+
+    private func isAccessibilityTrusted(prompt: Bool) -> Bool {
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
+        return AXIsProcessTrustedWithOptions(opts)
+    }
+
+    private func glideCursor(to target: CGPoint, steps: Int = 12, durationUs: useconds_t = 85_000) {
+        let start = currentCursorPoint()
+        let stepCount = max(1, steps)
+        let delay = durationUs / useconds_t(stepCount)
+        for i in 1...stepCount {
+            let t = Double(i) / Double(stepCount)
+            let ease = t * t * (3.0 - 2.0 * t)
+            let pt = CGPoint(
+                x: start.x + (target.x - start.x) * ease,
+                y: start.y + (target.y - start.y) * ease
+            )
+            CGWarpMouseCursorPosition(pt)
+            let mv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)
+            mv?.post(tap: .cghidEventTap)
+            usleep(delay)
+        }
+    }
+
+    private func captureAndRunOCR(completion: @escaping (Bool, String) -> Void) {
+        if !CGPreflightScreenCaptureAccess() {
+            DispatchQueue.main.async { _ = CGRequestScreenCaptureAccess() }
+            completion(false, "Error: macOS Screen Recording permission is NOT granted for freewill. Enable freewill in System Settings -> Privacy & Security -> Screen Recording (or Settings -> Permissions), then restart freewill if macOS asks.")
+            return
+        }
+
+        if #available(macOS 14.0, *) {
+            SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
+                guard let self = self else { return }
+                guard error == nil, let display = content?.displays.first else {
+                    let msg = error?.localizedDescription ?? "No display found"
+                    completion(false, "Error: live screen capture unavailable (\(msg)). Check Screen Recording permission for freewill in System Settings -> Privacy & Security -> Screen Recording.")
+                    return
+                }
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                let config = SCStreamConfiguration()
+                config.width = display.width
+                config.height = display.height
+                config.showsCursor = false
+
+                SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { cgImage, capErr in
+                    guard capErr == nil, let img = cgImage else {
+                        let msg = capErr?.localizedDescription ?? "capture failed"
+                        completion(false, "Error: live screen capture failed (\(msg)). Check Screen Recording permission for freewill.")
+                        return
+                    }
+                    self.runVisionOCR(on: img, completion: completion)
+                }
+            }
+        } else {
+            completion(false, "Error: macOS 14+ required for ScreenCaptureKit live vision.")
+        }
+    }
+
+    private func runVisionOCR(on cgImage: CGImage, completion: @escaping (Bool, String) -> Void) {
+        let screen = mainRect()
+        let screenW = screen.width
+        let screenH = screen.height
+        let cur = currentCursorPoint()
+        let axOk = isAccessibilityTrusted(prompt: false)
+
+        var frontApp = "Unknown"
+        DispatchQueue.main.sync {
+            frontApp = NSWorkspace.shared.frontmostApplication?.localizedName ?? "Unknown"
+        }
+
+        var lines: [String] = []
+        lines.append("Frontmost App: \(frontApp) | Screen: \(Int(screenW))x\(Int(screenH)) | Cursor: (\(Int(cur.x)), \(Int(cur.y))) | Accessibility: \(axOk ? "Granted" : "Not granted")")
+
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([req])
+        } catch {
+            completion(false, "Vision OCR error: \(error)")
+            return
+        }
+
+        if let results = req.results {
+            var count = 0
+            for obs in results {
+                guard let top = obs.topCandidates(1).first else { continue }
+                let label = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                if label.isEmpty { continue }
+                let box = obs.boundingBox
+                let cx = Int((box.origin.x + box.size.width * 0.5) * screenW)
+                let cy = Int((1.0 - (box.origin.y + box.size.height * 0.5)) * screenH)
+                lines.append("[\(cx), \(cy)] \(label)")
+                count += 1
+                if count >= 160 { break }
+            }
+        }
+        completion(true, lines.joined(separator: "\n"))
+    }
+
+    private func executeAction(_ obj: [String: Any]) -> (Bool, String) {
+        let action = (obj["action"] as? String) ?? ""
+        if action == "open_url" {
+            let urlStr = (obj["text"] as? String) ?? ""
+            guard let u = URL(string: urlStr) else { return (false, "Invalid URL: \(urlStr)") }
+            let ok = NSWorkspace.shared.open(u)
+            return ok ? (true, "Opened \(urlStr)") : (false, "Failed opening \(urlStr)")
+        }
+
+        guard isAccessibilityTrusted(prompt: false) else {
+            DispatchQueue.main.async { _ = self.isAccessibilityTrusted(prompt: true) }
+            return (false, "Error: macOS Accessibility permission is NOT granted for freewill. Enable freewill in System Settings -> Privacy & Security -> Accessibility (or Settings -> Permissions), then retry.")
+        }
+
+        let x = (obj["x"] as? NSNumber)?.doubleValue ?? 0
+        let y = (obj["y"] as? NSNumber)?.doubleValue ?? 0
+        let x2 = (obj["x2"] as? NSNumber)?.doubleValue ?? x
+        let y2 = (obj["y2"] as? NSNumber)?.doubleValue ?? y
+        let dx = (obj["dx"] as? NSNumber)?.int32Value ?? 0
+        let dy = (obj["dy"] as? NSNumber)?.int32Value ?? -320
+        let dwellMs = (obj["dwell_ms"] as? NSNumber)?.intValue ?? 200
+        let text = (obj["text"] as? String) ?? ""
+
+        switch action {
+        case "move", "hover":
+            glideCursor(to: CGPoint(x: x, y: y), steps: 14, durationUs: 110_000)
+            if dwellMs > 0 { usleep(useconds_t(min(dwellMs, 3000) * 1000)) }
+            return (true, "Moved cursor to (\(Int(x)), \(Int(y)))")
+
+        case "click", "double_click", "right_click":
+            let doubleClick = action == "double_click"
+            let rightClick = action == "right_click"
+            let pt = CGPoint(x: x, y: y)
+            glideCursor(to: pt, steps: 10, durationUs: 70_000)
+            usleep(25_000)
+            let downType: CGEventType = rightClick ? .rightMouseDown : .leftMouseDown
+            let upType: CGEventType = rightClick ? .rightMouseUp : .leftMouseUp
+            let button: CGMouseButton = rightClick ? .right : .left
+            let clicks = doubleClick ? 2 : 1
+            for i in 1...clicks {
+                let down = CGEvent(mouseEventSource: nil, mouseType: downType, mouseCursorPosition: pt, mouseButton: button)
+                down?.setIntegerValueField(.mouseEventClickState, value: Int64(i))
+                down?.post(tap: .cghidEventTap)
+                usleep(24_000)
+                let up = CGEvent(mouseEventSource: nil, mouseType: upType, mouseCursorPosition: pt, mouseButton: button)
+                up?.setIntegerValueField(.mouseEventClickState, value: Int64(i))
+                up?.post(tap: .cghidEventTap)
+                usleep(30_000)
+            }
+            let kind = rightClick ? "Right-clicked" : (doubleClick ? "Double-clicked" : "Clicked")
+            return (true, "\(kind) at (\(Int(x)), \(Int(y)))")
+
+        case "drag":
+            let start = CGPoint(x: x, y: y)
+            let end = CGPoint(x: x2, y: y2)
+            glideCursor(to: start, steps: 10, durationUs: 70_000)
+            usleep(30_000)
+            let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left)
+            down?.post(tap: .cghidEventTap)
+            usleep(40_000)
+            let steps = 18
+            for i in 1...steps {
+                let t = Double(i) / Double(steps)
+                let ease = t * t * (3.0 - 2.0 * t)
+                let pt = CGPoint(x: start.x + (end.x - start.x) * ease, y: start.y + (end.y - start.y) * ease)
+                CGWarpMouseCursorPosition(pt)
+                let drag = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)
+                drag?.post(tap: .cghidEventTap)
+                usleep(12_000)
+            }
+            let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)
+            up?.post(tap: .cghidEventTap)
+            return (true, "Dragged from (\(Int(x)), \(Int(y))) to (\(Int(x2)), \(Int(y2)))")
+
+        case "scroll":
+            if obj["x"] != nil && obj["y"] != nil {
+                glideCursor(to: CGPoint(x: x, y: y), steps: 8, durationUs: 50_000)
+                usleep(20_000)
+            }
+            let steps: Int32 = 5
+            let stepY = dy / steps
+            let remY = dy % steps
+            let stepX = dx / steps
+            let remX = dx % steps
+            for i in 0..<steps {
+                let curY = stepY + (i == 0 ? remY : 0)
+                let curX = stepX + (i == 0 ? remX : 0)
+                if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: curY, wheel2: curX, wheel3: 0) {
+                    ev.post(tap: .cghidEventTap)
+                }
+                usleep(18_000)
+            }
+            return (true, "Scrolled (dx=\(dx), dy=\(dy))")
+
+        case "type":
+            let src = CGEventSource(stateID: .hidSystemState)
+            for scalar in text.utf16 {
+                var ch = scalar
+                let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)
+                down?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &ch)
+                down?.post(tap: .cghidEventTap)
+                let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)
+                up?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &ch)
+                up?.post(tap: .cghidEventTap)
+                usleep(8_000)
+            }
+            return (true, "Typed \(text.count) characters")
+
+        case "hotkey":
+            let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            var flags: CGEventFlags = []
+            let parts = lower.split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces) }
+            for part in parts.dropLast() {
+                switch part {
+                case "cmd", "command", "meta": flags.insert(.maskCommand)
+                case "shift": flags.insert(.maskShift)
+                case "opt", "option", "alt": flags.insert(.maskAlternate)
+                case "ctrl", "control": flags.insert(.maskControl)
+                default: break
+                }
+            }
+            let keyPart = parts.last ?? lower
+            let keyMap: [String: CGKeyCode] = [
+                "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+                "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19,
+                "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28,
+                "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "return": 36,
+                "enter": 36, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43,
+                "/": 44, "n": 45, "m": 46, ".": 47, "tab": 48, "space": 49, "`": 50,
+                "backspace": 51, "delete": 51, "escape": 53, "esc": 53,
+                "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+                "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+                "home": 115, "pageup": 116, "forwarddelete": 117, "end": 119, "pagedown": 121,
+                "left": 123, "right": 124, "down": 125, "up": 126
+            ]
+            guard let code = keyMap[keyPart] else {
+                return (false, "Unsupported key `\(keyPart)`")
+            }
+            let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
+            down?.flags = flags
+            down?.post(tap: .cghidEventTap)
+            usleep(18_000)
+            let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
+            up?.flags = flags
+            up?.post(tap: .cghidEventTap)
+            return (true, "Sent key `\(text)`")
+
+        default:
+            return (false, "Unknown action `\(action)`")
+        }
+    }
+}

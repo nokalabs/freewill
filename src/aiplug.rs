@@ -219,6 +219,7 @@ impl AiplugClient {
 
         let mut buffer = String::new();
         let mut full_content = String::new();
+        let mut sanitizer = StreamSanitizer::new();
         let mut tool_calls: Vec<ToolCall> = Vec::new();
         let mut total_tokens: Option<usize> = None;
 
@@ -252,8 +253,11 @@ impl AiplugClient {
                     .and_then(|c| c.as_str())
                 {
                     if !delta_txt.is_empty() {
-                        full_content.push_str(delta_txt);
-                        on_delta(delta_txt);
+                        let clean = sanitizer.push(delta_txt);
+                        if !clean.is_empty() {
+                            full_content.push_str(&clean);
+                            on_delta(&clean);
+                        }
                     }
                 }
                 if let Some(arr) = val
@@ -286,6 +290,12 @@ impl AiplugClient {
                     }
                 }
             }
+        }
+
+        let tail = sanitizer.finish();
+        if !tail.is_empty() {
+            full_content.push_str(&tail);
+            on_delta(&tail);
         }
 
         let tokens = total_tokens.unwrap_or_else(|| estimate_tokens(messages) + full_content.len() / 4);
@@ -327,4 +337,185 @@ impl AiplugClient {
 
 fn estimate_tokens(messages: &[ChatMessage]) -> usize {
     messages.iter().map(|m| m.content.len() / 4).sum()
+}
+
+/// Strips leaked model-internal tool/thinking markup tokens during streaming (e.g. MiniMax's
+/// `]<]minimax[>[`, `<minimax:tool_call>...</minimax:tool_call>`, `<invoke ...>...</invoke>`,
+/// `<parameter ...>...</parameter>`, `<think>...</think>`) without hurting normal text.
+pub fn strip_leaked_markup(input: &str) -> String {
+    let mut s = input.to_string();
+    for (open, close) in [
+        ("<think>", "</think>"),
+        ("<minimax:tool_call>", "</minimax:tool_call>"),
+        ("<tool_call>", "</tool_call>"),
+        ("<invoke", "</invoke>"),
+        ("<parameter", "</parameter>"),
+    ] {
+        while let Some(start) = s.find(open) {
+            if let Some(rel_end) = s[start..].find(close) {
+                s.replace_range(start..start + rel_end + close.len(), "");
+            } else {
+                // Unclosed leaked tag: strip from tag start to end of line or end of string
+                let end = s[start..]
+                    .find('\n')
+                    .map(|n| start + n)
+                    .unwrap_or(s.len());
+                s.replace_range(start..end, "");
+            }
+        }
+    }
+    // Strip broken MiniMax delimiter tokens like `]<]minimax[>[`, `[<]minimax[>[`, etc.
+    loop {
+        if let Some(pos) = s.find("minimax") {
+            let prefix_start = s[..pos]
+                .rfind(|c: char| !matches!(c, ']' | '[' | '<' | '>' | ':' | '/' | ' '))
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            let after_end = s[pos + 7..]
+                .find(|c: char| !matches!(c, ']' | '[' | '<' | '>' | ':' | '/' | '_' | 'a'..='z' | 'A'..='Z'))
+                .map(|i| pos + 7 + i)
+                .unwrap_or(s.len());
+            let slice = &s[prefix_start..after_end];
+            if slice.contains('[') || slice.contains(']') || slice.contains('<') || slice.contains('>') {
+                s.replace_range(prefix_start..after_end, "");
+                continue;
+            }
+        }
+        break;
+    }
+    s
+}
+
+struct StreamSanitizer {
+    pending: String,
+    in_hidden_tag: Option<&'static str>,
+}
+
+impl StreamSanitizer {
+    fn new() -> Self {
+        Self {
+            pending: String::new(),
+            in_hidden_tag: None,
+        }
+    }
+
+    fn push(&mut self, chunk: &str) -> String {
+        self.pending.push_str(chunk);
+        self.drain(false)
+    }
+
+    fn finish(&mut self) -> String {
+        self.drain(true)
+    }
+
+    fn drain(&mut self, flush: bool) -> String {
+        let mut out = String::new();
+        loop {
+            if let Some(close_tag) = self.in_hidden_tag {
+                if let Some(pos) = self.pending.find(close_tag) {
+                    self.pending.drain(..pos + close_tag.len());
+                    self.in_hidden_tag = None;
+                    continue;
+                }
+                if flush {
+                    self.pending.clear();
+                    self.in_hidden_tag = None;
+                }
+                break;
+            }
+
+            // Strip any complete MiniMax bracket garbage immediately if present at start or middle
+            let cleaned = strip_leaked_markup(&self.pending);
+            if cleaned.len() != self.pending.len() {
+                self.pending = cleaned;
+            }
+
+            // Detect start of multi-chunk hidden XML blocks
+            let hidden_openers: [(&str, &str); 5] = [
+                ("<think>", "</think>"),
+                ("<minimax:tool_call>", "</minimax:tool_call>"),
+                ("<tool_call>", "</tool_call>"),
+                ("<invoke", "</invoke>"),
+                ("<parameter", "</parameter>"),
+            ];
+            let mut earliest: Option<(usize, &'static str)> = None;
+            for (open, close) in hidden_openers {
+                if let Some(idx) = self.pending.find(open) {
+                    if earliest.map(|(e, _)| idx < e).unwrap_or(true) {
+                        earliest = Some((idx, close));
+                    }
+                }
+            }
+            if let Some((idx, close)) = earliest {
+                out.push_str(&self.pending[..idx]);
+                self.pending.drain(..idx);
+                self.in_hidden_tag = Some(close);
+                continue;
+            }
+
+            if flush {
+                out.push_str(&strip_leaked_markup(&self.pending));
+                self.pending.clear();
+                break;
+            }
+
+            // Hold back a small tail if it could be the beginning of `<invoke`, `<think`, `]<]minimax`
+            let mut hold_from = self.pending.len();
+            let tail_start = self.pending.len().saturating_sub(24);
+            let mut safe_start = tail_start;
+            while safe_start < self.pending.len() && !self.pending.is_char_boundary(safe_start) {
+                safe_start += 1;
+            }
+            for (rel, ch) in self.pending[safe_start..].char_indices() {
+                if matches!(ch, '<' | ']' | '[') {
+                    let cand = &self.pending[safe_start + rel..];
+                    let maybe_markup = cand.starts_with("]<")
+                        || cand.starts_with("[<")
+                        || cand.starts_with("]min")
+                        || cand.starts_with("<inv")
+                        || cand.starts_with("<min")
+                        || cand.starts_with("<thi")
+                        || cand.starts_with("<too")
+                        || cand.starts_with("<par")
+                        || cand.len() <= 4;
+                    if maybe_markup {
+                        hold_from = safe_start + rel;
+                        break;
+                    }
+                }
+            }
+            if hold_from > 0 {
+                out.push_str(&self.pending[..hold_from]);
+                self.pending.drain(..hold_from);
+            }
+            break;
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_minimax_leaked_markup() {
+        let leaked = "Checking now. ]<]minimax[>[\n]<]minimax[>[<invoke name=\"mac_system_only_check]<]minimax[>[]<]minimax[>[\n]<]minimax[>[ Done.";
+        let cleaned = strip_leaked_markup(leaked);
+        assert!(!cleaned.contains("minimax"));
+        assert!(!cleaned.contains("<invoke"));
+        assert!(cleaned.contains("Checking now."));
+        assert!(cleaned.contains("Done."));
+
+        let mut san = StreamSanitizer::new();
+        let mut assembled = String::new();
+        for ch in leaked.chars() {
+            assembled.push_str(&san.push(&ch.to_string()));
+        }
+        assembled.push_str(&san.finish());
+        assert!(!assembled.contains("minimax"));
+        assert!(!assembled.contains("<invoke"));
+        assert!(assembled.contains("Checking now."));
+        assert!(assembled.contains("Done."));
+    }
 }

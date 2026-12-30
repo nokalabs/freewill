@@ -941,6 +941,8 @@
 
     function stripEmotionTags(text) {
       return String(text || '')
+        .replace(/<(think|minimax:tool_call|tool_call|invoke|parameter)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, '')
+        .replace(/[\[\]<>:\/]*minimax[\[\]<>:\/a-z_]*/gi, '')
         .replace(/\s?\[(?:(?:soft|warm|light|gentle|quiet|small|slight)\s+)?(?:laugh|laughs|laughing|chuckle|chuckles|chuckling|giggle|giggles|sigh|sighs|sighing|gasp|gasps|cough|coughs|groan|sniff|shush|clear throat|clears throat|smile|smiles|smiling|exhale|inhale|pause|warmly|softly)\]/gi, '')
         .replace(/\s{2,}/g, ' ');
     }
@@ -1103,6 +1105,47 @@
     let audioQueue = [];
     let playingAudio = false;
     let currentSource = null;
+    let tickerAnimRaf = 0;
+    let tickerSpokenPrefix = '';
+
+    function stopTickerReveal() {
+      if (tickerAnimRaf) { cancelAnimationFrame(tickerAnimRaf); tickerAnimRaf = 0; }
+    }
+
+    function startTickerReveal(chunkText, durationSec) {
+      stopTickerReveal();
+      const clean = cleanTickerText(chunkText);
+      if (!clean || !isHudMode) return;
+      const words = clean.split(' ').filter(Boolean);
+      if (!words.length) return;
+      const base = tickerSpokenPrefix ? (tickerSpokenPrefix + ' ') : '';
+      const weights = words.map((w) => Math.max(2, w.length + 1));
+      const totalWeight = weights.reduce((a, b) => a + b, 0);
+      const totalMs = Math.max(280, durationSec * 900);
+      const startedAt = performance.now();
+
+      const step = () => {
+        if (!playingAudio || activeVoiceApproval) { tickerAnimRaf = 0; return; }
+        const elapsed = performance.now() - startedAt;
+        const frac = Math.min(1, elapsed / totalMs);
+        const targetW = frac * totalWeight;
+        let acc = 0;
+        let count = 1;
+        for (let i = 0; i < words.length; i++) {
+          acc += weights[i];
+          count = i + 1;
+          if (acc >= targetW) break;
+        }
+        setWaveState('speaking', base + words.slice(0, count).join(' '), true);
+        if (frac < 1) {
+          tickerAnimRaf = requestAnimationFrame(step);
+        } else {
+          tickerAnimRaf = 0;
+          tickerSpokenPrefix = (base + clean).trim();
+        }
+      };
+      tickerAnimRaf = requestAnimationFrame(step);
+    }
 
     function ensurePlaybackContext() {
       if (!playbackCtx) {
@@ -1116,14 +1159,14 @@
       if (playbackCtx.state === 'suspended') playbackCtx.resume();
     }
 
-    function enqueueAudioUrl(url) {
+    function enqueueAudioUrl(url, spokenText) {
       ensurePlaybackContext();
       // Start fetching & decoding immediately in parallel so subsequent chunks play with 0ms gap
       const readyPromise = fetch(url)
         .then((resp) => (resp.ok ? resp.arrayBuffer() : null))
         .then((arr) => (arr ? playbackCtx.decodeAudioData(arr) : null))
         .catch(() => null);
-      audioQueue.push(readyPromise);
+      audioQueue.push({ readyPromise, text: spokenText || '' });
       if (!playingAudio) drainAudioQueue();
     }
 
@@ -1131,11 +1174,15 @@
       playingAudio = true;
       ensurePlaybackContext();
       while (audioQueue.length > 0) {
-        const readyPromise = audioQueue.shift();
+        const item = audioQueue.shift();
         try {
-          const audioBuf = await readyPromise;
+          const audioBuf = await item.readyPromise;
           if (!audioBuf) continue;
-          setWaveState('speaking', isHudMode && lastSpokenText ? lastSpokenText : 'Speaking...', !!(isHudMode && lastSpokenText));
+          if (isHudMode && item.text && !activeVoiceApproval) {
+            startTickerReveal(item.text, audioBuf.duration);
+          } else if (!activeVoiceApproval) {
+            setWaveState('speaking', 'Speaking...', false);
+          }
           await new Promise((resolve) => {
             const src = playbackCtx.createBufferSource();
             src.buffer = audioBuf;
@@ -1143,12 +1190,21 @@
             currentSource = src;
             src.onended = () => {
               if (currentSource === src) currentSource = null;
+              stopTickerReveal();
+              if (isHudMode && item.text && !activeVoiceApproval) {
+                const clean = cleanTickerText(item.text);
+                if (clean) {
+                  tickerSpokenPrefix = tickerSpokenPrefix ? (tickerSpokenPrefix + ' ' + clean) : clean;
+                  setWaveState('speaking', tickerSpokenPrefix, true);
+                }
+              }
               resolve();
             };
             src.start(0);
           });
         } catch (_) {}
       }
+      stopTickerReveal();
       playingAudio = false;
       playbackEndedAt = performance.now() + 260;
       preRoll = [];
@@ -1162,6 +1218,8 @@
     }
 
     async function interruptEverything() {
+      stopTickerReveal();
+      tickerSpokenPrefix = '';
       audioQueue = [];
       if (currentSource) {
         try { currentSource.stop(); } catch (_) {}
@@ -1308,6 +1366,8 @@
       const outEl = addTurn('assistant', '');
       let rawAccum = '';
       lastSpokenText = '';
+      tickerSpokenPrefix = '';
+      stopTickerReveal();
       setWaveState('thinking', 'Thinking...');
 
       const ac = new AbortController();
@@ -1345,8 +1405,9 @@
               if (ev.type === 'delta') {
                 rawAccum += ev.delta;
                 lastSpokenText = cleanTickerText(rawAccum);
-                if (liveMode && !activeVoiceApproval && lastSpokenText) {
-                  setWaveState(playingAudio ? 'speaking' : 'thinking', lastSpokenText, true);
+                // In HUD voice mode with audio enabled, wait for audio chunks so text types in sync with voice!
+                if (liveMode && !activeVoiceApproval && lastSpokenText && !(speakReply && runtime.voice_ready)) {
+                  setWaveState('speaking', lastSpokenText, true);
                 }
                 if (isHudMode) {
                   try { voiceBus?.postMessage({ type: 'hud-delta', cid: currentConvId, text: rawAccum }); } catch (_) {}
@@ -1356,7 +1417,7 @@
                   transcript.scrollTop = transcript.scrollHeight;
                 }
               } else if (ev.type === 'audio' && ev.url) {
-                if (liveMode) enqueueAudioUrl(ev.url);
+                if (liveMode) enqueueAudioUrl(ev.url, ev.text || '');
               } else if (ev.type === 'tool') {
                 setWaveState('thinking', 'Working...');
               } else if (ev.type === 'done') {
