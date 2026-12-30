@@ -264,6 +264,19 @@
     .pulse-log-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 11px; margin-bottom: 3px; font-variant-numeric: tabular-nums; }
     .pulse-log-tools { font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-top: 3px; }
 
+    .update-banner {
+      margin: 0 0 8px;
+      padding: 10px 11px;
+      border-radius: 10px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 12px;
+    }
+    .update-banner-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--fg); font-weight: 560; }
+    .update-banner-sub { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+
     .side-footer {
       padding-top: 8px;
       border-top: 1px solid var(--divider);
@@ -1248,6 +1261,8 @@
       </div>
 
       <div id="convList" aria-label="Conversations"></div>
+
+      <div id="updateBanner" class="update-banner" style="display:none"></div>
 
       <div class="side-footer">
         <button id="openAgentsBtn" class="nav-item" type="button">
@@ -2959,7 +2974,7 @@
                 </div>
               </div>
               <div class="ob-links">
-                <span>Freewill · v0.1.0-dev · NokaLabs</span>
+                <span>Freewill · v0.1.0-beta.0 · NokaLabs</span>
                 <span class="ob-link-group">
                   <a class="ob-icon-link" href="https://github.com/nokalabs/freewill" target="_blank" rel="noopener">${GITHUB_SVG} GitHub</a>
                   <a class="ob-icon-link" href="https://github.com/sponsors/mgks" target="_blank" rel="noopener">${HEART_SVG} Support</a>
@@ -3346,13 +3361,74 @@
     let cachedOfflineState = null;
     let cachedMacPerms = { accessibility: false, screen_recording: false };
     let cachedRemoteState = null;
+    let cachedUpdateState = null;
     let remotePollTimer = null;
+    let updatePollTimer = null;
 
     function prefetchSettingsCaches() {
       fetch('/api/aiplug/state').then((r) => r.json()).then((d) => { cachedAiState = d; }).catch(() => {});
       fetch('/api/offline-models/state').then((r) => r.json()).then((d) => { cachedOfflineState = d; }).catch(() => {});
       fetch('/api/permissions/mac').then((r) => r.json()).then((d) => { cachedMacPerms = d; }).catch(() => {});
       fetch('/api/remote/state').then((r) => r.json()).then((d) => { cachedRemoteState = d; }).catch(() => {});
+      refreshUpdateState();
+    }
+
+    function renderUpdateBanner() {
+      const box = document.getElementById('updateBanner');
+      if (!box) return;
+      const u = cachedUpdateState;
+      const busy = u && (u.status === 'downloading' || u.status === 'installing' || u.status === 'restarting');
+      if (!u || (!u.available && !busy)) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+      }
+      box.style.display = 'flex';
+      box.innerHTML = `
+        <div class="update-banner-head">
+          <span>Update ready · ${escapeHtml(u.latest_tag || '')}</span>
+          ${u.dmg_size_mb ? `<span class="tag">${u.dmg_size_mb} MB</span>` : ''}
+        </div>
+        <div class="update-banner-sub">${escapeHtml(busy ? (u.detail || 'Updating…') : 'Your data and settings stay intact.')}</div>
+        ${busy
+          ? `<div class="progress-track" style="margin-top:0"><div class="progress-fill" style="width:${u.percent || 8}%"></div></div>`
+          : `<button id="sidebarUpdateBtn" class="flat-btn light" type="button" style="width:100%">Download &amp; Update</button>`}
+      `;
+      const btn = document.getElementById('sidebarUpdateBtn');
+      if (btn) btn.onclick = triggerAppUpdate;
+    }
+
+    async function refreshUpdateState() {
+      try {
+        const u = await fetch('/api/updates/state').then((r) => r.json());
+        cachedUpdateState = u;
+        renderUpdateBanner();
+        if (stModal.open && activeStTab === 'general') renderSettingsTab(false);
+        const busy = u.status === 'downloading' || u.status === 'installing' || u.status === 'restarting';
+        if (busy && !updatePollTimer) {
+          updatePollTimer = setInterval(async () => {
+            const next = await fetch('/api/updates/state').then((r) => r.json()).catch(() => null);
+            if (!next) return;
+            cachedUpdateState = next;
+            renderUpdateBanner();
+            if (stModal.open && activeStTab === 'general') renderSettingsTab(false);
+            if (next.status !== 'downloading' && next.status !== 'installing' && next.status !== 'restarting') {
+              clearInterval(updatePollTimer);
+              updatePollTimer = null;
+            }
+          }, 550);
+        }
+      } catch (_) {}
+    }
+
+    async function triggerAppUpdate() {
+      const next = await fetch('/api/updates/install', { method: 'POST' }).then((r) => r.json()).catch(() => null);
+      if (next) {
+        cachedUpdateState = next;
+        renderUpdateBanner();
+        if (stModal.open && activeStTab === 'general') renderSettingsTab(false);
+        refreshUpdateState();
+      }
     }
 
     const ST_TITLES = {
@@ -3466,8 +3542,36 @@
             <div class="panel-title">System Hardware</div>
             <div style="margin-top:6px">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB Unified Memory · ${sys.free_disk_gb || '?'} GB free disk</div>
           </div>
+          ${(() => {
+            const u = cachedUpdateState || { current_version: '0.1.0-beta.0', available: false, status: 'idle', detail: '' };
+            const busy = u.status === 'downloading' || u.status === 'installing' || u.status === 'restarting';
+            return `
+              <div class="panel-block" style="font-size:12.5px">
+                <div class="panel-row">
+                  <div>
+                    <div class="panel-title">Software Update</div>
+                    <div style="margin-top:4px">${escapeHtml(u.detail || ('Current version: v' + (u.current_version || '0.1.0-beta.0')))}</div>
+                  </div>
+                  <span style="display:flex;gap:6px;flex-shrink:0">
+                    ${u.available && !busy ? `<button id="genInstallUpdBtn" class="flat-btn light" type="button">Download &amp; Update</button>` : ''}
+                    ${!busy ? `<button id="genCheckUpdBtn" class="flat-btn" type="button">${u.status === 'checking' ? 'Checking…' : 'Check for updates'}</button>` : ''}
+                  </span>
+                </div>
+                ${busy ? `<div class="progress-track"><div class="progress-fill" style="width:${u.percent || 8}%"></div></div>` : ''}
+              </div>`;
+          })()}
         `;
         document.getElementById('runOnboardingBtn').onclick = () => openOnboardingFlow(1);
+        const chkUpdBtn = document.getElementById('genCheckUpdBtn');
+        if (chkUpdBtn) chkUpdBtn.onclick = async () => {
+          chkUpdBtn.disabled = true;
+          chkUpdBtn.textContent = 'Checking…';
+          const next = await fetch('/api/updates/check', { method: 'POST' }).then((r) => r.json()).catch(() => null);
+          if (next) { cachedUpdateState = next; renderUpdateBanner(); }
+          renderSettingsTab(false);
+        };
+        const instUpdBtn = document.getElementById('genInstallUpdBtn');
+        if (instUpdBtn) instUpdBtn.onclick = triggerAppUpdate;
         document.getElementById('genSaveBtn').onclick = async () => {
           await fetch('/api/settings/general', {
             method: 'POST',
@@ -4617,6 +4721,7 @@
         });
         await Promise.all([convPromise, rtPromise]);
         pollLoop();
+        setInterval(refreshUpdateState, 5 * 60 * 1000);
         // Live-sync conversations (including incoming External Conversations from Telegram) & archive changes.
         setInterval(async () => {
           const r = await fetch('/api/conversations').catch(() => null);

@@ -12,6 +12,7 @@ use crate::offline_models::{
 use crate::pulse;
 use crate::remote::{self, RemoteManager, UnlockResult, REMOTE_COOKIE_NAME, REMOTE_LOCK_HTML};
 use crate::tools::{ToolScope, TOOL_CATALOG};
+use crate::updater::UpdateManager;
 use crate::voice::{is_voice_installed, VoiceEngine, VOICE_CATALOG};
 use anyhow::Result;
 use axum::{
@@ -103,6 +104,7 @@ pub struct AppState {
     pub pulse_tx: mpsc::Sender<pulse::PulseTrigger>,
     pub offline_pull: Arc<RwLock<OfflinePullStatus>>,
     pub remote: RemoteManager,
+    pub updater: UpdateManager,
 }
 
 #[derive(Deserialize)]
@@ -351,6 +353,24 @@ pub fn build_router(state: AppState) -> Router {
             post(|State(st): State<AppState>| async move {
                 st.remote.reconnect_tunnel().await;
                 Json(st.remote.snapshot().await)
+            }),
+        )
+        .route(
+            "/api/updates/state",
+            get(|State(st): State<AppState>| async move {
+                Json(st.updater.snapshot().await)
+            }),
+        )
+        .route(
+            "/api/updates/check",
+            post(|State(st): State<AppState>| async move {
+                Json(st.updater.check_now(false).await)
+            }),
+        )
+        .route(
+            "/api/updates/install",
+            post(|State(st): State<AppState>| async move {
+                Json(st.updater.start_install().await)
             }),
         )
         .route(

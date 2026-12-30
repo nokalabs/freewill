@@ -13,6 +13,7 @@ mod pulse;
 mod remote;
 mod telegram;
 mod tools;
+mod updater;
 mod voice;
 
 use agents::AgentRegistry;
@@ -276,6 +277,7 @@ async fn main() -> Result<()> {
                 .and_then(|p| p.parse::<u16>().ok())
                 .unwrap_or(3777);
             let remote = remote::RemoteManager::new(cfg.remote.clone(), local_port);
+            let updater = updater::UpdateManager::new();
 
             let app = channels::build_router(AppState {
                 cfg: cfg_lock,
@@ -288,6 +290,7 @@ async fn main() -> Result<()> {
                 pulse_tx: alert_tx,
                 offline_pull: Arc::new(RwLock::new(offline_models::OfflinePullStatus::idle())),
                 remote,
+                updater,
             });
             let listener = tokio::net::TcpListener::bind(&addr).await?;
             println!("Freewill daemon listening on http://{addr}");
