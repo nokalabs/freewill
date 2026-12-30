@@ -222,13 +222,15 @@ jobs:
           chmod +x npm/bin/freewill.js
 
       - name: Pre-flight npm dry-run
-        run: npm publish ./npm --dry-run --access public --tag "${{ needs.plan.outputs.dist_tag }}"
+        working-directory: npm
+        run: npm publish --dry-run --access public --tag "${{ needs.plan.outputs.dist_tag }}"
 
       - name: Publish to npmjs
         if: needs.plan.outputs.should_publish == 'true'
+        working-directory: npm
         run: |
           set +e
-          OUT=$(npm publish ./npm --access public --provenance --tag "${{ needs.plan.outputs.dist_tag }}" 2>&1)
+          OUT=$(npm publish --access public --provenance --tag "${{ needs.plan.outputs.dist_tag }}" 2>&1)
           CODE=$?
           set -e
           echo "$OUT"
