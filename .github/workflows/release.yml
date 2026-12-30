@@ -45,7 +45,7 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Determine version, pre-release flag & npm dist-tag
         id: meta
@@ -102,9 +102,9 @@ jobs:
   macos-release:
     name: Build macOS .dmg & CLI (arm64)
     needs: plan
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -139,7 +139,7 @@ jobs:
           cat dist/SHA256SUMS-macos-arm64.txt
 
       - name: Attach macOS .dmg & CLI assets to GitHub Release
-        if: github.event_name == 'release'
+        if: needs.plan.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -154,7 +154,7 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -175,7 +175,7 @@ jobs:
           ls -lh dist/
 
       - name: Attach Linux CLI assets to GitHub Release
-        if: github.event_name == 'release'
+        if: needs.plan.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -189,9 +189,9 @@ jobs:
     needs: [plan, macos-release, linux-release]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
@@ -239,10 +239,10 @@ jobs:
 
   publish-crates:
     name: Publish to crates.io
-    needs: [plan, macos-release, linux-release]
+    needs: [plan, linux-release]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -280,7 +280,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.detach_beta_only
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
