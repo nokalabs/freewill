@@ -427,6 +427,13 @@ pub fn build_router(state: AppState) -> Router {
                     .unwrap_or("")
                     .to_string();
 
+                let best_offline = OFFLINE_MODEL_CATALOG
+                    .iter()
+                    .rev()
+                    .find(|m| st.system.supports(m.min_ram_gb, m.min_disk_gb, false).0)
+                    .map(|m| m.id)
+                    .unwrap_or("qwen3-vl:2b");
+
                 let models: Vec<Value> = OFFLINE_MODEL_CATALOG
                     .iter()
                     .map(|m| {
@@ -443,6 +450,7 @@ pub fn build_router(state: AppState) -> Router {
                             "installed": installed,
                             "downloading": is_dl,
                             "active": active_ollama_model == m.id && installed,
+                            "recommended": m.id == best_offline,
                             "supported": supported,
                             "disabled_reason": reason,
                         })
@@ -471,35 +479,34 @@ pub fn build_router(state: AppState) -> Router {
                 if model.is_empty() {
                     return Json(json!({ "ok": false, "message": "Model ID is required" }));
                 }
-                if !offline_models::ensure_ollama_running().await {
-                    return Json(json!({
-                        "ok": false,
-                        "message": "Ollama is not installed or could not start. Run `brew install ollama`."
-                    }));
-                }
-                let installed = offline_models::list_installed_models().await;
-                if installed.contains(&model) {
-                    let cfg = st.cfg.read().await.clone();
-                    let m_clone = model.clone();
-                    let res = tokio::task::spawn_blocking(move || {
-                        configure_aiplug_provider(&cfg, "ollama", "", &m_clone, true)
-                    })
-                    .await
-                    .unwrap_or_else(|_| json!({ "ok": false, "message": "internal error" }));
-                    let _ = Command::new("pkill").args(["-f", "aiplug.*serve"]).status();
-                    sleep(Duration::from_millis(250)).await;
-                    let client = {
-                        let cfg2 = st.cfg.read().await.clone();
-                        crate::aiplug::AiplugClient::from_config(&cfg2)
-                    };
-                    let _ = client.ensure_online().await;
-                    return Json(json!({
-                        "ok": res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
-                        "downloading": false,
-                        "message": res.get("message").and_then(|v| v.as_str()).unwrap_or("Activated")
-                    }));
+                // If Ollama is already installed & running and the model is already pulled, activate immediately.
+                if offline_models::discover_ollama_bin().is_some() && offline_models::ensure_ollama_running().await {
+                    let installed = offline_models::list_installed_models().await;
+                    if installed.contains(&model) {
+                        let cfg = st.cfg.read().await.clone();
+                        let m_clone = model.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            configure_aiplug_provider(&cfg, "ollama", "", &m_clone, true)
+                        })
+                        .await
+                        .unwrap_or_else(|_| json!({ "ok": false, "message": "internal error" }));
+                        let _ = Command::new("pkill").args(["-f", "aiplug.*serve"]).status();
+                        sleep(Duration::from_millis(250)).await;
+                        let client = {
+                            let cfg2 = st.cfg.read().await.clone();
+                            crate::aiplug::AiplugClient::from_config(&cfg2)
+                        };
+                        let _ = client.ensure_online().await;
+                        return Json(json!({
+                            "ok": res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                            "downloading": false,
+                            "message": res.get("message").and_then(|v| v.as_str()).unwrap_or("Activated")
+                        }));
+                    }
                 }
 
+                // Otherwise auto-install Ollama (if missing), start it, pull the model with live progress,
+                // and activate `ollama` in aiplug automatically once verified!
                 let cfg_snap = st.cfg.read().await.clone();
                 let pull_lock = Arc::clone(&st.offline_pull);
                 offline_models::start_model_pull(model.clone(), pull_lock, move |ready_model| {

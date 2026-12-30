@@ -72,6 +72,16 @@ impl OfflinePullStatus {
 }
 
 pub fn discover_ollama_bin() -> Option<PathBuf> {
+    if let Ok(home) = crate::config::home_dir() {
+        let local_app = home.join("runtime/Ollama.app/Contents/Resources/ollama");
+        if local_app.exists() {
+            return Some(local_app);
+        }
+        let local_bin = home.join("runtime/ollama");
+        if local_bin.exists() {
+            return Some(local_bin);
+        }
+    }
     for p in [
         "/opt/homebrew/bin/ollama",
         "/usr/local/bin/ollama",
@@ -88,6 +98,70 @@ pub fn discover_ollama_bin() -> Option<PathBuf> {
         .filter(|o| o.status.success())
         .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim().to_string()))
         .filter(|p| p.exists())
+}
+
+/// Automatically installs Ollama on macOS if missing (via Homebrew if present, otherwise
+/// downloading the official Ollama.app zip into `~/.freewill/runtime/` with zero sudo).
+pub async fn ensure_ollama_installed(status_lock: &Arc<RwLock<OfflinePullStatus>>) -> bool {
+    if discover_ollama_bin().is_some() {
+        return true;
+    }
+    {
+        let mut st = status_lock.write().await;
+        st.percent = 4;
+        st.detail = "Installing Ollama runtime automatically…".to_string();
+    }
+    let ok = tokio::task::spawn_blocking(move || -> bool {
+        // 1. Prefer Homebrew if available on this Mac
+        let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+            .iter()
+            .find(|p| Path::new(p).exists())
+            .copied();
+        if let Some(brew_bin) = brew {
+            if let Ok(st) = Command::new(brew_bin)
+                .args(["install", "ollama"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+            {
+                if st.success() && discover_ollama_bin().is_some() {
+                    return true;
+                }
+            }
+        }
+        // 2. Zero-dependency fallback: download official macOS Ollama bundle into ~/.freewill/runtime/
+        let Ok(root) = crate::config::home_dir() else {
+            return false;
+        };
+        let rt_dir = root.join("runtime");
+        let _ = std::fs::create_dir_all(&rt_dir);
+        let zip_path = rt_dir.join("Ollama-darwin.zip");
+        let dl_ok = Command::new("curl")
+            .args([
+                "-sfL",
+                "https://ollama.com/download/Ollama-darwin.zip",
+                "-o",
+                &zip_path.to_string_lossy(),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !dl_ok {
+            return false;
+        }
+        let unzip_ok = Command::new("ditto")
+            .args(["-xk", &zip_path.to_string_lossy(), &rt_dir.to_string_lossy()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let _ = std::fs::remove_file(&zip_path);
+        unzip_ok && discover_ollama_bin().is_some()
+    })
+    .await
+    .unwrap_or(false);
+
+    ok
 }
 
 pub async fn is_ollama_running() -> bool {
@@ -163,10 +237,10 @@ pub fn start_model_pull<F>(
             st.detail = format!("Starting Ollama & pulling {model_id}…");
         }
 
-        if !ensure_ollama_running().await {
+        if !ensure_ollama_installed(&status_lock).await || !ensure_ollama_running().await {
             let mut st = status_lock.write().await;
             st.state = "error".to_string();
-            st.detail = "Ollama is not installed or failed to start. Install via `brew install ollama`.".to_string();
+            st.detail = "Could not install or start Ollama automatically. Check your internet connection and retry.".to_string();
             return;
         }
 

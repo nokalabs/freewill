@@ -735,6 +735,172 @@
 
     .progress-track { height: 5px; border-radius: 999px; background: var(--bg); overflow: hidden; margin-top: 8px; }
     .progress-fill { height: 100%; width: 0%; background: var(--fg); transition: width 220ms ease; }
+
+    /* ---------- Clean 5-Step Onboarding Flow ---------- */
+    dialog.modal.ob-modal {
+      width: min(490px, calc(100vw - 28px));
+      height: fit-content;
+      max-height: min(600px, calc(100vh - 40px));
+      background: var(--panel);
+      border-radius: 20px;
+      padding: 0;
+    }
+    dialog.modal.ob-modal::backdrop { background: rgba(0, 0, 0, 0.78); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+    .ob-shell {
+      display: flex;
+      flex-direction: column;
+      min-height: 290px;
+      max-height: min(600px, calc(100vh - 40px));
+      padding: 20px 26px 26px;
+      outline: none;
+    }
+    .ob-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 32px;
+      margin-bottom: 10px;
+    }
+    .ob-dots { display: flex; align-items: center; gap: 6px; }
+    .ob-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(255, 255, 255, 0.14); transition: width 180ms ease, background 180ms ease; }
+    .ob-dot.active { width: 18px; border-radius: 999px; background: var(--fg); }
+    .ob-dot.done { background: rgba(255, 255, 255, 0.45); }
+    .ob-stage {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 10px 2px 6px;
+    }
+    .ob-hero {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 18px;
+      padding: 22px 6px 14px;
+    }
+    .ob-hero h2 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -0.025em; color: var(--fg); }
+    .ob-inline-input {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      max-width: 340px;
+    }
+    .ob-inline-input .field {
+      flex: 1;
+      height: 44px;
+      font-size: 14.5px;
+      padding: 10px 15px;
+      border-radius: 999px;
+      background: var(--surface);
+    }
+    .ob-circle-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: 0;
+      background: var(--fg);
+      color: var(--bg);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: transform 120ms ease, opacity 140ms ease;
+    }
+    .ob-circle-btn:hover { opacity: 0.9; }
+    .ob-circle-btn:active { transform: scale(0.95); }
+    .ob-circle-btn:disabled { opacity: 0.35; cursor: default; }
+    .ob-hint { font-size: 12px; color: var(--muted); line-height: 1.55; max-width: 38ch; margin: 0; }
+    .ob-hint strong { color: var(--fg); font-weight: 560; }
+    .ob-step-head { margin-bottom: 14px; }
+    .ob-step-head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; color: var(--fg); }
+    .ob-step-head p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+    .ob-seg {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      border-radius: 11px;
+      background: var(--bg);
+      margin-bottom: 12px;
+    }
+    .ob-seg button {
+      border: 0;
+      border-radius: 8px;
+      padding: 7px 10px;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 540;
+      cursor: pointer;
+    }
+    .ob-seg button.active { background: var(--surface-hover); color: var(--fg); }
+    .ob-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 16px;
+      padding-top: 12px;
+      border-top: 1px solid var(--divider);
+    }
+    .ob-launch-btn {
+      width: 100%;
+      height: 46px;
+      border: 0;
+      border-radius: 12px;
+      background: var(--fg);
+      color: var(--bg);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      cursor: pointer;
+    }
+    .ob-launch-btn:hover { opacity: 0.92; }
+    .ob-links {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 13px;
+      border-radius: 11px;
+      background: var(--surface);
+      margin-bottom: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .ob-link-group { display: flex; align-items: center; gap: 6px; }
+    .ob-icon-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 9px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--fg);
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .ob-icon-link:hover { background: rgba(255, 255, 255, 0.10); }
+    .kbd {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--fg);
+      font-family: var(--font-mono);
+      font-size: 11px;
+    }
   </style>
 </head>
 <body>
@@ -831,51 +997,19 @@
     </section>
   </div>
 
-  <!-- Lightweight First-Run Onboarding Modal (Monitor Name + Profile; no forced voice download) -->
-  <dialog id="onboardingModal" class="modal" style="height:auto;max-height:88vh" aria-labelledby="obTitle">
-    <div class="modal-shell" tabindex="-1" autofocus>
-      <div class="modal-head">
-        <span style="display:flex;align-items:center;gap:9px">
-          <svg class="brand-mark" viewBox="0 0 64 40" fill="none" aria-hidden="true">
-            <path d="M 6 20 C 14.5 34, 23.5 34, 32 20 C 40.5 6, 49.5 6, 58 20" stroke="currentColor" stroke-opacity="0.45" stroke-width="5.2" stroke-linecap="round"/>
-            <path d="M 6 20 C 14.5 6, 23.5 6, 32 20 C 40.5 34, 49.5 34, 58 20" stroke="currentColor" stroke-width="5.2" stroke-linecap="round"/>
-          </svg>
-          <h2 id="obTitle">Welcome to freewill</h2>
-        </span>
-        <button id="obCloseBtn" class="icon-btn" type="button" aria-label="Close setup">
+  <!-- Clean 5-Step Onboarding Flow (also opened via Settings -> General -> Restart Onboarding) -->
+  <dialog id="onboardingModal" class="modal ob-modal" aria-label="freewill onboarding">
+    <div class="ob-shell" tabindex="-1" autofocus>
+      <div class="ob-top">
+        <button id="obBackBtn" class="icon-btn" type="button" aria-label="Previous step" style="visibility:hidden">
+          <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+        </button>
+        <div id="obDots" class="ob-dots" aria-hidden="true"></div>
+        <button id="obCloseBtn" class="icon-btn" type="button" aria-label="Close onboarding">
           <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
         </button>
       </div>
-      <div class="modal-body" style="overflow:visible">
-        <div class="panel-block" style="margin-bottom:0">
-          <div style="font-size:12.5px;line-height:1.5;margin-bottom:4px">
-            Your <strong style="color:var(--fg)">Monitor</strong> is the main AI you talk to. It keeps your memory diary and deploys dedicated background <strong style="color:var(--fg)">Agents</strong> whenever a task needs extra hands.
-          </div>
-          <div class="field-stack">
-            <div class="field-group">
-              <label class="field-label" for="obMonitorName">What would you like to call your Monitor?</label>
-              <input id="obMonitorName" class="field" value="Will" placeholder="e.g. Will" />
-              <span id="obWakePreview" style="font-size:12px;color:var(--muted);margin-left:2px">Voice triggers: "Hey Will" or "Will"</span>
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="obUserName">What should it call you?</label>
-              <input id="obUserName" class="field" value="Ghazi" placeholder="Your name" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="obLang">Default response language</label>
-              <select id="obLang" class="field">
-                <option value="hinglish">Indian English & Hindi (Hinglish)</option>
-                <option value="hi">Hindi (हिन्दी)</option>
-                <option value="en">English</option>
-              </select>
-            </div>
-            <div class="panel-row" style="margin-top:4px">
-              <span style="font-size:12px">Voice &amp; AI providers can be configured anytime in Settings.</span>
-              <button id="obFinishBtn" class="flat-btn light" type="button">Start Chatting</button>
-            </div>
-          </div>
-        </div>
-      </div>
+      <div id="obStage" class="ob-stage"></div>
     </div>
   </dialog>
 
@@ -1887,45 +2021,405 @@
       });
     }
 
-    function openOnboardingModal() {
+    const BRAND_SVG_LG = `<svg width="34" height="22" viewBox="0 0 64 40" fill="none" aria-hidden="true"><path d="M 6 20 C 14.5 34, 23.5 34, 32 20 C 40.5 6, 49.5 6, 58 20" stroke="currentColor" stroke-opacity="0.45" stroke-width="5.2" stroke-linecap="round"/><path d="M 6 20 C 14.5 6, 23.5 6, 32 20 C 40.5 34, 49.5 34, 58 20" stroke="currentColor" stroke-width="5.2" stroke-linecap="round"/></svg>`;
+    const ARROW_RIGHT_SVG = `<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/></svg>`;
+    const GITHUB_SVG = `<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:14px;height:14px"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>`;
+    const HEART_SVG = `<svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" style="width:14px;height:14px"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>`;
+
+    let obStep = 1;
+    let obState = {
+      userName: '',
+      monitorName: 'Will',
+      aiTab: 'offline',
+      offlineModel: '',
+      aiDirty: false,
+      cloudProvider: 'anthropic',
+      cloudModel: '',
+      cloudKey: '',
+      cloudConnectedLabel: '',
+      voiceEnabled: false,
+      voiceId: '',
+      voiceDirty: false,
+      offlineData: null,
+      aiplugData: null
+    };
+    let obPollTimer = null;
+    function stopObPoll() { if (obPollTimer) { clearInterval(obPollTimer); obPollTimer = null; } }
+
+    async function openOnboardingModal(startStep) {
       sidebar.classList.remove('open');
       closeAllModals(onboardingModal);
-      const monIn = document.getElementById('obMonitorName');
-      const usrIn = document.getElementById('obUserName');
-      const langSel = document.getElementById('obLang');
-      const prev = document.getElementById('obWakePreview');
-      monIn.value = monitorName();
-      usrIn.value = runtime.user_name || 'Ghazi';
-      langSel.value = runtime.default_language || 'hinglish';
-      const syncPreview = () => {
-        const n = monIn.value.trim() || 'Will';
-        prev.textContent = `Voice triggers: "Hey ${n}" or "${n}"`;
+      stopObPoll();
+      await loadRuntime();
+      const [aiSt, offSt] = await Promise.all([
+        fetch('/api/aiplug/state').then((r) => r.json()).catch(() => ({ providers: [], working: false })),
+        fetch('/api/offline-models/state').then((r) => r.json()).catch(() => ({ models: [], download: { state: 'idle' } }))
+      ]);
+      const models = offSt.models || [];
+      const recOff = models.find((m) => m.active) || models.find((m) => m.recommended && m.supported) || models.find((m) => m.supported);
+      const voices = runtime.voices || [];
+      const recVoice = voices.find((v) => v.id === runtime.voice_id && v.supported)
+        || voices.find((v) => v.installed && v.supported)
+        || voices.find((v) => v.id === 'aria_en_hq' && v.supported)
+        || voices.find((v) => v.id === 'aria_en' && v.supported)
+        || voices.find((v) => v.supported);
+      const activeCloud = (aiSt.providers || []).find((p) => p.active && p.name !== 'ollama' && aiSt.working);
+
+      obStep = Math.max(1, Math.min(5, startStep || 1));
+      obState = {
+        userName: runtime.user_name || '',
+        monitorName: monitorName() || 'Will',
+        aiTab: activeCloud ? 'cloud' : 'offline',
+        offlineModel: recOff ? recOff.id : '',
+        aiDirty: !activeCloud && !(models.some((m) => m.active)),
+        cloudProvider: activeCloud ? activeCloud.name : 'anthropic',
+        cloudModel: activeCloud ? (activeCloud.model || '') : '',
+        cloudKey: '',
+        cloudConnectedLabel: activeCloud ? `${providerLabel(activeCloud.name)} · ${activeCloud.model}` : '',
+        voiceEnabled: !!(runtime.voice_id && runtime.voice_id.trim()),
+        voiceId: recVoice ? recVoice.id : '',
+        voiceDirty: false,
+        offlineData: offSt,
+        aiplugData: aiSt
       };
-      monIn.oninput = syncPreview;
-      syncPreview();
+      renderOnboardingStep();
       if (!onboardingModal.open) onboardingModal.showModal();
     }
 
-    document.getElementById('obCloseBtn').onclick = () => onboardingModal.close();
-    onboardingModal.addEventListener('click', (e) => { if (e.target === onboardingModal) onboardingModal.close(); });
-    document.getElementById('obFinishBtn').onclick = async () => {
-      const mName = document.getElementById('obMonitorName').value.trim() || 'Will';
-      const uName = document.getElementById('obUserName').value.trim() || 'Ghazi';
-      const lang = document.getElementById('obLang').value;
-      await fetch('/api/settings/general', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          user_name: uName,
-          monitor_name: mName,
-          default_language: lang,
-          complete_onboarding: true
-        })
-      });
-      onboardingModal.close();
-      await loadRuntime();
-      promptInput.focus();
+    function renderOnboardingStep() {
+      stopObPoll();
+      const backBtn = document.getElementById('obBackBtn');
+      const dotsEl = document.getElementById('obDots');
+      const stage = document.getElementById('obStage');
+      backBtn.style.visibility = obStep > 1 ? 'visible' : 'hidden';
+      dotsEl.innerHTML = [1, 2, 3, 4, 5].map((i) =>
+        `<span class="ob-dot ${i === obStep ? 'active' : (i < obStep ? 'done' : '')}"></span>`
+      ).join('');
+
+      if (obStep === 1) {
+        stage.innerHTML = `
+          <div class="ob-hero">
+            <span style="color:var(--fg)">${BRAND_SVG_LG}</span>
+            <h2>What should we call you?</h2>
+            <div class="ob-inline-input">
+              <input id="obUserIn" class="field" value="${escapeHtml(obState.userName)}" placeholder="Your name" autocomplete="off" />
+              <button id="obNext1" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+            </div>
+          </div>`;
+        const inp = document.getElementById('obUserIn');
+        const go = () => {
+          obState.userName = inp.value.trim() || obState.userName || 'Friend';
+          obStep = 2;
+          renderOnboardingStep();
+        };
+        document.getElementById('obNext1').onclick = go;
+        inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+        setTimeout(() => inp.focus(), 40);
+
+      } else if (obStep === 2) {
+        const curMon = obState.monitorName || 'Will';
+        stage.innerHTML = `
+          <div class="ob-hero">
+            <h2>What do you like to call your Monitor?</h2>
+            <div class="ob-inline-input">
+              <input id="obMonIn" class="field" value="${escapeHtml(curMon)}" placeholder="Will" autocomplete="off" />
+              <button id="obNext2" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+            </div>
+            <p id="obMonHint" class="ob-hint">This is the identity for your AI assistant and can be used for voice activation, like <strong>"Hey ${escapeHtml(curMon)}"</strong> or <strong>"${escapeHtml(curMon)}"</strong>.</p>
+          </div>`;
+        const inp = document.getElementById('obMonIn');
+        const hint = document.getElementById('obMonHint');
+        inp.oninput = () => {
+          const n = inp.value.trim() || 'Will';
+          hint.innerHTML = `This is the identity for your AI assistant and can be used for voice activation, like <strong>"Hey ${escapeHtml(n)}"</strong> or <strong>"${escapeHtml(n)}"</strong>.`;
+        };
+        const go = async () => {
+          obState.monitorName = inp.value.trim() || 'Will';
+          await fetch('/api/settings/general', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              user_name: obState.userName || runtime.user_name || 'Friend',
+              monitor_name: obState.monitorName,
+              default_language: runtime.default_language || 'hinglish',
+              complete_onboarding: false
+            })
+          }).catch(() => {});
+          await loadRuntime();
+          obStep = 3;
+          renderOnboardingStep();
+        };
+        document.getElementById('obNext2').onclick = go;
+        inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+        setTimeout(() => { inp.focus(); inp.select(); }, 40);
+
+      } else if (obStep === 3) {
+        const models = (obState.offlineData?.models || []).filter((m) => m.supported);
+        const sys = runtime.system || {};
+        const offListHtml = models.length ? models.map((m) => {
+          const sel = obState.offlineModel === m.id;
+          return `
+            <div class="voice-card ${sel ? 'selected' : ''}" style="cursor:pointer" data-ob-off="${escapeHtml(m.id)}">
+              <div class="panel-row">
+                <span style="display:flex;align-items:center;gap:10px;min-width:0">
+                  <button type="button" class="status-dot check-btn ${sel ? 'ok' : ''}" aria-pressed="${sel ? 'true' : 'false'}">${sel ? CHECK_SVG : GHOST_CHECK_SVG}</button>
+                  <span class="panel-title">${escapeHtml(m.label)} ${m.recommended ? `<span class="tag" style="margin-left:4px">Best fit</span>` : ''}</span>
+                </span>
+                <span class="tag">${m.installed ? 'Ready' : escapeHtml(m.size_label)}</span>
+              </div>
+              <div class="voice-meta" style="margin-left:34px;margin-bottom:0">${escapeHtml(m.traits)}</div>
+            </div>`;
+        }).join('') : `<div class="panel-block" style="font-size:12.5px">No offline multimodal models match this Mac's memory — switch to Cloud Provider above.</div>`;
+
+        const cloudOpts = Object.keys(PROVIDER_LABELS).filter((k) => !LOCAL_PROVIDERS.has(k));
+        stage.innerHTML = `
+          <div class="ob-step-head">
+            <h2>Choose your AI</h2>
+            <p>Best fit for ${escapeHtml(sys.chip || 'your Mac')} (${sys.ram_gb || '?'} GB) is pre-selected. Ollama installs automatically if needed.</p>
+          </div>
+          <div class="ob-seg">
+            <button type="button" id="obTabOff" class="${obState.aiTab === 'offline' ? 'active' : ''}">Offline (On this Mac)</button>
+            <button type="button" id="obTabCloud" class="${obState.aiTab === 'cloud' ? 'active' : ''}">Cloud Provider</button>
+          </div>
+          ${obState.aiTab === 'offline' ? `
+            <div>${offListHtml}</div>
+          ` : `
+            ${obState.cloudConnectedLabel ? `
+              <div class="panel-block" style="margin-bottom:10px">
+                <div class="panel-row">
+                  <span style="display:flex;align-items:center;gap:10px">
+                    <span class="status-dot ok">${CHECK_SVG}</span>
+                    <span class="panel-title">${escapeHtml(obState.cloudConnectedLabel)}</span>
+                  </span>
+                  <span class="status-pill ok">Active</span>
+                </div>
+              </div>` : ''}
+            <div class="panel-block" style="margin-bottom:0">
+              <div class="field-stack" style="margin-top:0">
+                <div class="field-group">
+                  <label class="field-label" for="obProvSlug">Provider</label>
+                  <select id="obProvSlug" class="field">${cloudOpts.map((k) => `<option value="${k}" ${k === obState.cloudProvider ? 'selected' : ''}>${escapeHtml(PROVIDER_LABELS[k])}</option>`).join('')}</select>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="obProvModel">Model</label>
+                  <input id="obProvModel" class="field" value="${escapeHtml(obState.cloudModel)}" placeholder="e.g. MiniMax-M3, claude-sonnet-4-5, gpt-4o" autocomplete="off" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="obProvKey">API key</label>
+                  <input id="obProvKey" type="password" class="field" value="${escapeHtml(obState.cloudKey)}" placeholder="Paste your API key" autocomplete="off" />
+                </div>
+                <div class="panel-row">
+                  <span id="obCloudMsg" style="font-size:12px">${obState.cloudConnectedLabel ? 'Keep active or enter a new key to switch.' : 'Verify connection before continuing.'}</span>
+                  <button id="obCloudTestBtn" class="flat-btn light" type="button">Test &amp; Set</button>
+                </div>
+              </div>
+            </div>
+          `}
+          <div class="ob-foot">
+            <span style="font-size:12px;color:var(--muted)">You can add or switch providers anytime.</span>
+            <button id="obNext3" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+          </div>`;
+
+        document.getElementById('obTabOff').onclick = () => { obState.aiTab = 'offline'; obState.aiDirty = true; renderOnboardingStep(); };
+        document.getElementById('obTabCloud').onclick = () => { obState.aiTab = 'cloud'; renderOnboardingStep(); };
+        stage.querySelectorAll('[data-ob-off]').forEach((card) => {
+          card.onclick = () => { obState.offlineModel = card.dataset.obOff; obState.aiDirty = true; renderOnboardingStep(); };
+        });
+
+        const testBtn = document.getElementById('obCloudTestBtn');
+        if (testBtn) {
+          testBtn.onclick = async () => {
+            const slug = document.getElementById('obProvSlug').value.trim();
+            const model = document.getElementById('obProvModel').value.trim();
+            const apiKey = document.getElementById('obProvKey').value.trim();
+            const msg = document.getElementById('obCloudMsg');
+            if (!model || !apiKey) { msg.textContent = 'Enter both model and API key.'; return; }
+            testBtn.disabled = true;
+            msg.textContent = 'Testing connection…';
+            const r = await fetch('/api/aiplug/connect', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ provider: slug, api_key: apiKey, model, activate: true })
+            }).then((x) => x.json()).catch(() => ({ ok: false, message: 'Request failed' }));
+            testBtn.disabled = false;
+            if (r.ok) {
+              obState.cloudProvider = slug;
+              obState.cloudModel = model;
+              obState.cloudKey = '';
+              obState.cloudConnectedLabel = `${providerLabel(slug)} · ${model}`;
+              obState.aiDirty = false;
+              await loadRuntime();
+              renderOnboardingStep();
+            } else {
+              msg.textContent = oneLine(r.message, 90);
+            }
+          };
+        }
+
+        document.getElementById('obNext3').onclick = async () => {
+          if (obState.aiTab === 'offline' && obState.offlineModel && obState.aiDirty) {
+            fetch('/api/offline-models/select', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ model: obState.offlineModel })
+            }).catch(() => {});
+            obState.aiDirty = false;
+          }
+          obStep = 4;
+          renderOnboardingStep();
+        };
+
+      } else if (obStep === 4) {
+        const voices = (runtime.voices || []).filter((v) => v.supported);
+        const voiceCardsHtml = voices.map((v) => {
+          const sel = obState.voiceId === v.id;
+          return `
+            <div class="voice-card ${sel ? 'selected' : ''}" style="cursor:pointer" data-ob-voice="${escapeHtml(v.id)}">
+              <div class="panel-row">
+                <span style="display:flex;align-items:center;gap:10px;min-width:0">
+                  <button type="button" class="status-dot check-btn ${sel ? 'ok' : ''}" aria-pressed="${sel ? 'true' : 'false'}">${sel ? CHECK_SVG : GHOST_CHECK_SVG}</button>
+                  <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small></span>
+                </span>
+                <span class="tag">${v.installed ? 'Ready' : escapeHtml(v.size_label)}</span>
+              </div>
+              <div class="voice-meta" style="margin-left:34px;margin-bottom:0">${escapeHtml(v.traits)}</div>
+            </div>`;
+        }).join('');
+
+        stage.innerHTML = `
+          <div class="ob-step-head">
+            <h2>Live voice</h2>
+            <p>Optional. Text chat always works instantly even without a voice model.</p>
+          </div>
+          <div class="panel-block" style="margin-bottom:${obState.voiceEnabled ? '10px' : '0'}">
+            <div class="setting-row">
+              <span style="display:flex;align-items:center;gap:10px">
+                <button id="obVoiceDot" type="button" class="status-dot check-btn ${obState.voiceEnabled ? 'ok' : ''}" aria-pressed="${obState.voiceEnabled ? 'true' : 'false'}">${obState.voiceEnabled ? CHECK_SVG : GHOST_CHECK_SVG}</button>
+                <div class="setting-text">Enable voice conversation
+                  <small>Talk hands-free with the floating Monitor orb.</small>
+                </div>
+              </span>
+              <input id="obVoiceToggle" class="toggle" type="checkbox" role="switch" aria-label="Enable voice conversation" ${obState.voiceEnabled ? 'checked' : ''} />
+            </div>
+          </div>
+          ${obState.voiceEnabled ? `<div style="max-height:240px;overflow-y:auto;padding-right:2px">${voiceCardsHtml}</div>` : ''}
+          <div class="ob-foot">
+            <span style="font-size:12px;color:var(--muted)">${obState.voiceEnabled ? 'Selected voice downloads once locally.' : 'Text-only mode selected.'}</span>
+            <button id="obNext4" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+          </div>`;
+
+        const setVoiceOn = (on) => {
+          obState.voiceEnabled = on;
+          obState.voiceDirty = true;
+          renderOnboardingStep();
+        };
+        document.getElementById('obVoiceToggle').onchange = (e) => setVoiceOn(e.target.checked);
+        document.getElementById('obVoiceDot').onclick = () => setVoiceOn(!obState.voiceEnabled);
+        stage.querySelectorAll('[data-ob-voice]').forEach((card) => {
+          card.onclick = () => { obState.voiceId = card.dataset.obVoice; obState.voiceDirty = true; renderOnboardingStep(); };
+        });
+
+        document.getElementById('obNext4').onclick = async () => {
+          if (obState.voiceDirty) {
+            const targetId = obState.voiceEnabled ? obState.voiceId : '';
+            const chosen = (runtime.voices || []).find((v) => v.id === targetId);
+            await fetch('/api/settings/voice', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                voice_id: targetId,
+                tts_speed: runtime.tts_speed || 1.0,
+                wake_phrase: 'hey ' + (obState.monitorName || 'will').toLowerCase(),
+                download_assets: !!(targetId && !(chosen && chosen.installed))
+              })
+            }).catch(() => {});
+            obState.voiceDirty = false;
+            await loadRuntime();
+          }
+          obStep = 5;
+          renderOnboardingStep();
+        };
+
+      } else {
+        const mon = obState.monitorName || monitorName();
+        stage.innerHTML = `
+          <div class="ob-step-head">
+            <h2>Ready when you are</h2>
+            <p>${escapeHtml(mon)} is set up on your Mac and stays quietly in your menu bar.</p>
+          </div>
+          <div id="obDownloadsBox"></div>
+          <div class="panel-block" style="font-size:12.5px;line-height:1.65">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <span style="color:var(--fg);font-weight:540">Floating voice orb</span>
+              <span class="kbd">⌥ Space</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <span style="color:var(--fg);font-weight:540">Voice trigger</span>
+              <span class="kbd">"Hey ${escapeHtml(mon)}"</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <span style="color:var(--fg);font-weight:540">Conversation window</span>
+              <span style="font-size:12px">Click menu bar mark</span>
+            </div>
+          </div>
+          <div class="ob-links">
+            <span>freewill · v0.1.0-dev · NokaLabs</span>
+            <span class="ob-link-group">
+              <a class="ob-icon-link" href="https://github.com/nokalabs/freewill" target="_blank" rel="noopener">${GITHUB_SVG} GitHub</a>
+              <a class="ob-icon-link" href="https://github.com/sponsors/mgks" target="_blank" rel="noopener">${HEART_SVG} Support</a>
+            </span>
+          </div>
+          <button id="obLaunchBtn" class="ob-launch-btn" type="button">
+            <svg width="22" height="14" viewBox="0 0 64 40" fill="none" aria-hidden="true">
+              <path d="M 6 20 C 14.5 34, 23.5 34, 32 20 C 40.5 6, 49.5 6, 58 20" stroke="currentColor" stroke-opacity="0.48" stroke-width="6" stroke-linecap="round"/>
+              <path d="M 6 20 C 14.5 6, 23.5 6, 32 20 C 40.5 34, 49.5 34, 58 20" stroke="currentColor" stroke-width="6" stroke-linecap="round"/>
+            </svg>
+            <span>Launch freewill</span>
+          </button>`;
+
+        const pollDownloads = async () => {
+          const box = document.getElementById('obDownloadsBox');
+          if (!box || !onboardingModal.open || obStep !== 5) { stopObPoll(); return; }
+          const [offP, vcP] = await Promise.all([
+            fetch('/api/offline-models/progress').then((r) => r.json()).catch(() => ({ state: 'idle' })),
+            fetch('/api/onboarding/progress').then((r) => r.json()).catch(() => ({ state: 'idle' }))
+          ]);
+          const bars = [];
+          if (offP.state === 'downloading') {
+            bars.push(`<div class="panel-block" style="margin-bottom:8px"><div style="font-size:12px;color:var(--fg)">${escapeHtml(offP.detail || 'Setting up local AI…')}</div><div class="progress-track"><div class="progress-fill" style="width:${offP.percent || 5}%"></div></div></div>`);
+          }
+          if (vcP.state === 'downloading') {
+            bars.push(`<div class="panel-block" style="margin-bottom:8px"><div style="font-size:12px;color:var(--fg)">${escapeHtml(vcP.detail || 'Downloading voice…')}</div><div class="progress-track"><div class="progress-fill" style="width:${vcP.percent || 5}%"></div></div></div>`);
+          }
+          box.innerHTML = bars.join('');
+          if (offP.state !== 'downloading' && vcP.state !== 'downloading') stopObPoll();
+        };
+        pollDownloads();
+        obPollTimer = setInterval(pollDownloads, 700);
+
+        document.getElementById('obLaunchBtn').onclick = async () => {
+          stopObPoll();
+          await fetch('/api/settings/general', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              user_name: obState.userName || runtime.user_name || 'Friend',
+              monitor_name: obState.monitorName || monitorName(),
+              default_language: runtime.default_language || 'hinglish',
+              complete_onboarding: true
+            })
+          }).catch(() => {});
+          onboardingModal.close();
+          await loadRuntime();
+          await refreshConversations(currentConvId);
+          promptInput?.focus();
+        };
+      }
+    }
+
+    document.getElementById('obBackBtn').onclick = () => {
+      if (obStep > 1) { obStep -= 1; renderOnboardingStep(); }
     };
+    document.getElementById('obCloseBtn').onclick = () => { stopObPoll(); onboardingModal.close(); };
+    onboardingModal.addEventListener('click', (e) => { if (e.target === onboardingModal) { stopObPoll(); onboardingModal.close(); } });
+    onboardingModal.addEventListener('close', () => stopObPoll());
 
     function openAgentsModal() {
       sidebar.classList.remove('open');
@@ -2263,7 +2757,8 @@
     }
 
     window.handleAppHash = (h) => {
-      if (h === '#onboarding') { openOnboardingModal(); return; }
+      const obm = /^#onboarding(?:-([1-5]))?$/.exec(h || '');
+      if (obm) { openOnboardingModal(obm[1] ? Number(obm[1]) : 1); return; }
       if (h === '#agents') { openAgentsModal(); return; }
       if (h === '#library') { openLibraryModal('memory'); return; }
       if (h === '#library-archived') { openLibraryModal('archived'); return; }
@@ -2320,7 +2815,7 @@
           <div class="panel-block">
             <div class="panel-row">
               <span class="panel-title">Monitor &amp; Profile</span>
-              <button id="runOnboardingBtn" class="flat-btn" type="button">Run Setup</button>
+              <button id="runOnboardingBtn" class="flat-btn" type="button">Restart Onboarding</button>
             </div>
             <div class="field-stack">
               <div class="field-group">
@@ -2476,20 +2971,19 @@
         <div class="prov-toolbar" style="margin-top:18px">
           <div>
             <div class="panel-title">Offline AI Models (Vision &amp; Tools)</div>
-            <div class="prov-toolbar-sub">Runs locally via Ollama + aiplug. Sees your screen and calls tools offline · ${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB</div>
+            <div class="prov-toolbar-sub">Runs locally via Ollama + aiplug. Auto-installs Ollama if needed · ${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB</div>
           </div>
-          <span class="tag">${off.ollama_installed ? 'Ollama ready' : 'Install Ollama'}</span>
+          <span class="tag">${off.ollama_installed ? 'Ollama ready' : 'Auto-installs Ollama'}</span>
         </div>
-        ${!off.ollama_installed ? `<div class="panel-block" style="font-size:12px">Install Ollama once (<code>brew install ollama</code>) to download and run local multimodal models.</div>` : ''}
         ${offModels.map((m) => {
           const isDlThis = isOffDownloading && offDl.target_model === m.id;
           const isErrThis = offDl.state === 'error' && offDl.target_model === m.id;
           const isSel = !isDlThis && !!m.active && !!m.installed;
-          const locked = !m.supported || !off.ollama_installed;
+          const locked = !m.supported;
           const dotCls = isDlThis ? 'busy' : (isSel ? 'ok' : '');
           const dotIcon = isDlThis ? SPIN_SVG : (isSel ? CHECK_SVG : GHOST_CHECK_SVG);
           const dotTitle = locked
-            ? (!off.ollama_installed ? 'Install Ollama first' : 'Needs more RAM/disk on this Mac')
+            ? 'Needs more RAM/disk on this Mac'
             : (isDlThis
               ? 'Downloading…'
               : (isSel
