@@ -378,11 +378,15 @@ impl AgentSession {
                 t.is_empty() || t.eq_ignore_ascii_case("[silent]")
             };
             let content_str = if is_silent_reply {
-                if !stream_voice_chunks && tool_calls.is_empty() && did_action_tools {
-                    // Never vanish silently in text chat after finishing an action tool!
-                    let done_txt = "Done.".to_string();
-                    on_event(StreamEvent::Delta(done_txt.clone()));
-                    done_txt
+                if !stream_voice_chunks && tool_calls.is_empty() {
+                    // Never vanish silently in text chat!
+                    let fallback = if did_action_tools {
+                        "Done.".to_string()
+                    } else {
+                        "(The active model returned an empty reply — try switching to a Qwen3-VL Instruct model or cloud provider in Settings -> AI Provider.)".to_string()
+                    };
+                    on_event(StreamEvent::Delta(fallback.clone()));
+                    fallback
                 } else {
                     String::new()
                 }

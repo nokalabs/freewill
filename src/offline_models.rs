@@ -21,11 +21,12 @@ pub struct OfflineModelPreset {
     pub capabilities: &'static str,
 }
 
-/// Curated local Vision + Tool-Calling models powered by Ollama (via `aiplug`).
-/// All three support native screenshot vision AND structured tool calling.
+/// Curated local Vision + Tool-Calling Instruct models powered by Ollama (via `aiplug`).
+/// Uses `-instruct` checkpoints (instant responses without hidden thinking-token stalls)
+/// and supports native screenshot vision + structured tool calling.
 pub const OFFLINE_MODEL_CATALOG: &[OfflineModelPreset] = &[
     OfflineModelPreset {
-        id: "qwen3-vl:2b",
+        id: "qwen3-vl:2b-instruct",
         label: "Qwen3-VL 2B Fast",
         size_label: "~1.9 GB",
         expected_mb: 1900,
@@ -35,17 +36,17 @@ pub const OFFLINE_MODEL_CATALOG: &[OfflineModelPreset] = &[
         capabilities: "Vision · Tools · Fast",
     },
     OfflineModelPreset {
-        id: "qwen3-vl:4b",
+        id: "qwen3-vl:4b-instruct",
         label: "Qwen3-VL 4B Balanced",
         size_label: "~3.3 GB",
         expected_mb: 3300,
         min_ram_gb: 12,
         min_disk_gb: 5,
-        traits: "Sweet spot for local speed, accurate screen reading, and tool calling.",
-        capabilities: "Vision · Tools · Thinking",
+        traits: "Sweet spot for instant local speed, accurate screen reading, and tool calling.",
+        capabilities: "Vision · Tools · Balanced",
     },
     OfflineModelPreset {
-        id: "qwen3-vl:8b",
+        id: "qwen3-vl:8b-instruct",
         label: "Qwen3-VL 8B Pro",
         size_label: "~6.2 GB",
         expected_mb: 6200,
