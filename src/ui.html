@@ -2974,7 +2974,7 @@
                 </div>
               </div>
               <div class="ob-links">
-                <span>Freewill · v0.1.0-beta.0 · NokaLabs</span>
+                <span>Freewill · v0.1.0-beta.1 · NokaLabs</span>
                 <span class="ob-link-group">
                   <a class="ob-icon-link" href="https://github.com/nokalabs/freewill" target="_blank" rel="noopener">${GITHUB_SVG} GitHub</a>
                   <a class="ob-icon-link" href="https://github.com/sponsors/mgks" target="_blank" rel="noopener">${HEART_SVG} Support</a>
@@ -3543,14 +3543,14 @@
             <div style="margin-top:6px">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB Unified Memory · ${sys.free_disk_gb || '?'} GB free disk</div>
           </div>
           ${(() => {
-            const u = cachedUpdateState || { current_version: '0.1.0-beta.0', available: false, status: 'idle', detail: '' };
+            const u = cachedUpdateState || { current_version: '0.1.0-beta.1', available: false, status: 'idle', detail: '' };
             const busy = u.status === 'downloading' || u.status === 'installing' || u.status === 'restarting';
             return `
               <div class="panel-block" style="font-size:12.5px">
                 <div class="panel-row">
                   <div>
                     <div class="panel-title">Software Update</div>
-                    <div style="margin-top:4px">${escapeHtml(u.detail || ('Current version: v' + (u.current_version || '0.1.0-beta.0')))}</div>
+                    <div style="margin-top:4px">${escapeHtml(u.detail || ('Current version: v' + (u.current_version || '0.1.0-beta.1')))}</div>
                   </div>
                   <span style="display:flex;gap:6px;flex-shrink:0">
                     ${u.available && !busy ? `<button id="genInstallUpdBtn" class="flat-btn light" type="button">Download &amp; Update</button>` : ''}

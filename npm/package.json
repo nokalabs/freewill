@@ -1,6 +1,6 @@
 {
   "name": "freewill",
-  "version": "0.1.0-beta.0",
+  "version": "0.1.0-beta.1",
   "description": "Local-first personal AI Monitor, voice orb, macOS automation, and encrypted mobile remote built in Rust.",
   "bin": {
     "freewill": "bin/freewill.js"

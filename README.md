@@ -41,7 +41,7 @@ Download `Freewill-*-macos-arm64.dmg` from [GitHub Releases](https://github.com/
 npm install -g freewill@beta
 
 # Cargo
-cargo install freewill --version 0.1.0-beta.0
+cargo install freewill --version 0.1.0-beta.1
 ```
 
 ### Build from source (macOS)
