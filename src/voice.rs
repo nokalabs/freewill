@@ -133,6 +133,61 @@ pub fn voice_ref_path(id: &str) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("/nonexistent"))
 }
 
+/// Deletes downloaded local assets for an inactive voice model.
+/// Refuses to delete whichever voice is currently enabled so the active voice never breaks mid-session.
+pub fn delete_voice_assets(id: &str, active_voice_id: &str) -> Result<()> {
+    let target = id.trim();
+    if target.is_empty() {
+        bail!("Missing voice_id");
+    }
+    if target == active_voice_id.trim() {
+        bail!("Cannot delete the currently active voice. Switch to another voice or Text only first.");
+    }
+    let Some(preset) = VOICE_CATALOG.iter().find(|v| v.id == target) else {
+        bail!("Unknown voice model: {target}");
+    };
+    match preset.engine {
+        "kokoro_onnx" => {
+            if let Ok(root) = home_dir() {
+                let _ = std::fs::remove_file(root.join("models/kokoro-v1.0.int8.onnx"));
+                let _ = std::fs::remove_file(root.join("models/voices-v1.0.bin"));
+            }
+        }
+        "chatterbox_turbo" => {
+            let shared_active = VOICE_CATALOG.iter().any(|v| {
+                v.id != preset.id && v.hf_repo == preset.hf_repo && v.id == active_voice_id.trim()
+            });
+            if !shared_active {
+                if let Some(dir) = hf_repo_dir(preset.hf_repo) {
+                    if dir.exists() {
+                        std::fs::remove_dir_all(&dir)
+                            .with_context(|| format!("Failed removing {}", dir.display()))?;
+                    }
+                }
+            }
+        }
+        "chatterbox_mtl" => {
+            let ref_p = voice_ref_path(preset.id);
+            if ref_p.exists() {
+                let _ = std::fs::remove_file(&ref_p);
+            }
+            let shared_other_installed = VOICE_CATALOG.iter().any(|v| {
+                v.id != preset.id && v.hf_repo == preset.hf_repo && is_voice_installed(v.id)
+            });
+            if !shared_other_installed {
+                if let Some(dir) = hf_repo_dir(preset.hf_repo) {
+                    if dir.exists() {
+                        std::fs::remove_dir_all(&dir)
+                            .with_context(|| format!("Failed removing {}", dir.display()))?;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn hf_repo_dir(repo_id: &str) -> Option<PathBuf> {
     if repo_id.is_empty() {
         return None;

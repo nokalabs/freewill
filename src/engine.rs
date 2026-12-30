@@ -140,6 +140,14 @@ impl AgentSession {
         self.reset_with_fresh_memory()
     }
 
+    pub fn preload_tools(&mut self, names: &[&str]) {
+        for n in names {
+            if tools::can_monitor_use(n) || self.mcp.handles(n) {
+                self.loaded_tools.insert((*n).to_string());
+            }
+        }
+    }
+
     pub fn mcp_tool_count(&self) -> usize {
         self.mcp.tool_count()
     }
@@ -302,6 +310,8 @@ impl AgentSession {
         };
 
         let mut did_action_tools = false;
+        let mut did_telegram_media = false;
+        let mut retried_empty = false;
 
         for step in 0..12 {
             let tool_defs = self.combined_tool_definitions();
@@ -382,16 +392,36 @@ impl AgentSession {
                 let t = raw_content.trim();
                 t.is_empty() || t.eq_ignore_ascii_case("[silent]")
             };
+            if is_silent_reply
+                && !stream_voice_chunks
+                && tool_calls.is_empty()
+                && !did_action_tools
+                && !retried_empty
+            {
+                retried_empty = true;
+                self.messages.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: "Please respond directly to my last message (or call an appropriate tool such as telegram_send_voice). Do not return an empty reply or [silent].".to_string(),
+                    tool_calls_req: None,
+                    tool_call_id: None,
+                    _unused: None,
+                });
+                continue;
+            }
             let content_str = if is_silent_reply {
                 if !stream_voice_chunks && tool_calls.is_empty() {
-                    // Never vanish silently in text chat!
-                    let fallback = if did_action_tools {
-                        "Done.".to_string()
+                    if did_telegram_media {
+                        String::new()
                     } else {
-                        "(The active model returned an empty reply — try switching to a Qwen3-VL Instruct model or cloud provider in Settings -> AI Provider.)".to_string()
-                    };
-                    on_event(StreamEvent::Delta(fallback.clone()));
-                    fallback
+                        // Never vanish silently in text chat!
+                        let fallback = if did_action_tools {
+                            "Done.".to_string()
+                        } else {
+                            "(The active model returned an empty reply — try switching to another model or provider in Settings -> AI Provider.)".to_string()
+                        };
+                        on_event(StreamEvent::Delta(fallback.clone()));
+                        fallback
+                    }
                 } else {
                     String::new()
                 }
@@ -490,6 +520,9 @@ impl AgentSession {
                     continue;
                 }
                 did_action_tools = true;
+                if tc.function.name.starts_with("telegram_") {
+                    did_telegram_media = true;
+                }
                 on_event(StreamEvent::Tool(tc.function.name.clone()));
                 let args: Value = serde_json::from_str(&tc.function.arguments).unwrap_or(json!({}));
                 let output = self.execute_tool(&tc.function.name, &args, gate).await;

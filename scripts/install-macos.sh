@@ -53,9 +53,7 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
   <key>LSUIElement</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Freewill uses microphone input for live voice conversation.</string>
-  <key>NSSpeechRecognitionUsageDescription</key>
-  <string>Freewill uses speech recognition for hands-free voice prompts.</string>
+  <string>Freewill uses microphone input only while you have the live voice orb open.</string>
   <key>NSScreenCaptureUsageDescription</key>
   <string>Freewill uses screen vision so Monitor can see what is on your screen when you ask.</string>
 </dict>
@@ -70,7 +68,6 @@ iconutil -c icns "$ICONSET" -o "$APP_DIR/Resources/AppIcon.icns"
 echo "==> Compiling single unified macOS app ($APP_PATH/Contents/MacOS/freewill)..."
 swiftc -O "$ROOT/macos/FreewillMenuBar.swift" "$ROOT/macos/NativeScreenBridge.swift" \
   -framework AppKit -framework WebKit -framework Carbon -framework Network \
-  -framework Speech -framework AVFoundation \
   -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework CoreGraphics \
   -o "$APP_DIR/MacOS/freewill"
 

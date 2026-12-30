@@ -181,6 +181,43 @@ pub async fn is_ollama_running() -> bool {
         .unwrap_or(false)
 }
 
+/// Deletes a downloaded local Ollama model from disk (`DELETE /api/delete`, falling back to `ollama rm`).
+pub async fn delete_offline_model(model: &str) -> anyhow::Result<()> {
+    let target = model.trim().to_string();
+    if target.is_empty() {
+        anyhow::bail!("Missing model id");
+    }
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap_or_default();
+    if let Ok(resp) = http
+        .delete(format!("{OLLAMA_URL}/api/delete"))
+        .json(&json!({ "name": target }))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            return Ok(());
+        }
+    }
+    let bin = discover_ollama_bin()
+        .ok_or_else(|| anyhow::anyhow!("Ollama binary not found on this Mac"))?;
+    let target_clone = target.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        Command::new(bin)
+            .args(["rm", &target_clone])
+            .stdin(Stdio::null())
+            .output()
+    })
+    .await??;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        anyhow::bail!("Failed deleting {target}: {}", if err.is_empty() { "ollama rm failed".to_string() } else { err });
+    }
+    Ok(())
+}
+
 pub async fn ensure_ollama_running() -> bool {
     if is_ollama_running().await {
         return true;

@@ -242,6 +242,7 @@ struct GeneralSettingsReq {
 struct VoiceSettingsReq {
     voice_id: String,
     tts_speed: f32,
+    #[serde(default)]
     wake_phrase: String,
     #[serde(default)]
     wake_enabled: Option<bool>,
@@ -249,6 +250,16 @@ struct VoiceSettingsReq {
     download_assets: bool,
     #[serde(default)]
     download_only: bool,
+}
+
+#[derive(Deserialize)]
+struct OfflineDeleteReq {
+    model: String,
+}
+
+#[derive(Deserialize)]
+struct VoiceDeleteReq {
+    voice_id: String,
 }
 
 #[derive(Deserialize)]
@@ -701,6 +712,72 @@ pub fn build_router(state: AppState) -> Router {
             "/api/offline-models/progress",
             get(|State(st): State<AppState>| async move {
                 Json(st.offline_pull.read().await.clone())
+            }),
+        )
+        .route(
+            "/api/offline-models/delete",
+            post(|State(st): State<AppState>, Json(req): Json<OfflineDeleteReq>| async move {
+                let model = req.model.trim().to_string();
+                if model.is_empty() {
+                    return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "Missing model" }))).into_response();
+                }
+                let dl = st.offline_pull.read().await.clone();
+                if dl.state == "downloading" && dl.target_model == model {
+                    return (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "Model is currently downloading" }))).into_response();
+                }
+                let cfg = st.cfg.read().await.clone();
+                let transports = tokio::task::spawn_blocking(move || list_aiplug_transports(&cfg))
+                    .await
+                    .unwrap_or_else(|_| json!([]));
+                let active_ollama_model = transports
+                    .as_array()
+                    .and_then(|arr| {
+                        arr.iter().find(|t| {
+                            t.get("name").and_then(|n| n.as_str()) == Some("ollama")
+                                && t.get("active").and_then(|a| a.as_str()) == Some("*")
+                        })
+                    })
+                    .and_then(|t| t.get("model").and_then(|m| m.as_str()))
+                    .unwrap_or("");
+                if active_ollama_model == model {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "ok": false, "error": "Cannot delete the currently active model. Switch to another model first." })),
+                    )
+                        .into_response();
+                }
+                match offline_models::delete_offline_model(&model).await {
+                    Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+                    Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+                }
+            }),
+        )
+        .route(
+            "/api/voice/delete",
+            post(|State(st): State<AppState>, Json(req): Json<VoiceDeleteReq>| async move {
+                let vid = req.voice_id.trim().to_string();
+                if vid.is_empty() {
+                    return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "Missing voice_id" }))).into_response();
+                }
+                let dl = st.voice.download_progress().await;
+                if dl.state == "downloading" && dl.target_voice == vid {
+                    return (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "Voice model is currently downloading" }))).into_response();
+                }
+                let active_vid = st.cfg.read().await.voice_id.clone();
+                if active_vid.trim() == vid {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "ok": false, "error": "Cannot delete the currently active voice. Switch to another voice or Text only first." })),
+                    )
+                        .into_response();
+                }
+                let res = tokio::task::spawn_blocking(move || crate::voice::delete_voice_assets(&vid, &active_vid))
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!(e.to_string())));
+                match res {
+                    Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+                    Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+                }
             }),
         )
         .route(
@@ -1438,6 +1515,7 @@ async fn remote_auth_middleware(
         || path == "/api/chat/stream"
         || path == "/api/voice/transcribe"
         || path == "/api/voice/speak"
+        || path.starts_with("/api/voice/chunk/")
         || (is_conv_route && (method == axum::http::Method::GET || method == axum::http::Method::POST))
         || is_approval_route;
 

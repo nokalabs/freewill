@@ -75,8 +75,8 @@
     .orb-btn canvas { width: 148px; height: 148px; display: block; }
     .orb-status { font-size: 15px; font-weight: 560; color: var(--fg); letter-spacing: -0.015em; }
     .orb-caption {
-      max-width: 34ch; min-height: 44px; font-size: 13.5px; color: var(--muted);
-      line-height: 1.5; margin: 0;
+      max-width: 36ch; min-height: 44px; max-height: 150px; overflow-y: auto;
+      font-size: 14px; color: var(--fg); line-height: 1.55; margin: 0; padding: 0 6px;
     }
     .orb-hint { font-size: 12px; color: var(--muted); }
 
@@ -333,15 +333,41 @@
 
     /* ---------- Mobile Live Voice Orb Engine ---------- */
     let liveActive = false;
-    let mediaStream = null, audioCtx = null, procNode = null;
-    let recChunks = [], isSpeakingSpeech = false, silenceFrames = 0, speechFrames = 0, noiseFloor = 0.008;
-    let audioQueue = [], playingAudio = false, currentAudioEl = null;
+    let turnBusy = false;
+    let mediaStream = null, micCtx = null, procNode = null, silentGain = null;
+    let playbackCtx = null, currentSource = null;
+    let recChunks = [], isSpeakingSpeech = false, silenceFrames = 0, speechFrames = 0, noiseFloor = 0.009;
+    let audioQueue = [], playingAudio = false, echoCooldownUntil = 0;
+
+    function unlockPlaybackAudio() {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!playbackCtx || playbackCtx.state === 'closed') {
+        playbackCtx = new AC();
+      }
+      if (playbackCtx.state === 'suspended') {
+        playbackCtx.resume().catch(() => {});
+      }
+      // Play a 1-sample silent buffer synchronously inside the user tap gesture so iOS Safari
+      // & Android Chrome permanently unlock Web Audio playback for subsequent async TTS chunks.
+      try {
+        const silent = playbackCtx.createBuffer(1, 1, 22050);
+        const src = playbackCtx.createBufferSource();
+        src.buffer = silent;
+        src.connect(playbackCtx.destination);
+        src.start(0);
+      } catch (_) {}
+    }
 
     function setOrbUI(state, statusTxt, captionTxt) {
       orbState = state;
       document.getElementById('orbBtn').classList.toggle('live', liveActive);
       if (statusTxt !== undefined) document.getElementById('orbStatus').textContent = statusTxt;
-      if (captionTxt !== undefined) document.getElementById('orbCaption').textContent = captionTxt;
+      if (captionTxt !== undefined) {
+        const cap = document.getElementById('orbCaption');
+        cap.textContent = captionTxt;
+        cap.scrollTop = cap.scrollHeight;
+      }
     }
 
     function encodeWav16k(float32Chunks, inRate) {
@@ -359,110 +385,160 @@
       const merged = new Float32Array(totalLen);
       let off = 0; for (const c of float32Chunks) { merged.set(c, off); off += c.length; }
       for (let i = 0; i < outLen; i++) {
-        const s = Math.max(-1, Math.min(1, merged[Math.min(totalLen - 1, Math.floor(i * ratio))] || 0));
+        const start = Math.floor(i * ratio);
+        const end = Math.min(totalLen, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+        let sum = 0;
+        for (let j = start; j < end; j++) sum += merged[j];
+        const s = Math.max(-1, Math.min(1, sum / (end - start)));
         dv.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
       }
       return new Blob([buf], { type: 'audio/wav' });
     }
 
-    function playNextAudio() {
+    async function playNextAudio() {
       if (playingAudio || !audioQueue.length) {
-        if (!playingAudio && liveActive && orbState === 'speaking') setOrbUI('listening', 'Listening…');
+        if (!playingAudio && liveActive && !turnBusy && orbState === 'speaking') {
+          echoCooldownUntil = Date.now() + 500;
+          setOrbUI('listening', 'Listening');
+        }
         return;
       }
       playingAudio = true;
       const item = audioQueue.shift();
-      setOrbUI('speaking', `${caps.monitor_name || 'Will'}`, item.text || '');
-      const el = new Audio(item.url);
-      currentAudioEl = el;
-      el.onended = el.onerror = () => { playingAudio = false; currentAudioEl = null; playNextAudio(); };
-      el.play().catch(() => { playingAudio = false; currentAudioEl = null; playNextAudio(); });
+      setOrbUI('speaking', caps.monitor_name || 'Will');
+      try {
+        const resp = await apiFetch(item.url);
+        if (!resp.ok) throw new Error('chunk ' + resp.status);
+        const ab = await resp.arrayBuffer();
+        if (!playbackCtx || playbackCtx.state === 'closed') unlockPlaybackAudio();
+        if (playbackCtx && playbackCtx.state === 'suspended') await playbackCtx.resume();
+        const audioBuf = await playbackCtx.decodeAudioData(ab.slice(0));
+        await new Promise((resolve) => {
+          const src = playbackCtx.createBufferSource();
+          src.buffer = audioBuf;
+          src.connect(playbackCtx.destination);
+          currentSource = src;
+          src.onended = () => { currentSource = null; resolve(); };
+          src.start(0);
+        });
+      } catch (_) {
+        currentSource = null;
+      }
+      playingAudio = false;
+      echoCooldownUntil = Date.now() + 500;
+      playNextAudio();
     }
 
     function stopAudio() {
       audioQueue = [];
-      if (currentAudioEl) { currentAudioEl.pause(); currentAudioEl = null; }
+      if (currentSource) { try { currentSource.stop(); } catch (_) {} currentSource = null; }
       playingAudio = false;
     }
 
     async function handleSpokenBlob(blob) {
-      setOrbUI('working', `${caps.monitor_name || 'Will'} is working…`);
+      if (turnBusy) return;
+      turnBusy = true;
+      setOrbUI('working', 'Thinking…');
       try {
         const fd = new FormData();
         fd.append('audio', blob, 'speech.wav');
         const tr = await apiFetch('/api/voice/transcribe', { method: 'POST', body: fd });
         const td = await tr.json();
         const text = (td.text || '').trim();
-        if (!text) { if (liveActive) setOrbUI('listening', 'Listening…'); return; }
-        setOrbUI('working', `${caps.monitor_name || 'Will'} is working…`, text);
+        if (!text) {
+          turnBusy = false;
+          if (liveActive && !playingAudio) setOrbUI('listening', 'Listening');
+          return;
+        }
         await sendPrompt(text, true);
       } catch (_) {
-        if (liveActive) setOrbUI('listening', 'Listening…');
+        // Keep UI calm; recover to listening cleanly
+      }
+      turnBusy = false;
+      if (liveActive && !playingAudio) {
+        echoCooldownUntil = Date.now() + 450;
+        setOrbUI('listening', 'Listening');
       }
     }
 
     async function toggleOrbVoice() {
+      // Unlock mobile audio synchronously inside the tap gesture before any await!
+      if (!liveActive) unlockPlaybackAudio();
+
       if (liveActive) {
         liveActive = false;
+        turnBusy = false;
         stopAudio();
-        if (procNode) { procNode.disconnect(); procNode = null; }
-        if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+        if (procNode) { try { procNode.disconnect(); } catch (_) {} procNode = null; }
+        if (silentGain) { try { silentGain.disconnect(); } catch (_) {} silentGain = null; }
+        if (micCtx) { micCtx.close().catch(() => {}); micCtx = null; }
         if (mediaStream) { mediaStream.getTracks().forEach((t) => t.stop()); mediaStream = null; }
         setOrbUI('idle', 'Tap to talk', '');
         return;
       }
       try {
         mediaStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        const src = audioCtx.createMediaStreamSource(mediaStream);
-        procNode = audioCtx.createScriptProcessor(4096, 1, 1);
-        recChunks = []; isSpeakingSpeech = false; silenceFrames = 0; speechFrames = 0; noiseFloor = 0.009;
+        micCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const src = micCtx.createMediaStreamSource(mediaStream);
+        procNode = micCtx.createScriptProcessor(4096, 1, 1);
+        silentGain = micCtx.createGain();
+        silentGain.gain.value = 0;
+        recChunks = []; isSpeakingSpeech = false; silenceFrames = 0; speechFrames = 0; noiseFloor = 0.010;
         procNode.onaudioprocess = (ev) => {
-          if (!liveActive || orbState === 'working') return;
+          // Pause VAD completely while Monitor is thinking, speaking, or within speaker echo cooldown
+          if (!liveActive || turnBusy || playingAudio || Date.now() < echoCooldownUntil) {
+            micLevel = 0;
+            return;
+          }
           const data = ev.inputBuffer.getChannelData(0);
           let sum = 0; for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
           const rms = Math.sqrt(sum / data.length);
           micLevel = Math.min(1, rms * 14);
-          const thresh = Math.max(0.018, noiseFloor * 2.8);
+          const thresh = Math.max(0.022, noiseFloor * 3.0);
           if (rms > thresh) {
-            if (playingAudio) stopAudio();
             isSpeakingSpeech = true; speechFrames++; silenceFrames = 0;
             recChunks.push(new Float32Array(data));
           } else if (isSpeakingSpeech) {
             recChunks.push(new Float32Array(data));
             silenceFrames++;
-            if (silenceFrames >= 9) {
+            if (silenceFrames >= 10) {
               const chunks = recChunks;
               recChunks = []; isSpeakingSpeech = false;
-              const ok = speechFrames >= 3; speechFrames = 0; silenceFrames = 0;
-              if (ok) handleSpokenBlob(encodeWav16k(chunks, audioCtx.sampleRate));
+              const ok = speechFrames >= 4; speechFrames = 0; silenceFrames = 0;
+              if (ok) handleSpokenBlob(encodeWav16k(chunks, micCtx.sampleRate));
             }
           } else {
             noiseFloor = noiseFloor * 0.94 + rms * 0.06;
           }
         };
-        src.connect(procNode); procNode.connect(audioCtx.destination);
+        src.connect(procNode); procNode.connect(silentGain); silentGain.connect(micCtx.destination);
         liveActive = true;
-        setOrbUI('listening', 'Listening…', '');
+        setOrbUI('listening', 'Listening', '');
       } catch (e) {
         setOrbUI('idle', 'Mic unavailable', 'Allow microphone permission in your mobile browser (HTTPS required).');
       }
     }
     document.getElementById('orbBtn').onclick = toggleOrbVoice;
 
-    /* ---------- Conversations & Streaming Chat ---------- */
+    /* ---------- Conversations & Streaming Chat (Fresh New Conversation by Default) ---------- */
     async function loadConvs() {
       const r = await apiFetch('/api/conversations');
       const list = (await r.json()).filter((c) => !c.archived);
       const sel = document.getElementById('convSelect');
-      sel.innerHTML = list.map((c) => `<option value="${esc(c.id)}">${esc(c.title || 'Conversation')}</option>`).join('');
-      if (!currentConvId || !list.some((c) => c.id === currentConvId)) {
-        currentConvId = (list.find((c) => (c.kind || 'chat') === 'chat') || list[0])?.id || null;
+      sel.innerHTML = `<option value="">New conversation</option>` +
+        list.map((c) => `<option value="${esc(c.id)}">${esc(c.title || 'Conversation')}</option>`).join('');
+      if (currentConvId && list.some((c) => c.id === currentConvId)) {
+        sel.value = currentConvId;
+        await loadTranscript(currentConvId);
+      } else {
+        currentConvId = null;
+        sel.value = '';
+        document.getElementById('messages').innerHTML = '';
       }
-      if (currentConvId) { sel.value = currentConvId; await loadTranscript(currentConvId); }
     }
 
     async function loadTranscript(cid) {
+      if (!cid) { document.getElementById('messages').innerHTML = ''; return; }
       const r = await apiFetch('/api/conversations/' + encodeURIComponent(cid));
       const conv = await r.json();
       const box = document.getElementById('messages');
@@ -472,17 +548,30 @@
       box.scrollTop = box.scrollHeight;
     }
 
-    document.getElementById('convSelect').onchange = (e) => { currentConvId = e.target.value; loadTranscript(currentConvId); };
-    document.getElementById('newChatBtn').onclick = async () => {
-      const r = await apiFetch('/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'chat' }) });
+    document.getElementById('convSelect').onchange = (e) => {
+      currentConvId = e.target.value || null;
+      loadTranscript(currentConvId);
+    };
+    document.getElementById('newChatBtn').onclick = () => {
+      currentConvId = null;
+      document.getElementById('convSelect').value = '';
+      document.getElementById('messages').innerHTML = '';
+    };
+
+    async function ensureConversation(kind) {
+      if (currentConvId) return currentConvId;
+      const r = await apiFetch('/api/conversations', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: kind || 'chat' })
+      });
       const c = await r.json();
       currentConvId = c.id;
-      await loadConvs();
-    };
+      return currentConvId;
+    }
 
     async function sendPrompt(text, speak) {
       if (!text.trim()) return;
-      if (!currentConvId) await loadConvs();
+      await ensureConversation(speak ? 'voice' : 'chat');
       const box = document.getElementById('messages');
       const uDiv = document.createElement('div'); uDiv.className = 'msg user'; uDiv.textContent = text;
       const aDiv = document.createElement('div'); aDiv.className = 'msg assistant'; aDiv.textContent = '…';
@@ -492,7 +581,7 @@
       const r = await apiFetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ conversation_id: currentConvId, message: text, speak: !!speak })
+        body: JSON.stringify({ conversation_id: currentConvId, message: text, speak: !!(speak && caps.voice_ready) })
       });
       const reader = r.body.getReader();
       const dec = new TextDecoder();
@@ -511,20 +600,25 @@
               acc += ev.delta;
               aDiv.innerHTML = md(acc);
               box.scrollTop = box.scrollHeight;
-              if (activeTab === 'orb') document.getElementById('orbCaption').textContent = acc;
+              if (activeTab === 'orb') setOrbUI(playingAudio ? 'speaking' : 'working', undefined, acc);
             } else if (ev.type === 'audio' && ev.url && speak) {
               audioQueue.push({ url: ev.url, text: ev.text || '' });
               playNextAudio();
             } else if (ev.type === 'done') {
-              if (ev.reply) { aDiv.innerHTML = md(ev.reply); if (activeTab === 'orb' && !playingAudio) document.getElementById('orbCaption').textContent = ev.reply; }
-              else if (!acc) aDiv.remove();
+              if (ev.reply) {
+                aDiv.innerHTML = md(ev.reply);
+                if (activeTab === 'orb') setOrbUI(playingAudio ? 'speaking' : 'listening', playingAudio ? (caps.monitor_name || 'Will') : 'Listening', ev.reply);
+              } else if (!acc) {
+                aDiv.remove();
+              }
             } else if (ev.type === 'error') {
               aDiv.textContent = 'Error: ' + ev.error;
+              if (activeTab === 'orb') setOrbUI('listening', 'Listening', 'Error: ' + ev.error);
             }
           } catch (_) {}
         }
       }
-      if (liveActive && !playingAudio) setOrbUI('listening', 'Listening…');
+      if (liveActive && !playingAudio) setOrbUI('listening', 'Listening');
     }
 
     document.getElementById('chatSend').onclick = () => {
@@ -563,13 +657,14 @@
     async function pollApprovals() {
       try {
         const r = await apiFetch('/api/approvals');
-        const list = await r.json();
+        const raw = await r.json();
+        const list = Array.isArray(raw) ? raw : (raw.pending || []);
         const bar = document.getElementById('approvalsBar');
         if (!list.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
         bar.style.display = 'flex';
         bar.innerHTML = list.map((it) => `
           <div class="approval-card">
-            <span class="approval-txt">${esc(it.action)}</span>
+            <span class="approval-txt">${esc(it.short_label || it.command || it.action || 'Action requires approval')}</span>
             <div class="approval-btns">
               <button class="btn light" type="button" data-allow="${it.id}">Allow</button>
               <button class="btn" type="button" data-deny="${it.id}">Deny</button>

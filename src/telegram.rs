@@ -347,13 +347,13 @@ async fn handle_telegram_message(
 
     let voice_ready = voice.is_ready().await;
     let tg_hint = format!(
-        "[Channel: Telegram | chat_id={chat_id}{}{} | Native Telegram tools you can load via `load_tools`: `telegram_send_voice`, `telegram_send_file`, `telegram_send_screenshot`, `telegram_send_poll`, `telegram_react`, `telegram_send_location`, `telegram_send_message`. Feel free to use natural emojis, reactions, polls, files, screenshots, or voice notes when helpful.{}]",
+        "[Channel: Telegram | chat_id={chat_id}{}{} | Native Telegram tools are ready to call directly: `telegram_send_voice`, `telegram_send_file`, `telegram_send_screenshot`, `telegram_send_poll`, `telegram_react`, `telegram_send_location`. Feel free to use natural emojis, reactions, polls, files, screenshots, or voice notes when helpful.{}]",
         message_id.map(|m| format!(" | message_id={m}")).unwrap_or_default(),
         if is_voice_msg { " | user sent a voice note" } else { "" },
         if is_voice_msg && voice_ready {
-            " Because the user sent a voice note and your local voice is ready, you may either reply in text OR call `telegram_send_voice` (and return `[silent]` if you don't also want duplicate text)."
+            " Because the user sent a voice note and your local voice is ready, you may either reply in text OR call `telegram_send_voice` directly to send an audio voice note."
         } else if voice_ready {
-            " Your local voice is ready if a voice note reply (`telegram_send_voice`) fits."
+            " Your local voice is ready — call `telegram_send_voice` directly whenever the user asks for a voice note."
         } else {
             ""
         }
@@ -443,6 +443,14 @@ async fn handle_telegram_message(
             let _ = guard.bind_conversation(&conv_id, &prior);
         }
         let tx = delta_tx.clone();
+        guard.preload_tools(&[
+            "telegram_send_voice",
+            "telegram_send_screenshot",
+            "telegram_send_file",
+            "telegram_send_poll",
+            "telegram_react",
+            "telegram_send_location",
+        ]);
         guard
             .turn_streaming(&full_prompt, &policy, false, move |ev| {
                 if let StreamEvent::Delta(d) = ev {

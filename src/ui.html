@@ -1282,9 +1282,6 @@
           <span id="runtimeMeta">Ready</span>
         </div>
         <div style="display:flex;gap:4px">
-          <button id="wakeBtn" class="icon-btn" type="button" aria-pressed="false" title="Wake-phrase standby">
-            <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg>
-          </button>
           <button id="autopilotBtn" class="icon-btn" type="button" aria-pressed="false" title="Auto-allow actions">
             <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>
           </button>
@@ -1458,7 +1455,6 @@
     const hudLabel = document.getElementById('hudLabel');
     const hudTickerInner = document.getElementById('hudTickerInner');
     const runtimeMeta = document.getElementById('runtimeMeta');
-    const wakeBtn = document.getElementById('wakeBtn');
     const autopilotBtn = document.getElementById('autopilotBtn');
     const agentCountTag = document.getElementById('agentCountTag');
     const approvalsEl = document.getElementById('approvals');
@@ -1495,26 +1491,38 @@
     let currentConvId = null;
         let activeStTab = 'general';
     let liveMode = false;
-    let wakeStandby = false;
     let mode = 'idle';
     let streamAbort = null;
     let previewAudioEl = null;
     let previewingVoiceId = null;
 
-    /* ---------------- Conversations Sidebar & History ---------------- */
+    /* ---------------- Conversations Sidebar & History (Fresh New Conversation by Default) ---------------- */
+    function renderEmptyConversation() {
+      activeConvTitleEl.textContent = 'New conversation';
+      transcript.innerHTML = `
+        <div class="empty-view">
+          <strong>Start a conversation</strong>
+          Type anything right away—files, web search, background agents, GitHub, and screen actions all work out of the box. Press Option + Space anytime for hands-free voice.
+        </div>
+      `;
+    }
+
     async function refreshConversations(selectId) {
       if (isHudMode) return;
       const r = await fetch('/api/conversations');
       if (!r.ok) return;
       conversations = (await r.json()).filter((c) => !c.archived);
-      const chats = conversations.filter((c) => (c.kind || 'chat') === 'chat');
       if (selectId) {
         currentConvId = selectId;
-      } else if (!currentConvId || !conversations.some(c => c.id === currentConvId)) {
-        currentConvId = (chats[0] || conversations[0])?.id || null;
+      } else if (currentConvId && !conversations.some(c => c.id === currentConvId)) {
+        currentConvId = null;
       }
       renderConversationSidebar();
-      if (currentConvId) await openConversation(currentConvId, false);
+      if (currentConvId) {
+        await openConversation(currentConvId, false);
+      } else {
+        renderEmptyConversation();
+      }
     }
 
     let voiceGroupOpen = false;
@@ -1768,7 +1776,7 @@
       if (!activeCanvas || !ctx) return;
       if (playingAudio && outputAnalyser && outputFreqData) {
         targetBands = sampleAnalyserBands(outputAnalyser, outputFreqData);
-      } else if (micAnalyser && micFreqData && (liveMode || wakeStandby)) {
+      } else if (micAnalyser && micFreqData && liveMode) {
         targetBands = sampleAnalyserBands(micAnalyser, micFreqData);
       }
       for (let i = 0; i < 4; i++) bandLevels[i] += (targetBands[i] - bandLevels[i]) * 0.22;
@@ -2094,7 +2102,7 @@
       micWarmupUntil = performance.now() + 240;
 
       processor.onaudioprocess = (ev) => {
-        if (!liveMode && !wakeStandby) return;
+        if (!liveMode) return;
         // Skip initial CoreAudio AGC gain pop and post-playback echo tail
         const nowTs = performance.now();
         if (nowTs < micWarmupUntil || nowTs < playbackEndedAt) return;
@@ -2195,7 +2203,7 @@
     }
 
     async function stopMicIfIdle() {
-      if (liveMode || wakeStandby) return;
+      if (liveMode) return;
       capturing = false; chunks = []; preRoll = []; targetBands = [0, 0, 0, 0];
       if (processor) { processor.disconnect(); processor = null; }
       if (micAnalyser) { micAnalyser.disconnect(); micAnalyser = null; }
@@ -2257,24 +2265,6 @@
         // Lock turnBusy BEFORE releasing transcribing so a second phrase cannot collide with this turn.
         turnBusy = true;
         transcribing = false;
-        if (!liveMode && wakeStandby) {
-          const lower = text.toLowerCase();
-          const monLow = monitorName().toLowerCase();
-          const customPhrase = (runtime.wake_phrase || ('hey ' + monLow)).toLowerCase();
-          const escMon = monLow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const escPhrase = customPhrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const wordRe = new RegExp(`\\b(${escPhrase}|hey\\s+${escMon}|${escMon}|freewill)\\b`, 'i');
-          if (!wordRe.test(lower)) { turnBusy = false; return; }
-          if (!runtime.voice_ready) {
-            turnBusy = false;
-            openSettingsTab('voice');
-            return;
-          }
-          await startLive();
-          const stripped = text.replace(new RegExp(`^.*?\\b(${escPhrase}|hey\\s+${escMon}|${escMon}|freewill)\\b[,:\\s]*`, 'i'), '').trim();
-          await sendPrompt(stripped || 'Hey, I am listening.', true);
-          return;
-        }
         await sendPrompt(text, true);
       } catch (_) {
         transcribing = false;
@@ -2370,41 +2360,6 @@
     const hudOrbEl = document.getElementById('hudOrb');
     if (hudOrbEl) hudOrbEl.onclick = () => { liveMode ? stopLive(false) : startLive(); };
     if (isHudMode) startLive(initialHudCid);
-
-    if (wakeBtn) {
-      wakeBtn.onclick = async () => {
-        if (!runtime.voice_ready) {
-          openSettingsTab('voice');
-          return;
-        }
-        if (window.webkit?.messageHandlers?.freewillVoice) {
-          const next = !runtime.wake_enabled;
-          runtime.wake_enabled = next;
-          wakeBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
-          await fetch('/api/settings/voice', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              voice_id: runtime.voice_id || '',
-              tts_speed: runtime.tts_speed || 1.0,
-              wake_phrase: runtime.wake_phrase || ('hey ' + monitorName().toLowerCase()),
-              wake_enabled: next,
-              download_assets: false
-            })
-          });
-          try { window.webkit.messageHandlers.freewillVoice.postMessage('wake-sync'); } catch (_) {}
-          return;
-        }
-        if (wakeStandby) {
-          wakeStandby = false;
-          wakeBtn.setAttribute('aria-pressed', 'false');
-          await stopMicIfIdle();
-        } else {
-          if (!(await ensureMicPipeline())) return;
-          wakeStandby = true;
-          wakeBtn.setAttribute('aria-pressed', 'true');
-        }
-      };
-    }
 
     /* ---------------- Inbuilt Centered Modals: Onboarding, Active agents & Library ---------------- */
     function closeAllModals(except) {
@@ -2569,7 +2524,7 @@
                 <button id="obNext2" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
               </div>
               <div class="ob-hint-slot">
-                <p id="obMonHint" class="ob-hint">This is the identity for your AI assistant and can be used for voice activation, like <strong>"Hey ${escapeHtml(curMon)}"</strong> or <strong>"${escapeHtml(curMon)}"</strong>.</p>
+                <p id="obMonHint" class="ob-hint">This is the identity for <strong>${escapeHtml(curMon)}</strong>, your personal AI Monitor.</p>
               </div>
             </div>
           </div>`;
@@ -2577,7 +2532,7 @@
         const hint = document.getElementById('obMonHint');
         inp.oninput = () => {
           const n = inp.value.trim() || 'Will';
-          hint.innerHTML = `This is the identity for your AI assistant and can be used for voice activation, like <strong>"Hey ${escapeHtml(n)}"</strong> or <strong>"${escapeHtml(n)}"</strong>.`;
+          hint.innerHTML = `This is the identity for <strong>${escapeHtml(n)}</strong>, your personal AI Monitor.`;
         };
         const go = async () => {
           obState.monitorName = inp.value.trim() || 'Will';
@@ -2997,10 +2952,6 @@
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
                   <span style="color:var(--fg);font-weight:540">Floating voice orb</span>
                   <span class="kbd">⌥ Space</span>
-                </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-                  <span style="color:var(--fg);font-weight:540">Voice trigger</span>
-                  <span class="kbd">"Hey ${escapeHtml(mon)}"</span>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center">
                   <span style="color:var(--fg);font-weight:540">Conversation window</span>
@@ -3867,7 +3818,7 @@
             : (isSel
               ? `<span class="status-pill ok">Enabled</span>`
               : (m.installed
-                ? `<span class="tag">Downloaded</span>`
+                ? `<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0"><span class="tag">Downloaded</span><button class="icon-btn danger" type="button" data-deloffline="${escapeHtml(m.id)}" title="Delete downloaded model" aria-label="Delete ${escapeHtml(m.label)}">${TRASH_SVG}</button></span>`
                 : `<span class="tag" style="color:var(--muted)">${escapeHtml(m.size_label)}</span>`));
           return `
             <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}">
@@ -4030,6 +3981,21 @@
         };
       });
 
+      stBody.querySelectorAll('[data-deloffline]').forEach((btn) => {
+        btn.onclick = async () => {
+          const model = btn.dataset.deloffline;
+          btn.disabled = true;
+          btn.innerHTML = SPIN_SVG;
+          await fetch('/api/offline-models/delete', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model })
+          });
+          cachedOfflineState = null;
+          await loadRuntime();
+          await renderAiTab();
+        };
+      });
+
       const thinkToggle = document.getElementById('aiChatThinking');
       thinkToggle.onchange = async (e) => {
         const enabled = e.target.checked;
@@ -4186,24 +4152,13 @@
       const isAnyDownloading = dl.state === 'downloading' && !!dl.target_voice;
       const textOnlyActive = curId === '';
 
-      const wakeOn = runtime.wake_enabled !== false;
       stBody.innerHTML = `
         <div class="panel-block" style="font-size:12.5px">
-          <div class="setting-row">
-            <div class="setting-text">Wake-phrase activation
-              <small>Listen on-device in the background for "${escapeHtml(runtime.wake_phrase || ('hey ' + monitorName().toLowerCase()))}" to open the floating Monitor orb.</small>
-            </div>
-            <input id="vcWakeToggle" class="toggle" type="checkbox" role="switch" aria-label="Wake-phrase activation" ${wakeOn ? 'checked' : ''} />
+          <div class="panel-row">
+            <span class="panel-title">Local Voice Models</span>
+            <span class="tag">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB</span>
           </div>
-          <div class="field-stack">
-            <div class="field-group">
-              <label class="field-label" for="vcWake">Wake phrase</label>
-              <div style="display:flex;gap:8px">
-                <input id="vcWake" class="field" value="${escapeHtml(runtime.wake_phrase || 'hey will')}" />
-                <button id="vcWakeSave" class="flat-btn" type="button" style="height:38px;flex-shrink:0">Save</button>
-              </div>
-            </div>
-          </div>
+          <div style="margin-top:6px">Open the floating voice orb anytime with <strong>⌥ Space</strong> or the wave button in chat. Download a voice first, then click its circle to enable it.</div>
         </div>
 
         <div class="voice-card ${textOnlyActive ? 'selected' : ''}">
@@ -4236,7 +4191,7 @@
             : (isSel
               ? `<span class="status-pill ok">Enabled</span>`
               : (v.installed
-                ? `<span class="tag">Downloaded</span>`
+                ? `<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0"><span class="tag">Downloaded</span><button class="icon-btn danger" type="button" data-delvoice="${escapeHtml(v.id)}" title="Delete downloaded voice" aria-label="Delete ${escapeHtml(v.label)}">${TRASH_SVG}</button></span>`
                 : `<span class="tag" style="color:var(--muted)">${escapeHtml(v.size_label)}</span>`));
           return `
             <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}" data-voice-card="${escapeHtml(v.id)}">
@@ -4263,31 +4218,6 @@
         }).join('')}
       `;
 
-      const wake = () => document.getElementById('vcWake').value;
-      const wakeToggle = document.getElementById('vcWakeToggle');
-      if (wakeToggle) wakeToggle.onchange = async (e) => {
-        const enabled = e.target.checked;
-        runtime.wake_enabled = enabled;
-        if (wakeBtn) wakeBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-        await fetch('/api/settings/voice', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ voice_id: curId, tts_speed: runtime.tts_speed || 1.0, wake_phrase: wake(), wake_enabled: enabled, download_assets: false })
-        });
-        try { window.webkit?.messageHandlers?.freewillVoice?.postMessage('wake-sync'); } catch (_) {}
-      };
-      document.getElementById('vcWakeSave').onclick = async () => {
-        const btn = document.getElementById('vcWakeSave');
-        btn.textContent = 'Saving…';
-        await fetch('/api/settings/voice', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ voice_id: curId, tts_speed: runtime.tts_speed || 1.0, wake_phrase: wake(), wake_enabled: wakeToggle ? wakeToggle.checked : true, download_assets: false })
-        });
-        await loadRuntime();
-        try { window.webkit?.messageHandlers?.freewillVoice?.postMessage('wake-sync'); } catch (_) {}
-        btn.textContent = 'Saved';
-        setTimeout(() => { btn.textContent = 'Save'; }, 1200);
-      };
-
       const disDot = document.getElementById('disableVoiceDot');
       if (disDot && !textOnlyActive) {
         disDot.onclick = async () => {
@@ -4296,8 +4226,9 @@
           disDot.innerHTML = SPIN_SVG;
           await fetch('/api/settings/voice', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ voice_id: '', tts_speed: runtime.tts_speed || 1.0, wake_phrase: wake(), download_assets: false })
+            body: JSON.stringify({ voice_id: '', tts_speed: runtime.tts_speed || 1.0, download_assets: false })
           });
+          await loadRuntime();
           await renderSettingsTab();
         };
       }
@@ -4355,11 +4286,25 @@
             body: JSON.stringify({
               voice_id: vid,
               tts_speed: runtime.tts_speed || 1.0,
-              wake_phrase: wake(),
               download_assets: !had,
               download_only: !had
             })
           });
+          await loadRuntime();
+          await renderSettingsTab();
+        };
+      });
+
+      stBody.querySelectorAll('[data-delvoice]').forEach((btn) => {
+        btn.onclick = async () => {
+          const vid = btn.dataset.delvoice;
+          btn.disabled = true;
+          btn.innerHTML = SPIN_SVG;
+          await fetch('/api/voice/delete', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ voice_id: vid })
+          });
+          await loadRuntime();
           await renderSettingsTab();
         };
       });
@@ -4544,9 +4489,6 @@
         const mdl = act?.model || '';
         if (runtimeMeta) runtimeMeta.textContent = mdl ? `${tr} · ${mdl}` : tr;
         if (promptInput) promptInput.placeholder = `Message ${monitorName()}...`;
-        if (wakeBtn && window.webkit?.messageHandlers?.freewillVoice) {
-          wakeBtn.setAttribute('aria-pressed', runtime.wake_enabled !== false ? 'true' : 'false');
-        }
       } catch (_) {}
     }
 
