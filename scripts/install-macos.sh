@@ -7,7 +7,13 @@ cd "$ROOT"
 echo "==> Installing freewill Rust binary to ~/.cargo/bin/freewill..."
 cargo install --path . --quiet
 
-APP_PATH="$HOME/Applications/Freewill.app"
+if [ -w "/Applications" ]; then
+  APP_PATH="/Applications/Freewill.app"
+  # Remove any stale user-local duplicate so macOS TCC never sees two copies of Freewill.app
+  rm -rf "$HOME/Applications/Freewill.app"
+else
+  APP_PATH="$HOME/Applications/Freewill.app"
+fi
 APP_DIR="$APP_PATH/Contents"
 mkdir -p "$APP_DIR/MacOS" "$APP_DIR/Resources"
 
@@ -61,7 +67,7 @@ ICONSET="$(mktemp -d)/AppIcon.iconset"
 swift "$ROOT/scripts/make-icon.swift" "$ICONSET"
 iconutil -c icns "$ICONSET" -o "$APP_DIR/Resources/AppIcon.icns"
 
-echo "==> Compiling single unified macOS app (~/Applications/Freewill.app/Contents/MacOS/freewill)..."
+echo "==> Compiling single unified macOS app ($APP_PATH/Contents/MacOS/freewill)..."
 swiftc -O "$ROOT/macos/FreewillMenuBar.swift" "$ROOT/macos/NativeScreenBridge.swift" \
   -framework AppKit -framework WebKit -framework Carbon -framework Network \
   -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework CoreGraphics \
@@ -80,4 +86,4 @@ mdimport "$APP_PATH" >/dev/null 2>&1 || true
 
 echo "==> Installed & Verified:"
 echo "    CLI: ~/.cargo/bin/freewill"
-echo "    App: ~/Applications/Freewill.app (signed as com.nokalabs.freewill)"
+echo "    App: $APP_PATH (signed as com.nokalabs.freewill)"
