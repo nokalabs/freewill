@@ -5,7 +5,7 @@
 <h1 align="center">Freewill</h1>
 
 <p align="center">
-  A fast, local-first AI Monitor for your Mac — voice, screen control, background agents, Telegram, and an encrypted mobile remote in one lightweight Rust binary.
+  Open-source desktop AI that sees your screen and controls your Mac by voice, chat, phone, or Telegram. Works offline or with any model.
 </p>
 
 <p align="center">
@@ -15,16 +15,17 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-18181b?style=flat" alt="MIT Licence" /></a>
 </p>
 
+---
+
 ## What it does
 
-- **Monitor & background agents** — one coordinator delegates parallel tasks to focused agents and reports back cleanly.
-- **Offline & cloud AI** — runs local multimodal `Qwen3-VL` models via auto-installed Ollama or connects 430+ cloud providers through [`aiplug`](https://github.com/nokalabs/aiplug).
-- **On-demand voice orb (`⌥ Space`)** — borderless floating orb powered by local Whisper STT and expressive local TTS (English & Hindi). Zero always-on mic.
-- **Encrypted mobile remote** — scan a QR code from **Settings → Remote** to control your Mac from your phone via a verified HTTPS tunnel locked behind a rotating 6-digit key.
-- **Native Telegram bot** — live-streaming replies, voice notes, screenshots, files, polls, reactions, and inline `/approve` / `/deny`.
-- **Screen vision & control** — native macOS screen reading, OCR, cursor, click, scroll, and live typing with permission approvals.
-- **Diary memory, Pulse & MCP** — dated local Markdown memory, zero-token cron scheduling (**Pulse**), on-demand tools, and stdio MCP server support.
-- **100% local state** — everything lives in `~/.freewill/`. Nothing is sent to NokaLabs.
+- **Sees and controls your Mac** — reads your screen, moves the cursor, clicks, scrolls, types, and runs apps or shell commands with permission approvals.
+- **Voice orb on demand (`⌥ Space`)** — talk naturally using local Whisper STT and expressive local voices (English & Hindi), with zero always-on mic listening.
+- **Offline or any cloud model** — runs local multimodal `Qwen3-VL` models via auto-installed Ollama or connects 430+ cloud providers through [`aiplug`](https://github.com/nokalabs/aiplug).
+- **Phone remote via QR code** — enable **Settings → Remote** to control your Mac from your phone over a verified HTTPS tunnel protected by a rotating 6-digit key.
+- **Telegram control** — live-streaming replies, voice notes, screenshots, files, polls, and inline `/approve` or `/deny` from Telegram.
+- **Background agents & schedules** — delegates parallel tasks to focused background agents, keeps dated local Markdown memory, runs cron schedules, and connects to stdio MCP servers.
+- **100% local data** — built as one lightweight Rust binary + native Swift macOS app; everything stays in `~/.freewill/`.
 
 ## Install
 
@@ -37,7 +38,7 @@ Download `Freewill-*-macos-arm64.dmg` from [GitHub Releases](https://github.com/
 ### CLI
 
 ```bash
-# npm (downloads the prebuilt native binary — no Rust required)
+# npm (downloads the prebuilt native binary — Rust not required)
 npm install -g freewill@beta
 
 # Cargo
@@ -62,7 +63,7 @@ freewill chat                     # Interactive terminal session
 freewill status                   # Inspect active model, voice, and paths
 ```
 
-Add stdio MCP servers anytime in `~/.freewill/config.toml`:
+Add stdio MCP servers in `~/.freewill/config.toml`:
 
 ```toml
 [[mcp_servers]]
@@ -71,11 +72,11 @@ command = "npx"
 args = ["-y", "@modelcontextprotocol/server-github"]
 ```
 
-## Security & privacy
+## Privacy & safety
 
-- **Zero background listening** — microphone opens only when you launch the orb (`⌥ Space` or the wave icon).
-- **Hard server-side remote gate** — rotating 6-digit CSPRNG key (`1h`/`3h`/`6h`), `HttpOnly; Secure; SameSite=Strict` cookies, brute-force IP lockout, and a strict allowlist that keeps Mac settings, memory, and admin routes local-only.
-- **Explicit approvals** — shell, file, and screen actions ask before running unless you enable autopilot.
+- **No background listening** — the microphone opens only when you press `⌥ Space` or click the wave icon.
+- **Locked remote access** — rotating 6-digit random key (`1h`/`3h`/`6h`), `HttpOnly; Secure; SameSite=Strict` cookies, brute-force IP lockout, and strict route allowlisting that keeps settings and memory local-only.
+- **Approval gate** — shell, file, and screen actions ask before running unless you turn on autopilot.
 
 ## Licence
 

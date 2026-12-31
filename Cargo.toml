@@ -2,7 +2,7 @@
 name = "freewill"
 version = "0.1.0-beta.1"
 edition = "2021"
-description = "A local-first personal AI Monitor, voice orb, macOS automation, and encrypted mobile remote built in Rust."
+description = "Open-source desktop AI that sees your screen and controls your Mac by voice, chat, phone, or Telegram."
 license = "MIT"
 readme = "README.md"
 homepage = "https://github.com/nokalabs/freewill"
