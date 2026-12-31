@@ -5,7 +5,7 @@ use crate::conversations::SavedTurn;
 use crate::gatekeeper::{ApprovalHub, PermissionGroup};
 use crate::mcp::McpManager;
 use crate::memory;
-use crate::modes::{self, FocusMode};
+use crate::modes::{self, SpecialistSkill};
 use crate::tools;
 use crate::voice::{preset_by_id, VoiceEngine};
 use anyhow::Result;
@@ -26,7 +26,7 @@ Conversation & speed:
 - You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and record short dated Memory diary entries (`memory_add` / `memory_edit` / `memory_delete`) for lasting decisions, preferences, or plans.
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
-- Focus Modes: when {{user_name}} asks you to write, reply, or dictate into an app; browse or search the web; organise or bin files; or run a bulk folder script, call `enter_mode` first (`dictation`, `browser`, `files`, `sandbox`) to load that playbook and its tools, and call `exit_mode` once the task moves on. Never delete anything permanently; Freewill's System Guard blocks it.
+- Specialist Skills: when {{user_name}} asks you to write, reply, or dictate into an app; browse or search the web; organise or bin files; run a bulk folder script; manage Calendar, Reminders, Notes, or alerts; or read/draft/send Apple Mail, call `use_skill` first (`dictation`, `browser`, `files`, `sandbox`, `schedule`, `mail`) to load that skill's playbook and tools, and call `exit_skill` once the task moves on. Never delete anything permanently; Freewill's System Guard blocks it.
 - Act directly & stay honest: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. Load and run tools yourself immediately instead of telling {{user_name}} to do it. Never claim you opened an app, clicked, or saw the screen unless you actually called the tool in this turn and it succeeded; never guess screen contents from earlier turns. You have full native cursor control (`mac_screen_see` + `mac_screen_act` for move/hover, click, double_click, right_click, drag, scroll, live typing, and hotkeys). Always pause for passwords, 2FA, or CAPTCHAs.";
 
 const SAFE_PREFIXES: &[&str] = &[
@@ -112,8 +112,8 @@ pub struct AgentSession {
     active_conversation_id: Option<String>,
     messages: Vec<ChatMessage>,
     accumulated_tokens: usize,
-    /// Currently active on-demand Focus Mode (its playbook is appended to the system message).
-    active_mode: Option<FocusMode>,
+    /// Currently active on-demand Specialist Skill (its playbook is appended to the system message).
+    active_skill: Option<SpecialistSkill>,
     /// Extractive digest of older turns rolled out of the live window (kept in the system message).
     rolling_checkpoint: Option<String>,
     /// Cached context budget in tokens (4096 for local Ollama models, config value for cloud).
@@ -141,7 +141,7 @@ impl AgentSession {
             active_conversation_id: None,
             messages: Vec::new(),
             accumulated_tokens: 0,
-            active_mode: None,
+            active_skill: None,
             rolling_checkpoint: None,
             ctx_budget: None,
         };
@@ -248,12 +248,12 @@ impl AgentSession {
         let tool_dir = tools::catalog_for_monitor(&self.mcp.tool_summaries());
         let diary_index = memory::diary_index_for_prompt(12);
 
-        let mode_dir = modes::compact_directory_for_prompt();
+        let skill_dir = modes::compact_directory_for_prompt();
         let mut prompt = format!(
             "{base_prompt}\n\n\
              Today's date: {today}\n\n\
-             ## Focus Modes (call `enter_mode` to load a playbook and its tools on demand)\n\
-             {mode_dir}\n\n\
+             ## Specialist Skills (call `use_skill` to load a skill's playbook and tools on demand)\n\
+             {skill_dir}\n\n\
              ## Tool Directory (call `load_tools` with tool names when needed)\n\
              {tool_dir}\n\n\
              ## Memory Diary Index (load `memory_read` / `memory_add` / `memory_edit` / `memory_delete` as needed)\n\
@@ -265,9 +265,9 @@ impl AgentSession {
             );
             prompt.push_str(cp);
         }
-        if let Some(mode) = self.active_mode {
+        if let Some(skill) = self.active_skill {
             prompt.push_str("\n\n");
-            prompt.push_str(mode.playbook());
+            prompt.push_str(skill.playbook());
         }
         prompt
     }
@@ -355,7 +355,7 @@ impl AgentSession {
     }
 
     pub fn reset_with_fresh_memory(&mut self) -> Result<()> {
-        self.active_mode = None;
+        self.active_skill = None;
         self.rolling_checkpoint = None;
         let sys = self.build_system_prompt(&self.cfg.voice_id);
         self.messages = vec![ChatMessage {
@@ -783,34 +783,38 @@ impl AgentSession {
     }
 
     async fn execute_tool(&mut self, name: &str, args: &Value, gate: &GatePolicy) -> String {
-        if name == "enter_mode" {
-            let raw = args.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-            let Some(mode) = FocusMode::from_slug(raw) else {
+        if name == "use_skill" || name == "enter_mode" {
+            let raw = args
+                .get("skill")
+                .or_else(|| args.get("mode"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let Some(skill) = SpecialistSkill::from_slug(raw) else {
                 return format!(
-                    "Unknown Focus Mode `{raw}`. Use one of: dictation, browser, files, sandbox."
+                    "Unknown Specialist Skill `{raw}`. Use one of: dictation, browser, files, sandbox, schedule, mail."
                 );
             };
-            let previous = self.active_mode.replace(mode);
-            let loaded = modes::apply_mode_tools(&mut self.loaded_tools, Some(mode));
+            let previous = self.active_skill.replace(skill);
+            let loaded = modes::apply_skill_tools(&mut self.loaded_tools, Some(skill));
             self.rebuild_system_message();
             let switched = match previous {
-                Some(p) if p != mode => format!(" (replaced `{}`)", p.slug()),
+                Some(p) if p != skill => format!(" (replaced `{}`)", p.slug()),
                 _ => String::new(),
             };
             return format!(
-                "Entered {} (`{}`){switched}. Playbook is now in your instructions; tools ready: {}.",
-                mode.title(),
-                mode.slug(),
+                "Activated {} (`{}`){switched}. Playbook is now in your instructions; tools ready: {}.",
+                skill.title(),
+                skill.slug(),
                 loaded.join(", ")
             );
         }
-        if name == "exit_mode" {
-            let Some(prev) = self.active_mode.take() else {
-                return "No Focus Mode was active.".to_string();
+        if name == "exit_skill" || name == "exit_mode" {
+            let Some(prev) = self.active_skill.take() else {
+                return "No Specialist Skill was active.".to_string();
             };
-            modes::apply_mode_tools(&mut self.loaded_tools, None);
+            modes::apply_skill_tools(&mut self.loaded_tools, None);
             self.rebuild_system_message();
-            return format!("Exited `{}` Focus Mode; its playbook and tools are unloaded.", prev.slug());
+            return format!("Exited `{}` Specialist Skill; its playbook and tools are unloaded.", prev.slug());
         }
         if name == "load_tools" {
             let names: Vec<String> = args

@@ -137,6 +137,16 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
         summary: "Sandboxed micro-script builder (`~/.freewill/sandbox/`) with Finder visual preview, confirmation & APFS rollback",
     },
     ToolCatalogEntry {
+        name: "mac_workspace",
+        scope: ToolScope::MonitorOnly,
+        summary: "Native macOS Calendar events, Reminders, Apple Notes & system alerts at the API level",
+    },
+    ToolCatalogEntry {
+        name: "mac_mail",
+        scope: ToolScope::MonitorOnly,
+        summary: "Native Apple Mail inbox reading, search, drafting & confirmed sending at the API level",
+    },
+    ToolCatalogEntry {
         name: "mac_system",
         scope: ToolScope::MonitorOnly,
         summary: "macOS controls: notifications, open apps, volume, dark mode, screenshot, clipboard, battery",
@@ -305,8 +315,8 @@ pub fn can_monitor_use(name: &str) -> bool {
 pub fn monitor_core_tools() -> Vec<Value> {
     vec![
         def_load_tools(),
-        crate::mode_tools::def_enter_mode(),
-        crate::mode_tools::def_exit_mode(),
+        crate::mode_tools::def_use_skill(),
+        crate::mode_tools::def_exit_skill(),
         def_speak(),
         def_spawn_agent(),
         def_list_agents(),
@@ -402,8 +412,10 @@ pub fn definition_by_name(name: &str) -> Option<Value> {
         "mac_browser" => Some(crate::mode_tools::def_mac_browser()),
         "safe_files" => Some(crate::mode_tools::def_safe_files()),
         "sandbox_tool" => Some(crate::mode_tools::def_sandbox_tool()),
-        "enter_mode" => Some(crate::mode_tools::def_enter_mode()),
-        "exit_mode" => Some(crate::mode_tools::def_exit_mode()),
+        "mac_workspace" => Some(crate::mode_tools::def_mac_workspace()),
+        "mac_mail" => Some(crate::mode_tools::def_mac_mail()),
+        "use_skill" | "enter_mode" => Some(crate::mode_tools::def_use_skill()),
+        "exit_skill" | "exit_mode" => Some(crate::mode_tools::def_exit_skill()),
         "mac_system" => Some(def_mac_system()),
         "mac_personal" => Some(def_mac_personal()),
         "schedule_pulse" => Some(def_schedule_pulse()),
@@ -614,6 +626,8 @@ pub async fn execute_tool(
         "mac_browser" => crate::mode_tools::tool_mac_browser(args, gate, active_conv_id).await,
         "safe_files" => crate::mode_tools::tool_safe_files(args, gate, active_conv_id).await,
         "sandbox_tool" => crate::mode_tools::tool_sandbox_tool(args, gate, active_conv_id).await,
+        "mac_workspace" => crate::mode_tools::tool_mac_workspace(args, gate, active_conv_id).await,
+        "mac_mail" => crate::mode_tools::tool_mac_mail(args, gate, active_conv_id).await,
         "search_knowledge" => tool_search_knowledge(args),
         "read_conversation" => tool_read_conversation(args),
         "rename_conversation" => {

@@ -2,7 +2,7 @@
 name = "freewill"
 version = "0.1.0-beta.1"
 edition = "2021"
-description = "Talk to your Mac and AI clicks, types, writes and organises files for you. Voice-controlled computer-use agent and personal AI assistant for macOS."
+description = "Talk to your Mac and AI clicks, types, writes and handles your Mac for you. Voice-controlled computer-use agent and personal AI assistant for macOS."
 license = "MIT"
 readme = "README.md"
 homepage = "https://github.com/nokalabs/freewill"

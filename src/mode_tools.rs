@@ -1029,32 +1029,946 @@ pub async fn tool_sandbox_tool(
 }
 
 /* =========================================================================
- * 5. JSON SCHEMAS FOR FOCUS MODES & NATIVE MODE TOOLS
+ * 5. NATIVE MACOS CALENDAR, REMINDERS, NOTES & ALERTS (`mac_workspace`)
  * ========================================================================= */
 
-pub fn def_enter_mode() -> Value {
+async fn run_applescript_argv(script: &'static str, argv: Vec<String>) -> Result<String, String> {
+    let res = timeout(
+        Duration::from_secs(12),
+        tokio::task::spawn_blocking(move || {
+            let mut cmd = Command::new("/usr/bin/osascript");
+            cmd.args(["-e", script, "--"]);
+            for a in &argv {
+                cmd.arg(a);
+            }
+            cmd.output()
+        }),
+    )
+    .await;
+
+    match res {
+        Ok(Ok(Ok(o))) if o.status.success() => {
+            Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        }
+        Ok(Ok(Ok(o))) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Ok(Ok(Err(e))) => Err(e.to_string()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("AppleScript request timed out (check Automation / Calendar / Reminders permissions in Settings -> Permissions).".to_string()),
+    }
+}
+
+/// Parses `YYYY-MM-DD HH:MM` or `YYYY-MM-DD` into `(year, month, day, hour, minute)` strings.
+fn parse_iso_datetime(raw: &str) -> Result<(String, String, String, String, String), String> {
+    let clean = raw.trim().replace('T', " ");
+    let mut parts = clean.split_whitespace();
+    let date_part = parts.next().unwrap_or("");
+    let time_part = parts.next().unwrap_or("09:00");
+    let d: Vec<&str> = date_part.split('-').collect();
+    if d.len() != 3 {
+        return Err(format!("Expected date as `YYYY-MM-DD` or `YYYY-MM-DD HH:MM`, got `{raw}`."));
+    }
+    let year: u32 = d[0].parse().map_err(|_| format!("Invalid year in `{raw}`"))?;
+    let month: u32 = d[1].parse().map_err(|_| format!("Invalid month in `{raw}`"))?;
+    let day: u32 = d[2].parse().map_err(|_| format!("Invalid day in `{raw}`"))?;
+    let t: Vec<&str> = time_part.split(':').collect();
+    let hour: u32 = t.first().and_then(|s| s.parse().ok()).unwrap_or(9);
+    let min: u32 = t.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 {
+        return Err(format!("Date/time out of range in `{raw}`."));
+    }
+    Ok((
+        year.to_string(),
+        month.to_string(),
+        day.to_string(),
+        hour.to_string(),
+        min.to_string(),
+    ))
+}
+
+pub async fn tool_mac_workspace(
+    args: &Value,
+    gate: &GatePolicy,
+    session_id: Option<&str>,
+) -> String {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("calendar_list");
+    let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let body = args
+        .get("body")
+        .or_else(|| args.get("notes"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+
+    match action {
+        "calendar_list" => {
+            let days = args
+                .get("days")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(7)
+                .clamp(1, 60);
+            const SCRIPT: &str = r#"on run argv
+set dayCount to (item 1 of argv) as integer
+set startD to (current date) - (6 * hours)
+set endD to (current date) + (dayCount * days)
+set outLines to {}
+tell application "Calendar"
+    repeat with cal in calendars
+        set calName to name of cal
+        try
+            set evs to (every event of cal whose start date ≥ startD and start date ≤ endD)
+            repeat with ev in evs
+                set locStr to ""
+                try
+                    set locVal to location of ev
+                    if locVal is not missing value then set locStr to " @ " & (locVal as text)
+                end try
+                set end of outLines to "[" & calName & "] " & (summary of ev) & " | " & ((start date of ev) as text) & " -> " & ((end date of ev) as text) & locStr
+            end repeat
+        end try
+    end repeat
+end tell
+if (count of outLines) is 0 then return "No calendar events in the next " & dayCount & " day(s)."
+set AppleScript's text item delimiters to linefeed
+return outLines as text
+end run"#;
+            match run_applescript_argv(SCRIPT, vec![days.to_string()]).await {
+                Ok(out) => truncate(&out, 4500),
+                Err(e) => format!("Calendar error: {e}"),
+            }
+        }
+
+        "calendar_create" => {
+            let start_raw = args.get("start").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if title.is_empty() || start_raw.is_empty() {
+                return "Error: `title` and `start` (`YYYY-MM-DD HH:MM`) are required for `calendar_create`.".to_string();
+            }
+            let (yr, mo, dy, hr, mn) = match parse_iso_datetime(start_raw) {
+                Ok(v) => v,
+                Err(e) => return format!("Error: {e}"),
+            };
+            let dur = args
+                .get("duration_minutes")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(60)
+                .clamp(5, 1440);
+            let alert_mins = args
+                .get("alert_minutes")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(15)
+                .clamp(0, 1440);
+            let cal_name = args.get("calendar").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let loc = args.get("location").and_then(|v| v.as_str()).unwrap_or("").trim();
+
+            let desc = format!("create Calendar event `{title}` at {start_raw}");
+            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                return format!("Denied by permission check: {desc}");
+            }
+
+            const SCRIPT: &str = r#"on run argv
+set evTitle to item 1 of argv
+set yr to (item 2 of argv) as integer
+set mo to (item 3 of argv) as integer
+set dy to (item 4 of argv) as integer
+set hr to (item 5 of argv) as integer
+set mn to (item 6 of argv) as integer
+set durMins to (item 7 of argv) as integer
+set alertMins to (item 8 of argv) as integer
+set calName to item 9 of argv
+set evLoc to item 10 of argv
+set evNotes to item 11 of argv
+
+set startD to current date
+set day of startD to 1
+set year of startD to yr
+set month of startD to mo
+set day of startD to dy
+set time of startD to (hr * hours) + (mn * minutes)
+set endD to startD + (durMins * minutes)
+
+tell application "Calendar"
+    set targetCal to missing value
+    if calName is not "" then
+        repeat with c in calendars
+            if (name of c) is calName then
+                set targetCal to c
+                exit repeat
+            end if
+        end repeat
+    end if
+    if targetCal is missing value then
+        repeat with c in calendars
+            if writable of c then
+                set targetCal to c
+                exit repeat
+            end if
+        end repeat
+    end if
+    if targetCal is missing value then error "No writable Calendar found."
+    tell targetCal
+        set newEv to make new event with properties {summary:evTitle, start date:startD, end date:endD, location:evLoc, description:evNotes}
+        if alertMins > 0 then
+            make new display alarm at end of display alarms of newEv with properties {trigger interval:(-alertMins)}
+        end if
+    end tell
+    return "Created Calendar event \"" & evTitle & "\" in [" & (name of targetCal) & "] for " & (startD as text)
+end tell
+end run"#;
+            match run_applescript_argv(
+                SCRIPT,
+                vec![
+                    title.to_string(),
+                    yr,
+                    mo,
+                    dy,
+                    hr,
+                    mn,
+                    dur.to_string(),
+                    alert_mins.to_string(),
+                    cal_name.to_string(),
+                    loc.to_string(),
+                    body.to_string(),
+                ],
+            )
+            .await
+            {
+                Ok(out) => out,
+                Err(e) => format!("Calendar create error: {e}"),
+            }
+        }
+
+        "calendar_delete" => {
+            if title.is_empty() {
+                return "Error: `title` is required for `calendar_delete`.".to_string();
+            }
+            let confirmed = args
+                .get("user_confirmed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !confirmed {
+                return format!(
+                    "Confirmation required before removing Calendar event `{title}`. Confirm with the user, then call `mac_workspace` with `action: \"calendar_delete\"`, `title: \"{title}\"`, and `user_confirmed: true`."
+                );
+            }
+            let desc = format!("delete Calendar event `{title}`");
+            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                return format!("Denied by permission check: {desc}");
+            }
+            const SCRIPT: &str = r#"on run argv
+set targetTitle to item 1 of argv
+tell application "Calendar"
+    repeat with c in calendars
+        if writable of c then
+            set matches to (every event of c whose summary is targetTitle)
+            if (count of matches) > 0 then
+                delete item 1 of matches
+                return "Deleted Calendar event \"" & targetTitle & "\" from [" & (name of c) & "]."
+            end if
+        end if
+    end repeat
+end tell
+return "No matching Calendar event named \"" & targetTitle & "\" found."
+end run"#;
+            match run_applescript_argv(SCRIPT, vec![title.to_string()]).await {
+                Ok(out) => out,
+                Err(e) => format!("Calendar delete error: {e}"),
+            }
+        }
+
+        "reminders_list" => {
+            let list_name = args.get("list").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let include_done = args
+                .get("include_completed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            const SCRIPT: &str = r#"on run argv
+set filterList to item 1 of argv
+set incDone to (item 2 of argv) is "true"
+set outLines to {}
+tell application "Reminders"
+    repeat with l in lists
+        set lName to name of l
+        if filterList is "" or lName is filterList then
+            if incDone then
+                set rems to reminders of l
+            else
+                set rems to (reminders of l whose completed is false)
+            end if
+            repeat with r in rems
+                set dueTxt to ""
+                try
+                    set dVal to due date of r
+                    if dVal is not missing value then set dueTxt to " (due: " & (dVal as text) & ")"
+                end try
+                set doneMark to ""
+                if completed of r then set doneMark to "[done] "
+                set end of outLines to "[" & lName & "] " & doneMark & (name of r) & dueTxt
+                if (count of outLines) ≥ 60 then exit repeat
+            end repeat
+        end if
+        if (count of outLines) ≥ 60 then exit repeat
+    end repeat
+end tell
+if (count of outLines) is 0 then return "No matching reminders."
+set AppleScript's text item delimiters to linefeed
+return outLines as text
+end run"#;
+            match run_applescript_argv(
+                SCRIPT,
+                vec![list_name.to_string(), include_done.to_string()],
+            )
+            .await
+            {
+                Ok(out) => truncate(&out, 4000),
+                Err(e) => format!("Reminders error: {e}"),
+            }
+        }
+
+        "reminders_create" => {
+            if title.is_empty() {
+                return "Error: `title` is required for `reminders_create`.".to_string();
+            }
+            let list_name = args.get("list").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let due_raw = args.get("due").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let (has_due, yr, mo, dy, hr, mn) = if due_raw.is_empty() {
+                (
+                    "false".to_string(),
+                    "0".to_string(),
+                    "0".to_string(),
+                    "0".to_string(),
+                    "0".to_string(),
+                    "0".to_string(),
+                )
+            } else {
+                match parse_iso_datetime(due_raw) {
+                    Ok((y, m, d, h, mi)) => ("true".to_string(), y, m, d, h, mi),
+                    Err(e) => return format!("Error: {e}"),
+                }
+            };
+            let priority_num = match args
+                .get("priority")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "high" => "1",
+                "medium" => "5",
+                "low" => "9",
+                _ => "0",
+            };
+
+            let desc = format!("create Reminder `{title}`");
+            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                return format!("Denied by permission check: {desc}");
+            }
+
+            const SCRIPT: &str = r#"on run argv
+set rTitle to item 1 of argv
+set rNotes to item 2 of argv
+set listName to item 3 of argv
+set hasDue to (item 4 of argv) is "true"
+set yr to (item 5 of argv) as integer
+set mo to (item 6 of argv) as integer
+set dy to (item 7 of argv) as integer
+set hr to (item 8 of argv) as integer
+set mn to (item 9 of argv) as integer
+set prio to (item 10 of argv) as integer
+
+tell application "Reminders"
+    set targetList to default list
+    if listName is not "" then
+        repeat with l in lists
+            if (name of l) is listName then
+                set targetList to l
+                exit repeat
+            end if
+        end repeat
+    end if
+    tell targetList
+        if hasDue then
+            set dueD to current date
+            set day of dueD to 1
+            set year of dueD to yr
+            set month of dueD to mo
+            set day of dueD to dy
+            set time of dueD to (hr * hours) + (mn * minutes)
+            make new reminder with properties {name:rTitle, body:rNotes, due date:dueD, remind me date:dueD, priority:prio}
+            return "Created Reminder \"" & rTitle & "\" in [" & (name of targetList) & "] due " & (dueD as text)
+        else
+            make new reminder with properties {name:rTitle, body:rNotes, priority:prio}
+            return "Created Reminder \"" & rTitle & "\" in [" & (name of targetList) & "]."
+        end if
+    end tell
+end tell
+end run"#;
+            match run_applescript_argv(
+                SCRIPT,
+                vec![
+                    title.to_string(),
+                    body.to_string(),
+                    list_name.to_string(),
+                    has_due,
+                    yr,
+                    mo,
+                    dy,
+                    hr,
+                    mn,
+                    priority_num.to_string(),
+                ],
+            )
+            .await
+            {
+                Ok(out) => out,
+                Err(e) => format!("Reminders create error: {e}"),
+            }
+        }
+
+        "reminders_complete" => {
+            if title.is_empty() {
+                return "Error: `title` is required for `reminders_complete`.".to_string();
+            }
+            let desc = format!("mark Reminder `{title}` completed");
+            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                return format!("Denied by permission check: {desc}");
+            }
+            const SCRIPT: &str = r#"on run argv
+set needle to item 1 of argv
+tell application "Reminders"
+    repeat with l in lists
+        set rems to (reminders of l whose completed is false)
+        repeat with r in rems
+            if (name of r) contains needle then
+                set completed of r to true
+                return "Completed Reminder \"" & (name of r) & "\"."
+            end if
+        end repeat
+    end repeat
+end tell
+return "No incomplete Reminder matching \"" & needle & "\" found."
+end run"#;
+            match run_applescript_argv(SCRIPT, vec![title.to_string()]).await {
+                Ok(out) => out,
+                Err(e) => format!("Reminders complete error: {e}"),
+            }
+        }
+
+        "notes_list" => {
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(20)
+                .clamp(1, 50);
+            const SCRIPT: &str = r#"on run argv
+set maxN to (item 1 of argv) as integer
+set outLines to {}
+tell application "Notes"
+    set allNotes to notes
+    set nCount to count of allNotes
+    if nCount > maxN then set nCount to maxN
+    repeat with i from 1 to nCount
+        set nt to item i of allNotes
+        set fName to ""
+        try
+            set fName to name of container of nt
+        end try
+        set end of outLines to "[" & fName & "] " & (name of nt) & " (modified: " & ((modification date of nt) as text) & ")"
+    end repeat
+end tell
+if (count of outLines) is 0 then return "No Apple Notes found."
+set AppleScript's text item delimiters to linefeed
+return outLines as text
+end run"#;
+            match run_applescript_argv(SCRIPT, vec![limit.to_string()]).await {
+                Ok(out) => truncate(&out, 4000),
+                Err(e) => format!("Notes list error: {e}"),
+            }
+        }
+
+        "notes_read" => {
+            let target = if !title.is_empty() { title } else { query };
+            if target.is_empty() {
+                return "Error: `title` is required for `notes_read`.".to_string();
+            }
+            const SCRIPT: &str = r#"on run argv
+set needle to item 1 of argv
+tell application "Notes"
+    repeat with nt in notes
+        if (name of nt) contains needle then
+            return "Title: " & (name of nt) & linefeed & linefeed & (plaintext of nt)
+        end if
+    end repeat
+end tell
+return "No Apple Note matching \"" & needle & "\" found."
+end run"#;
+            match run_applescript_argv(SCRIPT, vec![target.to_string()]).await {
+                Ok(out) => truncate(&out, 4500),
+                Err(e) => format!("Notes read error: {e}"),
+            }
+        }
+
+        "notes_search" => {
+            let target = if !query.is_empty() { query } else { title };
+            if target.is_empty() {
+                return "Error: `query` is required for `notes_search`.".to_string();
+            }
+            const SCRIPT: &str = r#"on run argv
+set needle to item 1 of argv
+set outLines to {}
+tell application "Notes"
+    repeat with nt in notes
+        set nm to name of nt
+        set txt to plaintext of nt
+        if (nm contains needle) or (txt contains needle) then
+            set end of outLines to "- " & nm
+            if (count of outLines) ≥ 20 then exit repeat
+        end if
+    end repeat
+end tell
+if (count of outLines) is 0 then return "No Apple Notes matching \"" & needle & "\"."
+set AppleScript's text item delimiters to linefeed
+return outLines as text
+end run"#;
+            match run_applescript_argv(SCRIPT, vec![target.to_string()]).await {
+                Ok(out) => truncate(&out, 3000),
+                Err(e) => format!("Notes search error: {e}"),
+            }
+        }
+
+        "notes_create" => {
+            if title.is_empty() {
+                return "Error: `title` is required for `notes_create`.".to_string();
+            }
+            let folder = args
+                .get("folder")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Notes")
+                .trim();
+            let desc = format!("create Apple Note `{title}`");
+            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                return format!("Denied by permission check: {desc}");
+            }
+            const SCRIPT: &str = r#"on run argv
+set nTitle to item 1 of argv
+set nBody to item 2 of argv
+set fName to item 3 of argv
+tell application "Notes"
+    set targetFolder to folder "Notes"
+    try
+        if fName is not "" then set targetFolder to folder fName
+    end try
+    make new note at targetFolder with properties {name:nTitle, body:("<div><b>" & nTitle & "</b></div><div>" & nBody & "</div>")}
+    return "Created Apple Note \"" & nTitle & "\" in [" & (name of targetFolder) & "]."
+end tell
+end run"#;
+            match run_applescript_argv(
+                SCRIPT,
+                vec![title.to_string(), body.to_string(), folder.to_string()],
+            )
+            .await
+            {
+                Ok(out) => out,
+                Err(e) => format!("Notes create error: {e}"),
+            }
+        }
+
+        "notes_append" => {
+            if title.is_empty() || body.is_empty() {
+                return "Error: `title` and `body` are required for `notes_append`.".to_string();
+            }
+            let desc = format!("append to Apple Note `{title}`");
+            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                return format!("Denied by permission check: {desc}");
+            }
+            const SCRIPT: &str = r#"on run argv
+set needle to item 1 of argv
+set extra to item 2 of argv
+tell application "Notes"
+    repeat with nt in notes
+        if (name of nt) contains needle then
+            set body of nt to (body of nt) & "<div>" & extra & "</div>"
+            return "Appended text to Apple Note \"" & (name of nt) & "\"."
+        end if
+    end repeat
+end tell
+return "No Apple Note matching \"" & needle & "\" found."
+end run"#;
+            match run_applescript_argv(SCRIPT, vec![title.to_string(), body.to_string()]).await {
+                Ok(out) => out,
+                Err(e) => format!("Notes append error: {e}"),
+            }
+        }
+
+        "notify" => {
+            let n_title = if title.is_empty() { "Freewill" } else { title };
+            let subtitle = args.get("subtitle").and_then(|v| v.as_str()).unwrap_or("").trim();
+            const SCRIPT: &str = r#"on run argv
+set nTitle to item 1 of argv
+set nSub to item 2 of argv
+set nBody to item 3 of argv
+if nSub is not "" then
+    display notification nBody with title nTitle subtitle nSub
+else
+    display notification nBody with title nTitle
+end if
+return "Notification displayed."
+end run"#;
+            match run_applescript_argv(
+                SCRIPT,
+                vec![n_title.to_string(), subtitle.to_string(), body.to_string()],
+            )
+            .await
+            {
+                Ok(out) => out,
+                Err(e) => format!("Notify error: {e}"),
+            }
+        }
+
+        _ => format!("Unknown `mac_workspace` action `{action}`."),
+    }
+}
+
+/* =========================================================================
+ * 6. NATIVE APPLE MAIL API TOOL (`mac_mail`)
+ * ========================================================================= */
+
+pub async fn tool_mac_mail(
+    args: &Value,
+    gate: &GatePolicy,
+    session_id: Option<&str>,
+) -> String {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("inbox");
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(15)
+        .clamp(1, 40);
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+
+    match action {
+        "inbox" | "unread" => {
+            let unread_only = action == "unread";
+            const SCRIPT: &str = r#"on run argv
+set maxN to (item 1 of argv) as integer
+set unreadOnly to (item 2 of argv) is "true"
+set outLines to {}
+tell application "Mail"
+    if unreadOnly then
+        set msgs to (every message of inbox whose read status is false)
+    else
+        set msgs to messages of inbox
+    end if
+    set nCount to count of msgs
+    if nCount > maxN then set nCount to maxN
+    repeat with i from 1 to nCount
+        set m to item i of msgs
+        set flagStr to "READ"
+        if not (read status of m) then set flagStr to "UNREAD"
+        set end of outLines to "[" & i & "] [" & flagStr & "] " & (sender of m) & " | " & (subject of m) & " (" & ((date received of m) as text) & ")"
+    end repeat
+end tell
+if (count of outLines) is 0 then
+    if unreadOnly then return "No unread messages in Apple Mail inbox."
+    return "Apple Mail inbox is empty."
+end if
+set AppleScript's text item delimiters to linefeed
+return outLines as text
+end run"#;
+            match run_applescript_argv(
+                SCRIPT,
+                vec![limit.to_string(), unread_only.to_string()],
+            )
+            .await
+            {
+                Ok(out) => truncate(&out, 4500),
+                Err(e) => format!("Apple Mail error: {e}"),
+            }
+        }
+
+        "search" => {
+            if query.is_empty() {
+                return "Error: `query` is required for `mac_mail(search)`.".to_string();
+            }
+            const SCRIPT: &str = r#"on run argv
+set needle to item 1 of argv
+set maxN to (item 2 of argv) as integer
+set outLines to {}
+tell application "Mail"
+    set msgs to messages of inbox
+    set scanCap to count of msgs
+    if scanCap > 250 then set scanCap to 250
+    repeat with i from 1 to scanCap
+        set m to item i of msgs
+        set subj to subject of m
+        set snd to sender of m
+        if (subj contains needle) or (snd contains needle) then
+            set flagStr to "READ"
+            if not (read status of m) then set flagStr to "UNREAD"
+            set end of outLines to "[" & i & "] [" & flagStr & "] " & snd & " | " & subj & " (" & ((date received of m) as text) & ")"
+            if (count of outLines) ≥ maxN then exit repeat
+        end if
+    end repeat
+end tell
+if (count of outLines) is 0 then return "No inbox messages matching \"" & needle & "\"."
+set AppleScript's text item delimiters to linefeed
+return outLines as text
+end run"#;
+            match run_applescript_argv(SCRIPT, vec![query.to_string(), limit.to_string()]).await {
+                Ok(out) => truncate(&out, 4500),
+                Err(e) => format!("Apple Mail search error: {e}"),
+            }
+        }
+
+        "read" => {
+            let idx = args.get("index").and_then(|v| v.as_i64()).unwrap_or(0);
+            if idx <= 0 && query.is_empty() {
+                return "Error: provide `index` (1-based inbox position) or `query` (subject substring) for `read`.".to_string();
+            }
+            const SCRIPT: &str = r#"on run argv
+set idx to (item 1 of argv) as integer
+set needle to item 2 of argv
+tell application "Mail"
+    set targetMsg to missing value
+    set msgs to messages of inbox
+    if idx > 0 and idx ≤ (count of msgs) then
+        set targetMsg to item idx of msgs
+    else if needle is not "" then
+        set scanCap to count of msgs
+        if scanCap > 200 then set scanCap to 200
+        repeat with i from 1 to scanCap
+            set m to item i of msgs
+            if (subject of m contains needle) or (sender of m contains needle) then
+                set targetMsg to m
+                exit repeat
+            end if
+        end repeat
+    end if
+    if targetMsg is missing value then return "No matching email found."
+    return "From: " & (sender of targetMsg) & linefeed & "Subject: " & (subject of targetMsg) & linefeed & "Date: " & ((date received of targetMsg) as text) & linefeed & linefeed & (content of targetMsg)
+end tell
+end run"#;
+            match run_applescript_argv(SCRIPT, vec![idx.to_string(), query.to_string()]).await {
+                Ok(out) => truncate(&out, 4500),
+                Err(e) => format!("Apple Mail read error: {e}"),
+            }
+        }
+
+        "mark_read" => {
+            let idx = args.get("index").and_then(|v| v.as_i64()).unwrap_or(0);
+            if idx <= 0 && query.is_empty() {
+                return "Error: provide `index` or `query` for `mark_read`.".to_string();
+            }
+            let desc = format!("mark email as read in Apple Mail");
+            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                return format!("Denied by permission check: {desc}");
+            }
+            const SCRIPT: &str = r#"on run argv
+set idx to (item 1 of argv) as integer
+set needle to item 2 of argv
+tell application "Mail"
+    set msgs to messages of inbox
+    if idx > 0 and idx ≤ (count of msgs) then
+        set m to item idx of msgs
+        set read status of m to true
+        return "Marked \"" & (subject of m) & "\" as read."
+    else if needle is not "" then
+        set scanCap to count of msgs
+        if scanCap > 200 then set scanCap to 200
+        repeat with i from 1 to scanCap
+            set m to item i of msgs
+            if (subject of m contains needle) or (sender of m contains needle) then
+                set read status of m to true
+                return "Marked \"" & (subject of m) & "\" as read."
+            end if
+        end repeat
+    end if
+end tell
+return "No matching email found."
+end run"#;
+            match run_applescript_argv(SCRIPT, vec![idx.to_string(), query.to_string()]).await {
+                Ok(out) => out,
+                Err(e) => format!("Apple Mail mark_read error: {e}"),
+            }
+        }
+
+        "draft" | "send" => {
+            let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let cc = args.get("cc").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let subject = args.get("subject").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if to.is_empty() || subject.is_empty() {
+                return format!("Error: `to` and `subject` are required for `{action}`.");
+            }
+            let do_send = action == "send";
+            if do_send {
+                let confirmed = args
+                    .get("user_confirmed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !confirmed {
+                    return format!(
+                        "Confirmation required before sending email via Apple Mail to `{to}` with subject \"{subject}\". Repeat the recipient, subject, and short summary to the user, then call `mac_mail(action: \"send\", ..., user_confirmed: true)`."
+                    );
+                }
+            }
+            let desc = if do_send {
+                format!("send Apple Mail email to {to} (\"{subject}\")")
+            } else {
+                format!("open Apple Mail draft to {to} (\"{subject}\")")
+            };
+            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                return format!("Denied by permission check: {desc}");
+            }
+
+            const SCRIPT: &str = r#"on run argv
+set toAddr to item 1 of argv
+set ccAddr to item 2 of argv
+set subj to item 3 of argv
+set bodyTxt to item 4 of argv
+set doSend to (item 5 of argv) is "true"
+tell application "Mail"
+    set msg to make new outgoing message with properties {subject:subj, content:bodyTxt, visible:(not doSend)}
+    tell msg
+        make new to recipient at end of to recipients with properties {address:toAddr}
+        if ccAddr is not "" then
+            make new cc recipient at end of cc recipients with properties {address:ccAddr}
+        end if
+    end tell
+    if doSend then
+        send msg
+        return "Sent email to " & toAddr & " with subject \"" & subj & "\"."
+    else
+        activate
+        return "Opened Apple Mail draft to " & toAddr & " with subject \"" & subj & "\" for your review."
+    end if
+end tell
+end run"#;
+            match run_applescript_argv(
+                SCRIPT,
+                vec![
+                    to.to_string(),
+                    cc.to_string(),
+                    subject.to_string(),
+                    body.to_string(),
+                    do_send.to_string(),
+                ],
+            )
+            .await
+            {
+                Ok(out) => out,
+                Err(e) => format!("Apple Mail {action} error: {e}"),
+            }
+        }
+
+        _ => format!("Unknown `mac_mail` action `{action}`."),
+    }
+}
+
+/* =========================================================================
+ * 7. JSON SCHEMAS FOR SPECIALIST SKILLS & NATIVE SKILL TOOLS
+ * ========================================================================= */
+
+pub fn def_use_skill() -> Value {
     json!({
-        "name": "enter_mode",
-        "description": "Activate an on-demand Focus Mode (`dictation`, `browser`, `files`, or `sandbox`). Loads ONLY that mode's playbook and specialized tools (replacing any prior mode) so your context stays light and sharp.",
+        "name": "use_skill",
+        "description": "Activate an on-demand Specialist Skill (`dictation`, `browser`, `files`, `sandbox`, `schedule`, or `mail`). Loads ONLY that skill's playbook and specialised tools (replacing any prior skill) so context stays lean and accurate.",
         "parameters": {
             "type": "object",
             "properties": {
-                "mode": {
+                "skill": {
                     "type": "string",
-                    "enum": ["dictation", "browser", "files", "sandbox"],
-                    "description": "Focus Mode to activate"
+                    "enum": ["dictation", "browser", "files", "sandbox", "schedule", "mail"],
+                    "description": "Specialist Skill to activate"
                 }
             },
-            "required": ["mode"]
+            "required": ["skill"]
         }
     })
 }
 
-pub fn def_exit_mode() -> Value {
+pub fn def_exit_skill() -> Value {
     json!({
-        "name": "exit_mode",
-        "description": "Exit the currently active Focus Mode and unload its playbook & specialized tools from active memory.",
+        "name": "exit_skill",
+        "description": "Exit the currently active Specialist Skill and unload its playbook & specialised tools from active memory.",
         "parameters": { "type": "object", "properties": {} }
+    })
+}
+
+pub fn def_mac_workspace() -> Value {
+    json!({
+        "name": "mac_workspace",
+        "description": "Direct API-level control of macOS Calendar, Reminders, Apple Notes, and system notification alerts without opening or clicking app windows.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "calendar_list",
+                        "calendar_create",
+                        "calendar_delete",
+                        "reminders_list",
+                        "reminders_create",
+                        "reminders_complete",
+                        "notes_list",
+                        "notes_read",
+                        "notes_search",
+                        "notes_create",
+                        "notes_append",
+                        "notify"
+                    ]
+                },
+                "title": { "type": "string", "description": "Event summary, reminder name, note title, or notification title" },
+                "body": { "type": "string", "description": "Note body, event notes, reminder notes, or notification message" },
+                "start": { "type": "string", "description": "Event start date/time as `YYYY-MM-DD HH:MM` (24-hour) or `YYYY-MM-DD`" },
+                "duration_minutes": { "type": "integer", "description": "Calendar event duration in minutes (default 60)" },
+                "alert_minutes": { "type": "integer", "description": "Minutes before event to trigger a Calendar alert (default 15, 0 for none)" },
+                "calendar": { "type": "string", "description": "Optional Calendar name (defaults to first writable calendar)" },
+                "location": { "type": "string", "description": "Optional Calendar event location" },
+                "days": { "type": "integer", "description": "Number of upcoming days for `calendar_list` (default 7)" },
+                "due": { "type": "string", "description": "Optional Reminder due date/time as `YYYY-MM-DD HH:MM`" },
+                "list": { "type": "string", "description": "Optional Reminders list name" },
+                "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+                "include_completed": { "type": "boolean", "description": "Include completed items in `reminders_list`" },
+                "folder": { "type": "string", "description": "Optional Apple Notes folder (default `Notes`)" },
+                "query": { "type": "string", "description": "Search query for `notes_search` or `notes_read`" },
+                "subtitle": { "type": "string", "description": "Optional notification subtitle" },
+                "limit": { "type": "integer", "description": "Max items to return" },
+                "user_confirmed": { "type": "boolean", "description": "Required `true` for `calendar_delete` only after explicit user confirmation" }
+            },
+            "required": ["action"]
+        }
+    })
+}
+
+pub fn def_mac_mail() -> Value {
+    json!({
+        "name": "mac_mail",
+        "description": "Direct API-level control of macOS Apple Mail: inspect inbox/unread emails, search, read plain text, mark read, open reviewable drafts, and send emails only after explicit confirmation.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["inbox", "unread", "search", "read", "mark_read", "draft", "send"]
+                },
+                "query": { "type": "string", "description": "Sender or subject keyword for `search`, `read`, or `mark_read`" },
+                "index": { "type": "integer", "description": "1-based inbox index returned by `inbox`/`unread` for `read` or `mark_read`" },
+                "limit": { "type": "integer", "description": "Max messages to list (default 15, max 40)" },
+                "to": { "type": "string", "description": "Recipient email address for `draft` or `send`" },
+                "cc": { "type": "string", "description": "Optional CC email address" },
+                "subject": { "type": "string", "description": "Email subject line" },
+                "body": { "type": "string", "description": "Email body text" },
+                "user_confirmed": { "type": "boolean", "description": "Must be `true` for `send` ONLY after repeating recipient, subject, and summary and receiving explicit user confirmation" }
+            },
+            "required": ["action"]
+        }
     })
 }
 
