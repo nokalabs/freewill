@@ -129,8 +129,7 @@ async fn main() -> Result<()> {
                 "System:      {} ({} GB RAM, {} GB free disk, tier={})",
                 sys.chip, sys.ram_gb, sys.free_disk_gb, sys.recommended_tier
             );
-            println!("Onboarded:   {} (user={})", cfg.onboarded, cfg.user_name);
-            println!("Wake phrase: {}", cfg.wake_phrase);
+            println!("Onboarded:   {}", cfg.onboarded);
             println!("Home:        {}", root.display());
             println!("AIPlug:      {} -> {} / {}", cfg.aiplug_url, transport, model);
             println!("Voice STT:   {}", voice.local_model_label());

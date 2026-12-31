@@ -102,8 +102,14 @@ pub async fn run_telegram_loop(
         }
 
         let base = format!("https://api.telegram.org/bot{token}");
-        let url = format!("{base}/getUpdates?timeout=20&offset={offset}");
-        let Ok(resp) = http.get(&url).send().await else {
+        let updates_url = format!("https://api.telegram.org/bot{token}/getUpdates");
+        let offset_str = offset.to_string();
+        let Ok(resp) = http
+            .get(&updates_url)
+            .query(&[("timeout", "20"), ("offset", offset_str.as_str())])
+            .send()
+            .await
+        else {
             sleep(Duration::from_secs(4)).await;
             continue;
         };
@@ -121,8 +127,8 @@ pub async fn run_telegram_loop(
         };
 
         for item in items {
-            if let Some(uid) = item.get("update_id").and_then(|u| u.as_i64()) {
-                offset = uid + 1;
+            if let Some(update_id) = item.get("update_id").and_then(|u| u.as_i64()) {
+                offset = update_id + 1;
             }
             let Some(msg) = item.get("message") else {
                 continue;

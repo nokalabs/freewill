@@ -1451,13 +1451,34 @@
         .replace(/\s{2,}/g, ' ');
     }
 
+    function sanitizeHtml(rawHtml) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = String(rawHtml || '');
+      tpl.content.querySelectorAll('script,iframe,object,embed,style,form,base,meta,link').forEach((el) => el.remove());
+      tpl.content.querySelectorAll('*').forEach((el) => {
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          const val = attr.value.trim().toLowerCase();
+          if (name.startsWith('on') || ((name === 'href' || name === 'src' || name === 'xlink:href') && val.startsWith('javascript:'))) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      });
+      return tpl.innerHTML;
+    }
+
     function renderMarkdown(mdText) {
       const src = stripEmotionTags(mdText).trim();
       if (!window.marked) return escapeHtml(src).replace(/\n/g, '<br>');
-      return marked.parse(src).replace(/<(script|iframe|object|embed)[^>]*>[\s\S]*?<\/\1>/gi, '');
+      return sanitizeHtml(marked.parse(src));
     }
     function escapeHtml(s) {
-      return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     const sidebar = document.getElementById('sidebar');

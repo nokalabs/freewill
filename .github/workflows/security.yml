@@ -1,0 +1,55 @@
+name: Security
+
+# Continuous security scanning alongside GitHub CodeQL:
+#   1. lite-audit (AST, secret, privacy & supply-chain scanner) uploading SARIF to GitHub Code Scanning
+#   2. cargo-audit (RustSec vulnerability scan against Cargo.lock)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  lite-audit:
+    name: lite-audit (SARIF)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Run lite-audit and generate SARIF
+        run: |
+          set +e
+          npx --yes lite-audit --sarif > lite-audit.sarif
+          CODE=$?
+          set -e
+          echo "lite-audit exited with code $CODE"
+          npx --yes lite-audit || true
+
+      - name: Upload lite-audit SARIF to GitHub Code Scanning
+        if: always() && hashFiles('lite-audit.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: lite-audit.sarif
+          category: lite-audit
+
+  cargo-audit:
+    name: RustSec (cargo-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

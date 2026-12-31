@@ -15,8 +15,6 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-18181b?style=flat" alt="MIT Licence" /></a>
 </p>
 
----
-
 ## What it does
 
 - **Sees and controls your Mac** — reads your screen, moves the cursor, clicks, scrolls, types, and runs apps or shell commands with permission approvals.

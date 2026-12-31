@@ -257,8 +257,28 @@
       if (r.status === 401) { location.replace('/remote'); throw new Error('locked'); }
       return r;
     }
-    function esc(s) { return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-    function md(s) { return window.marked ? marked.parse(String(s || '')) : esc(s).replace(/\n/g,'<br>'); }
+    function esc(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+    function md(s) {
+      if (!window.marked) return esc(s).replace(/\n/g, '<br>');
+      const tpl = document.createElement('template');
+      tpl.innerHTML = marked.parse(String(s || ''));
+      tpl.content.querySelectorAll('script,iframe,object,embed,style,form,base,meta,link').forEach((el) => el.remove());
+      tpl.content.querySelectorAll('*').forEach((el) => {
+        for (const attr of Array.from(el.attributes)) {
+          const n = attr.name.toLowerCase();
+          const v = attr.value.trim().toLowerCase();
+          if (n.startsWith('on') || ((n === 'href' || n === 'src') && v.startsWith('javascript:'))) el.removeAttribute(attr.name);
+        }
+      });
+      return tpl.innerHTML;
+    }
 
     function fmtSecs(s) {
       if (s <= 0) return 'Expiring';
