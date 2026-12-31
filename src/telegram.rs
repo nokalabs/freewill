@@ -2,7 +2,7 @@ use crate::agents::AgentRegistry;
 use crate::aiplug::strip_leaked_markup;
 use crate::config::{home_dir, Config};
 use crate::conversations;
-use crate::engine::{AgentSession, GatePolicy, StreamEvent};
+use crate::engine::{AgentSession, GatePolicy, StreamEvent, TurnChannel};
 use crate::gatekeeper::ApprovalHub;
 use crate::voice::VoiceEngine;
 use anyhow::{bail, Context, Result};
@@ -258,7 +258,16 @@ async fn handle_telegram_message(
                     let guard = agent.lock().await;
                     guard.client().clone()
                 };
-                match voice.transcribe(bytes, &fname, &fallback).await {
+                match voice
+                    .transcribe_with_context(
+                        bytes,
+                        &fname,
+                        &fallback,
+                        latest_cfg.effective_monitor_name(),
+                        &latest_cfg.user_name,
+                    )
+                    .await
+                {
                     Ok(t) if !t.trim().is_empty() => {
                         let clean = t.trim().to_string();
                         display_user = format!("🎤 {clean}");
@@ -458,7 +467,7 @@ async fn handle_telegram_message(
             "telegram_send_location",
         ]);
         guard
-            .turn_streaming(&full_prompt, &policy, false, move |ev| {
+            .turn_streaming_on_channel(&full_prompt, TurnChannel::Telegram, &policy, move |ev| {
                 if let StreamEvent::Delta(d) = ev {
                     let _ = tx.send(d);
                 }
@@ -806,6 +815,43 @@ async fn download_telegram_file(
 
 // ---------------- Native Telegram Tool Executors for Monitor ----------------
 
+pub fn tool_read_recent(limit: usize) -> String {
+    let list = conversations::list_conversations().unwrap_or_default();
+    let tg_convs: Vec<_> = list
+        .into_iter()
+        .filter(|c| c.kind == "external" && c.platform.as_deref() == Some("telegram"))
+        .take(3)
+        .collect();
+
+    if tg_convs.is_empty() {
+        return "No Telegram messages recorded yet.".to_string();
+    }
+
+    let mut lines = Vec::new();
+    let mut remaining = limit;
+    for meta in tg_convs {
+        if remaining == 0 {
+            break;
+        }
+        if let Ok(conv) = conversations::load_conversation(&meta.id) {
+            let start = conv.turns.len().saturating_sub(remaining);
+            for t in &conv.turns[start..] {
+                lines.push(format!("[{} | {}]: {}", meta.title, t.role, t.content));
+            }
+            remaining = remaining.saturating_sub(conv.turns.len() - start);
+        }
+    }
+
+    if lines.is_empty() {
+        "Telegram thread exists, but has no messages yet.".to_string()
+    } else {
+        format!(
+            "Recent Telegram messages (read-only — reply on your current channel unless asked to message Telegram):\n{}",
+            lines.join("\n")
+        )
+    }
+}
+
 pub async fn tool_send_message(cfg: &Config, text: &str) -> String {
     if text.trim().is_empty() {
         return "Error: `text` is required.".to_string();
@@ -821,7 +867,10 @@ pub async fn tool_send_message(cfg: &Config, text: &str) -> String {
             return format!("Telegram sendMessage failed: {e}");
         }
     }
-    "Sent message on Telegram.".to_string()
+    if let Ok(conv) = conversations::get_or_create_daily_external("telegram") {
+        let _ = conversations::append_turn(&conv.id, "assistant", text.trim());
+    }
+    "Sent message on Telegram. (Now confirm briefly to the user on your current channel.)".to_string()
 }
 
 pub async fn tool_send_voice(cfg: &Config, voice: &VoiceEngine, text: &str, caption: Option<&str>) -> String {

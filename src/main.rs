@@ -203,10 +203,19 @@ async fn main() -> Result<()> {
                     let _ = v_warm.ensure_whisper_server().await;
                     v_warm.prewarm();
                 });
-                // Auto-start local Ollama daemon if installed so offline models respond immediately
+                // Auto-start & pre-warm local Ollama model so the very first message responds in ~150ms
+                let warm_cfg = cfg.clone();
                 tokio::spawn(async move {
-                    if offline_models::discover_ollama_bin().is_some() {
-                        let _ = offline_models::ensure_ollama_running().await;
+                    if offline_models::discover_ollama_bin().is_some()
+                        && offline_models::ensure_ollama_running().await
+                    {
+                        let client = aiplug::AiplugClient::from_config(&warm_cfg);
+                        let info = client.runtime_info().await;
+                        if info.get("transport").and_then(|v| v.as_str()) == Some("ollama") {
+                            if let Some(m) = info.get("model").and_then(|v| v.as_str()) {
+                                offline_models::prewarm_ollama_model(m).await;
+                            }
+                        }
                     }
                 });
             }
@@ -217,6 +226,11 @@ async fn main() -> Result<()> {
             keep_awake.set(cfg.keep_awake);
 
             let shared = Arc::new(Mutex::new(AgentSession::new(
+                cfg.clone(),
+                voice.clone(),
+                agents.clone(),
+            )?));
+            let remote_shared = Arc::new(Mutex::new(AgentSession::new(
                 cfg.clone(),
                 voice.clone(),
                 agents.clone(),
@@ -282,6 +296,7 @@ async fn main() -> Result<()> {
                 cfg: cfg_lock,
                 system,
                 agent: shared,
+                remote_agent: remote_shared,
                 agents,
                 approvals,
                 voice,

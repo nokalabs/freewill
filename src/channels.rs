@@ -2,7 +2,7 @@ use crate::agents::AgentRegistry;
 use crate::aiplug::AiplugClient;
 use crate::config::{load_config, load_memory_bundle, save_config, Config, RemoteConfig};
 use crate::conversations;
-use crate::engine::{AgentSession, GatePolicy, StreamEvent, DEFAULT_SYSTEM_PROMPT};
+use crate::engine::{AgentSession, GatePolicy, StreamEvent, TurnChannel, DEFAULT_SYSTEM_PROMPT};
 use crate::gatekeeper::ApprovalHub;
 use crate::hardware::SystemProfile;
 use crate::memory;
@@ -97,6 +97,7 @@ pub struct AppState {
     pub cfg: Arc<RwLock<Config>>,
     pub system: SystemProfile,
     pub agent: SharedAgent,
+    pub remote_agent: SharedAgent,
     pub agents: AgentRegistry,
     pub approvals: ApprovalHub,
     pub voice: VoiceEngine,
@@ -694,8 +695,8 @@ pub fn build_router(state: AppState) -> Router {
                     .to_string();
 
                 // Realistic local-speed recommendations leaving headroom for macOS + Whisper + TTS:
-                // <16 GB -> 2B Fast, 16-31 GB -> 4B Balanced, 32+ GB -> 8B Pro
-                let best_offline = if st.system.ram_gb >= 32 && st.system.supports(16, 8, false).0 {
+                // <16 GB -> 2B Fast, 16-23 GB -> 4B Balanced, 24+ GB -> 8B Pro
+                let best_offline = if st.system.ram_gb >= 24 && st.system.supports(16, 8, false).0 {
                     "qwen3-vl:8b-instruct"
                 } else if st.system.ram_gb >= 16 && st.system.supports(12, 5, false).0 {
                     "qwen3-vl:4b-instruct"
@@ -832,6 +833,10 @@ pub fn build_router(state: AppState) -> Router {
                             crate::aiplug::AiplugClient::from_config(&cfg2)
                         };
                         let _ = client.ensure_online().await;
+                        let warm_model = model.clone();
+                        tokio::spawn(async move {
+                            offline_models::prewarm_ollama_model(&warm_model).await;
+                        });
                         return Json(json!({
                             "ok": res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
                             "downloading": false,
@@ -952,7 +957,11 @@ pub fn build_router(state: AppState) -> Router {
                 }
                 {
                     let mut ag = st.agent.lock().await;
-                    let _ = ag.update_config(disk_cfg);
+                    let _ = ag.update_config(disk_cfg.clone());
+                }
+                {
+                    let mut rag = st.remote_agent.lock().await;
+                    let _ = rag.update_config(disk_cfg);
                 }
                 Json(json!({ "ok": true }))
             }),
@@ -986,6 +995,10 @@ pub fn build_router(state: AppState) -> Router {
                     {
                         let mut ag = st.agent.lock().await;
                         ag.refresh_system_prompt(&target_id);
+                    }
+                    {
+                        let mut rag = st.remote_agent.lock().await;
+                        rag.refresh_system_prompt(&target_id);
                     }
                     Json(json!({ "ok": true, "downloading": false }))
                 } else {
@@ -1049,7 +1062,11 @@ pub fn build_router(state: AppState) -> Router {
                 }
                 {
                     let mut ag = st.agent.lock().await;
-                    let _ = ag.update_config(disk_cfg);
+                    let _ = ag.update_config(disk_cfg.clone());
+                }
+                {
+                    let mut rag = st.remote_agent.lock().await;
+                    let _ = rag.update_config(disk_cfg);
                 }
                 Json(json!({
                     "ok": true,
@@ -1137,8 +1154,14 @@ pub fn build_router(state: AppState) -> Router {
                 }
                 match memory::add_entry(req.date.as_deref(), &req.title, &req.content, req.tags) {
                     Ok(entry) => {
-                        let mut ag = st.agent.lock().await;
-                        let _ = ag.reset_with_fresh_memory();
+                        {
+                            let mut ag = st.agent.lock().await;
+                            let _ = ag.reset_with_fresh_memory();
+                        }
+                        {
+                            let mut rag = st.remote_agent.lock().await;
+                            let _ = rag.reset_with_fresh_memory();
+                        }
                         Json(json!({ "ok": true, "entry": entry }))
                     }
                     Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
@@ -1153,8 +1176,14 @@ pub fn build_router(state: AppState) -> Router {
                 let content = if req.content.trim().is_empty() { None } else { Some(req.content.as_str()) };
                 match memory::edit_entry(&id, req.date.as_deref(), title, content, tags) {
                     Ok(Some(entry)) => {
-                        let mut ag = st.agent.lock().await;
-                        let _ = ag.reset_with_fresh_memory();
+                        {
+                            let mut ag = st.agent.lock().await;
+                            let _ = ag.reset_with_fresh_memory();
+                        }
+                        {
+                            let mut rag = st.remote_agent.lock().await;
+                            let _ = rag.reset_with_fresh_memory();
+                        }
                         Json(json!({ "ok": true, "entry": entry }))
                     }
                     Ok(None) => Json(json!({ "ok": false, "error": "Entry not found" })),
@@ -1167,8 +1196,14 @@ pub fn build_router(state: AppState) -> Router {
             delete(|State(st): State<AppState>, Path(id): Path<String>| async move {
                 let ok = memory::delete_entry(&id).unwrap_or(false);
                 if ok {
-                    let mut ag = st.agent.lock().await;
-                    let _ = ag.reset_with_fresh_memory();
+                    {
+                        let mut ag = st.agent.lock().await;
+                        let _ = ag.reset_with_fresh_memory();
+                    }
+                    {
+                        let mut rag = st.remote_agent.lock().await;
+                        let _ = rag.reset_with_fresh_memory();
+                    }
                 }
                 Json(json!({ "deleted": ok }))
             }),
@@ -1342,11 +1377,19 @@ pub fn build_router(state: AppState) -> Router {
                 }
                 // CRITICAL: NEVER lock `st.agent` here! During tool permission prompts,
                 // `/api/chat/stream` holds `st.agent` while waiting for vocal "yes"/"no" approval.
-                let fallback = {
+                let (fallback, mon_name, usr_name) = {
                     let cfg = st.cfg.read().await.clone();
-                    crate::aiplug::AiplugClient::from_config(&cfg)
+                    (
+                        crate::aiplug::AiplugClient::from_config(&cfg),
+                        cfg.effective_monitor_name().to_string(),
+                        cfg.user_name.clone(),
+                    )
                 };
-                match st.voice.transcribe(audio, &fname, &fallback).await {
+                match st
+                    .voice
+                    .transcribe_with_context(audio, &fname, &fallback, &mon_name, &usr_name)
+                    .await
+                {
                     Ok(text) => Json(json!({ "text": text })),
                     Err(e) => Json(json!({ "text": "", "error": e.to_string() })),
                 }
@@ -1420,7 +1463,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/chat/stream",
             post(|State(st): State<AppState>, headers: HeaderMap, Json(req): Json<ChatReq>| async move {
                 let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(128);
-                let policy = if remote::is_remote_request(&headers) {
+                let is_remote = remote::is_remote_request(&headers);
+                let policy = if is_remote {
                     let rcfg = st.remote.config().await;
                     GatePolicy::RemoteScoped {
                         hub: st.approvals.clone(),
@@ -1430,7 +1474,18 @@ pub fn build_router(state: AppState) -> Router {
                 } else {
                     GatePolicy::AsyncQueue(st.approvals.clone())
                 };
-                let agent = Arc::clone(&st.agent);
+                // Dedicated parallel sessions: Mac Desktop and Mobile Remote never block or cross-pollinate each other!
+                let agent = if is_remote {
+                    Arc::clone(&st.remote_agent)
+                } else {
+                    Arc::clone(&st.agent)
+                };
+                let channel = match (is_remote, req.speak) {
+                    (false, true) => TurnChannel::MacVoice,
+                    (false, false) => TurnChannel::MacChat,
+                    (true, true) => TurnChannel::RemoteVoice,
+                    (true, false) => TurnChannel::RemoteChat,
+                };
                 let conv_id = req.conversation_id.clone();
                 let user_msg = req.message.clone();
 
@@ -1443,22 +1498,33 @@ pub fn build_router(state: AppState) -> Router {
                     }
 
                     let tx_events = tx.clone();
+                    let tx_cancel = tx.clone();
                     let result = guard
-                        .turn_streaming(&req.message, &policy, req.speak, move |ev| {
-                            let payload = match ev {
-                                StreamEvent::Delta(d) => json!({ "type": "delta", "delta": d }),
-                                StreamEvent::Tool(t) => json!({ "type": "tool", "name": t }),
-                                StreamEvent::AudioChunk { id, text } => {
-                                    json!({
-                                        "type": "audio",
-                                        "url": format!("/api/voice/chunk/{id}"),
-                                        "text": strip_emotion_tags_display(&text)
-                                    })
-                                }
-                            };
-                            let _ = tx_events.try_send(Ok(Event::default().data(payload.to_string())));
-                        })
+                        .turn_streaming_with_cancel(
+                            &req.message,
+                            channel,
+                            &policy,
+                            move || tx_cancel.is_closed(),
+                            move |ev| {
+                                let payload = match ev {
+                                    StreamEvent::Delta(d) => json!({ "type": "delta", "delta": d }),
+                                    StreamEvent::Tool(t) => json!({ "type": "tool", "name": t }),
+                                    StreamEvent::AudioChunk { id, text } => {
+                                        json!({
+                                            "type": "audio",
+                                            "url": format!("/api/voice/chunk/{id}"),
+                                            "text": strip_emotion_tags_display(&text)
+                                        })
+                                    }
+                                };
+                                let _ = tx_events.try_send(Ok(Event::default().data(payload.to_string())));
+                            },
+                        )
                         .await;
+
+                    if tx.is_closed() {
+                        return;
+                    }
 
                     match result {
                         Ok(full) => {
@@ -1541,6 +1607,7 @@ async fn remote_auth_middleware(
         || path == "/api/remote/screen"
         || path == "/api/chat/stream"
         || path == "/api/voice/transcribe"
+        || path == "/api/voice/interrupt"
         || path == "/api/voice/speak"
         || path.starts_with("/api/voice/chunk/")
         || (is_conv_route && (method == axum::http::Method::GET || method == axum::http::Method::POST))

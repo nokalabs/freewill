@@ -84,13 +84,17 @@ swiftc -O "$ROOT/macos/FreewillMenuBar.swift" "$ROOT/macos/NativeScreenBridge.sw
 
 xattr -cr "$APP_PATH"
 
-SIGN_ID="${APPLE_SIGN_IDENTITY:--}"
+CERT_INFO="$("$ROOT/scripts/ensure-macos-cert.sh")"
+IFS='|' read -r SIGN_KIND SIGN_ID SIGN_KC <<< "$CERT_INFO"
 SIGN_FLAGS=(--force --sign "$SIGN_ID")
-if [ "$SIGN_ID" != "-" ]; then
+if [ -n "$SIGN_KC" ]; then
+  SIGN_FLAGS+=(--keychain "$SIGN_KC")
+fi
+if [ "$SIGN_KIND" = "apple" ]; then
   SIGN_FLAGS+=(--options runtime --timestamp)
 fi
 
-echo "==> Code signing Freewill.app (identity: $SIGN_ID)..."
+echo "==> Code signing Freewill.app ($SIGN_KIND identity: $SIGN_ID)..."
 codesign "${SIGN_FLAGS[@]}" --identifier com.nokalabs.freewill.daemon "$APP_DIR/MacOS/freewill-daemon"
 codesign "${SIGN_FLAGS[@]}" --identifier com.nokalabs.freewill "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH"
@@ -111,7 +115,7 @@ hdiutil create \
   -format UDZO \
   "$DMG_PATH"
 
-if [ "$SIGN_ID" != "-" ]; then
+if [ "$SIGN_KIND" = "apple" ]; then
   codesign --force --sign "$SIGN_ID" --timestamp "$DMG_PATH"
   if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
     echo "==> Notarizing DMG..."

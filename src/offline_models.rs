@@ -227,6 +227,8 @@ pub async fn ensure_ollama_running() -> bool {
     };
     let _ = Command::new(bin)
         .arg("serve")
+        .env("OLLAMA_FLASH_ATTENTION", "1")
+        .env("OLLAMA_KEEP_ALIVE", "45m")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -238,6 +240,28 @@ pub async fn ensure_ollama_running() -> bool {
         }
     }
     false
+}
+
+/// Pre-loads an Ollama model into Apple Silicon Unified Memory (`keep_alive: "45m"`)
+/// in the background so the user's first message responds immediately without a 4s cold load.
+pub async fn prewarm_ollama_model(model: &str) {
+    let m = model.trim();
+    if m.is_empty() || !is_ollama_running().await {
+        return;
+    }
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .unwrap_or_default();
+    let _ = http
+        .post(format!("{OLLAMA_URL}/api/chat"))
+        .json(&json!({
+            "model": m,
+            "messages": [],
+            "keep_alive": "45m"
+        }))
+        .send()
+        .await;
 }
 
 pub async fn list_installed_models() -> HashSet<String> {

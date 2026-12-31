@@ -767,9 +767,23 @@ impl VoiceEngine {
                 return;
             };
 
-            // 1. Ensure Whisper STT model exists if local whisper binary is present
+            // 1. Ensure Whisper STT model exists if local whisper binary is present.
+            // On 16+ GB Apple Silicon Macs, prefer Large-v3-Turbo (Q5_0, ~547 MB) for near-cloud
+            // speech understanding across accents & fast speech; use Small on 8 GB Macs.
             if !has_whisper {
-                let target_whisper = root.join("models/ggml-small.bin");
+                let sys = crate::hardware::SystemProfile::detect();
+                let (whisper_file, whisper_dl_url) = if sys.apple_silicon && sys.ram_gb >= 16 {
+                    (
+                        "models/ggml-large-v3-turbo-q5_0.bin",
+                        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+                    )
+                } else {
+                    (
+                        "models/ggml-small.bin",
+                        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+                    )
+                };
+                let target_whisper = root.join(whisper_file);
                 if !target_whisper.exists() {
                     {
                         let mut st = status_lock.write().await;
@@ -778,10 +792,13 @@ impl VoiceEngine {
                     }
                     let tw = target_whisper.clone();
                     let _ = tokio::task::spawn_blocking(move || {
+                        if let Some(parent) = tw.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
                         Command::new("curl")
                             .args([
                                 "-sL",
-                                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+                                whisper_dl_url,
                                 "-o",
                                 &tw.to_string_lossy(),
                             ])
@@ -981,7 +998,7 @@ impl VoiceEngine {
                 &model.to_string_lossy(),
                 "-nt",
                 "-t",
-                "4",
+                "6",
                 "-l",
                 "auto",
             ])
@@ -999,11 +1016,24 @@ impl VoiceEngine {
         Ok(false)
     }
 
+    #[allow(dead_code)]
     pub async fn transcribe(
         &self,
         audio_bytes: Vec<u8>,
         filename: &str,
         aiplug_fallback: &AiplugClient,
+    ) -> Result<String> {
+        self.transcribe_with_context(audio_bytes, filename, aiplug_fallback, "Will", "")
+            .await
+    }
+
+    pub async fn transcribe_with_context(
+        &self,
+        audio_bytes: Vec<u8>,
+        filename: &str,
+        aiplug_fallback: &AiplugClient,
+        monitor_name: &str,
+        user_name: &str,
     ) -> Result<String> {
         let wav_bytes = if filename.ends_with(".wav") {
             audio_bytes.clone()
@@ -1016,8 +1046,8 @@ impl VoiceEngine {
                 .unwrap_or_else(|| audio_bytes.clone())
         };
 
-        // Run pure-Rust RNNoise neural denoiser + frame-level speech VAD (~2ms) before Whisper:
-        // strips fan hum, AC, keyboard clicks & background noise, and drops non-speech blips immediately.
+        // Run peak AGC normalisation + pure-Rust RNNoise neural denoiser + frame-level speech VAD (~2ms)
+        // before Whisper: boosts soft consonants, strips fan/AC/desk noise, and drops non-speech blips.
         let wav_bytes = match tokio::task::spawn_blocking(move || denoise_wav_16k(wav_bytes)).await {
             Ok(Some(clean)) => clean,
             Ok(None) => return Ok(String::new()),
@@ -1025,6 +1055,26 @@ impl VoiceEngine {
         };
 
         if self.ensure_whisper_server().await.unwrap_or(false) {
+            let vst = self.settings.read().await.clone();
+            let supports_hindi = !vst.voice_id.trim().is_empty()
+                && preset_by_id(&vst.voice_id).supports_hindi;
+            // Locking language to "en" when an English voice is active skips Whisper's ~150ms
+            // language-detection pass and prevents short phrases from mis-detecting as random languages!
+            let lang = if supports_hindi { "auto" } else { "en" };
+            let mon = if monitor_name.trim().is_empty() { "Will" } else { monitor_name.trim() };
+            let usr = user_name.trim();
+            let vocab_prompt = if usr.is_empty() {
+                format!(
+                    "Freewill, {mon}. Natural conversational speech with clear grammar and punctuation. \
+                     Mac, Safari, Chrome, Telegram, GitHub, Gmail, YouTube, Terminal, Finder, Settings."
+                )
+            } else {
+                format!(
+                    "Freewill, {mon}, {usr}. Natural conversational speech with clear grammar and punctuation. \
+                     Mac, Safari, Chrome, Telegram, GitHub, Gmail, YouTube, Terminal, Finder, Settings."
+                )
+            };
+
             let url = format!("{}/inference", self.whisper_url);
             let part = Part::bytes(wav_bytes)
                 .file_name("speech.wav")
@@ -1033,7 +1083,9 @@ impl VoiceEngine {
                 .part("file", part)
                 .text("response_format", "json")
                 .text("temperature", "0.0")
-                .text("no_speech_thold", "0.62");
+                .text("no_speech_thold", "0.60")
+                .text("language", lang.to_string())
+                .text("prompt", vocab_prompt);
 
             if let Ok(resp) = self.http.post(&url).multipart(form).send().await {
                 if resp.status().is_success() {
@@ -1086,12 +1138,24 @@ fn denoise_wav_16k(wav: Vec<u8>) -> Option<Vec<u8>> {
         return Some(wav);
     }
 
-    let pcm16: Vec<f32> = wav[data_off..]
+    let mut pcm16: Vec<f32> = wav[data_off..]
         .chunks_exact(2)
         .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32)
         .collect();
     if pcm16.len() < 800 {
         return Some(wav);
+    }
+
+    // Peak AGC normalisation (-3 dBFS = ~22000) before RNNoise so quiet desk speech keeps
+    // soft consonants (`s`, `t`, `k`, `f`, `th`) intact instead of getting attenuated as noise.
+    let peak = pcm16
+        .iter()
+        .fold(0.0f32, |mx, &s| mx.max(s.abs()));
+    if (550.0..21500.0).contains(&peak) {
+        let gain = (21500.0 / peak).clamp(1.0, 5.0);
+        for s in &mut pcm16 {
+            *s = (*s * gain).clamp(-32767.0, 32767.0);
+        }
     }
 
     // Linear 3x upsample 16 kHz -> 48 kHz (RNNoise expects 48 kHz in i16 float range [-32768, 32767])
@@ -1239,8 +1303,35 @@ fn strip_whisper_artifacts(s: &str) -> String {
     trimmed.to_string()
 }
 
-/// Strips markdown symbols. Expression tags like `[laugh]` stay only for the engine that
-/// can perform them (Chatterbox Turbo); everywhere else they are removed so they are never read aloud.
+pub fn is_emoji_or_pictograph(ch: char) -> bool {
+    let u = ch as u32;
+    matches!(
+        u,
+        0x200D
+            | 0x20E3
+            | 0xFE00..=0xFE0F
+            | 0x2190..=0x21FF
+            | 0x2300..=0x23FF
+            | 0x2600..=0x27BF
+            | 0x2B00..=0x2BFF
+            | 0x1F000..=0x1FAFF
+            | 0xE0020..=0xE007F
+    )
+}
+
+pub fn strip_emojis(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if !is_emoji_or_pictograph(ch) {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Strips markdown symbols AND all Unicode emojis/pictographs so TTS engines NEVER convert
+/// stray emoji characters into bizarre forced vocal laughs, gasps, or noises.
+/// Expression tags like `[laugh]` stay only for Chatterbox Turbo; everywhere else they are removed.
 fn clean_for_speech(s: &str, engine: &str) -> String {
     let keep_tags = engine == "chatterbox_turbo";
     let mut out = String::with_capacity(s.len());
@@ -1248,7 +1339,7 @@ fn clean_for_speech(s: &str, engine: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         let ch = chars[i];
-        if matches!(ch, '`' | '*' | '#' | '~') {
+        if matches!(ch, '`' | '*' | '#' | '~') || is_emoji_or_pictograph(ch) {
             i += 1;
             continue;
         }
@@ -1353,11 +1444,27 @@ fn discover_whisper_bin() -> Option<PathBuf> {
 fn discover_whisper_model() -> Option<PathBuf> {
     let home = dirs::home_dir()?;
     let candidates = [
+        home.join(".freewill/models/ggml-large-v3-turbo-q5_0.bin"),
         home.join(".freewill/models/ggml-small.bin"),
         home.join(".freewill/models/ggml-base.en.bin"),
+        home.join(".cache/openwhispr/whisper-models/ggml-large-v3-turbo-q5_0.bin"),
         home.join(".cache/openwhispr/whisper-models/ggml-small.bin"),
         home.join(".cache/openwhispr/whisper-models/ggml-base.en.bin"),
         PathBuf::from("/opt/homebrew/share/whisper-cpp/ggml-base.en.bin"),
     ];
     candidates.into_iter().find(|p| p.exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_for_speech_strips_emojis_while_keeping_chatterbox_cues() {
+        let raw = "Done! 😂🔥 [chuckle] Your **Telegram** inbox is clear ✨🚀.";
+        let turbo = clean_for_speech(raw, "chatterbox_turbo");
+        assert_eq!(turbo, "Done! [chuckle] Your Telegram inbox is clear .");
+        let kokoro = clean_for_speech(raw, "kokoro_onnx");
+        assert_eq!(kokoro, "Done! Your Telegram inbox is clear .");
+    }
 }

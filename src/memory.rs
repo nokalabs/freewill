@@ -205,33 +205,34 @@ pub fn delete_entry(id: &str) -> Result<bool> {
 }
 
 /// Compact index of Monitor's diary entries injected into the system prompt so Monitor knows
-/// what exists and can call `memory_read` on demand without bloating every turn.
+/// what exists and can call `memory_read` / `search_knowledge` on demand without slowing local models.
 pub fn diary_index_for_prompt(limit: usize) -> String {
     let entries = list_entries().unwrap_or_default();
     if entries.is_empty() {
         return "No memory entries yet.".to_string();
     }
-    entries
+    let shown = entries.len().min(limit);
+    let mut lines: Vec<String> = entries
         .iter()
-        .take(limit)
+        .take(shown)
         .map(|e| {
             let preview: String = e
                 .content
                 .lines()
                 .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .next()
+                .find(|l| !l.is_empty() && !l.starts_with('#'))
                 .unwrap_or("")
                 .chars()
-                .take(120)
+                .take(72)
                 .collect();
-            let tags = if e.tags.is_empty() {
-                String::new()
-            } else {
-                format!(" [{}]", e.tags.join(", "))
-            };
-            format!("- `{}` ({}) **{}**{}: {}", e.id, e.date, e.title, tags, preview)
+            format!("- `{}` ({}) {}: {}", e.id, e.date, e.title, preview)
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    if entries.len() > shown {
+        lines.push(format!(
+            "- …plus {} older entries (use `search_knowledge` or `memory_list` on demand).",
+            entries.len() - shown
+        ));
+    }
+    lines.join("\n")
 }

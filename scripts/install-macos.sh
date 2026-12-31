@@ -71,10 +71,25 @@ swiftc -O "$ROOT/macos/FreewillMenuBar.swift" "$ROOT/macos/NativeScreenBridge.sw
   -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework CoreGraphics \
   -o "$APP_DIR/MacOS/freewill"
 
+VERSION="$(grep -m1 '^version' "$ROOT/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/')"
+sed -i '' "s|<string>0.1.0-beta.1</string>|<string>${VERSION}</string>|g" "$APP_DIR/Info.plist" 2>/dev/null || true
+
 # Strip any extended attributes / Finder detritus BEFORE signing so codesign binds Info.plist cleanly
 xattr -cr "$APP_PATH"
-codesign --force --sign - --identifier com.nokalabs.freewill.daemon "$APP_DIR/MacOS/freewill-daemon"
-codesign --force --sign - --identifier com.nokalabs.freewill "$APP_PATH"
+
+CERT_INFO="$("$ROOT/scripts/ensure-macos-cert.sh")"
+IFS='|' read -r SIGN_KIND SIGN_ID SIGN_KC <<< "$CERT_INFO"
+SIGN_ARGS=(--force --sign "$SIGN_ID")
+if [ -n "$SIGN_KC" ]; then
+  SIGN_ARGS+=(--keychain "$SIGN_KC")
+fi
+if [ "$SIGN_KIND" = "apple" ]; then
+  SIGN_ARGS+=(--options runtime --timestamp)
+fi
+
+echo "==> Signing Freewill.app ($SIGN_KIND identity: $SIGN_ID)..."
+codesign "${SIGN_ARGS[@]}" --identifier com.nokalabs.freewill.daemon "$APP_DIR/MacOS/freewill-daemon"
+codesign "${SIGN_ARGS[@]}" --identifier com.nokalabs.freewill "$APP_PATH"
 codesign --verify --deep --strict "$APP_PATH"
 
 touch "$APP_PATH" "$APP_DIR/Info.plist" "$APP_DIR/Resources/AppIcon.icns"

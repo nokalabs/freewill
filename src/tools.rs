@@ -175,7 +175,12 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
     ToolCatalogEntry {
         name: "telegram_send_message",
         scope: ToolScope::MonitorOnly,
-        summary: "Send a proactive text message (with emojis) to the user on Telegram",
+        summary: "Send an outbound text message to Telegram ONLY when explicitly asked by the user",
+    },
+    ToolCatalogEntry {
+        name: "telegram_read_recent",
+        scope: ToolScope::MonitorOnly,
+        summary: "Read recent messages from the user's Telegram thread without sending anything to Telegram",
     },
     // Shared tools (available on demand to both Monitor and background agents)
     ToolCatalogEntry {
@@ -383,6 +388,7 @@ pub fn definition_by_name(name: &str) -> Option<Value> {
         "telegram_react" => Some(def_telegram_react()),
         "telegram_send_location" => Some(def_telegram_send_location()),
         "telegram_send_message" => Some(def_telegram_send_message()),
+        "telegram_read_recent" => Some(def_telegram_read_recent()),
         _ => None,
     }
 }
@@ -775,6 +781,14 @@ pub async fn execute_tool(
         "telegram_send_message" => {
             let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
             telegram::tool_send_message(cfg, text).await
+        }
+        "telegram_read_recent" => {
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(15)
+                .clamp(1, 50) as usize;
+            telegram::tool_read_recent(limit)
         }
         _ => format!("Unknown tool: {name}"),
     }
@@ -1941,13 +1955,26 @@ fn def_telegram_send_location() -> Value {
 fn def_telegram_send_message() -> Value {
     json!({
         "name": "telegram_send_message",
-        "description": "Send a proactive text message (emojis supported) to the user on Telegram.",
+        "description": "Send an outbound text message to the user on Telegram ONLY when the user explicitly asks to message Telegram. Never call this to answer a Mac or Mobile Remote turn unless explicitly asked.",
         "parameters": {
             "type": "object",
             "properties": {
                 "text": { "type": "string" }
             },
             "required": ["text"]
+        }
+    })
+}
+
+fn def_telegram_read_recent() -> Value {
+    json!({
+        "name": "telegram_read_recent",
+        "description": "Read the most recent messages in the user's Telegram conversation thread (read-only; sends nothing to Telegram). Use this when asked on Mac or Remote to check or read recent Telegram messages.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "limit": { "type": "integer", "description": "Number of recent turns to read (default 15, max 50)" }
+            }
         }
     })
 }

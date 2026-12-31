@@ -415,10 +415,14 @@
       return new Blob([buf], { type: 'audio/wav' });
     }
 
-    async function playNextAudio() {
+    let playbackGen = 0;
+    let streamAbort = null;
+
+    async function playNextAudio(genToken = playbackGen) {
+      if (genToken !== playbackGen) return;
       if (playingAudio || !audioQueue.length) {
         if (!playingAudio && liveActive && !turnBusy && orbState === 'speaking') {
-          echoCooldownUntil = Date.now() + 500;
+          echoCooldownUntil = Date.now() + 260;
           setOrbUI('listening', 'Listening');
         }
         return;
@@ -428,31 +432,38 @@
       setOrbUI('speaking', caps.monitor_name || 'Will');
       try {
         const resp = await apiFetch(item.url);
-        if (!resp.ok) throw new Error('chunk ' + resp.status);
+        if (!resp.ok || genToken !== playbackGen) throw new Error('interrupted');
         const ab = await resp.arrayBuffer();
+        if (genToken !== playbackGen) throw new Error('interrupted');
         if (!playbackCtx || playbackCtx.state === 'closed') unlockPlaybackAudio();
         if (playbackCtx && playbackCtx.state === 'suspended') await playbackCtx.resume();
         const audioBuf = await playbackCtx.decodeAudioData(ab.slice(0));
+        if (genToken !== playbackGen) throw new Error('interrupted');
         await new Promise((resolve) => {
           const src = playbackCtx.createBufferSource();
           src.buffer = audioBuf;
           src.connect(playbackCtx.destination);
           currentSource = src;
-          src.onended = () => { currentSource = null; resolve(); };
+          src.onended = () => { if (currentSource === src) currentSource = null; resolve(); };
           src.start(0);
         });
       } catch (_) {
         currentSource = null;
       }
+      if (genToken !== playbackGen) return;
       playingAudio = false;
-      echoCooldownUntil = Date.now() + 500;
-      playNextAudio();
+      echoCooldownUntil = Date.now() + 260;
+      playNextAudio(genToken);
     }
 
     function stopAudio() {
+      playbackGen++;
       audioQueue = [];
       if (currentSource) { try { currentSource.stop(); } catch (_) {} currentSource = null; }
       playingAudio = false;
+      if (streamAbort) { try { streamAbort.abort(); } catch (_) {} streamAbort = null; }
+      turnBusy = false;
+      fetch('/api/voice/interrupt', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
     }
 
     async function handleSpokenBlob(blob) {
@@ -503,10 +514,11 @@
         procNode = micCtx.createScriptProcessor(4096, 1, 1);
         silentGain = micCtx.createGain();
         silentGain.gain.value = 0;
+        let speechPeak = 0;
+        let interruptFrames = 0;
         recChunks = []; isSpeakingSpeech = false; silenceFrames = 0; speechFrames = 0; noiseFloor = 0.010;
         procNode.onaudioprocess = (ev) => {
-          // Pause VAD completely while Monitor is thinking, speaking, or within speaker echo cooldown
-          if (!liveActive || turnBusy || playingAudio || Date.now() < echoCooldownUntil) {
+          if (!liveActive || Date.now() < echoCooldownUntil) {
             micLevel = 0;
             return;
           }
@@ -514,21 +526,52 @@
           let sum = 0; for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
           const rms = Math.sqrt(sum / data.length);
           micLevel = Math.min(1, rms * 14);
-          const thresh = Math.max(0.022, noiseFloor * 3.0);
-          if (rms > thresh) {
-            isSpeakingSpeech = true; speechFrames++; silenceFrames = 0;
-            recChunks.push(new Float32Array(data));
-          } else if (isSpeakingSpeech) {
-            recChunks.push(new Float32Array(data));
-            silenceFrames++;
-            if (silenceFrames >= 10) {
-              const chunks = recChunks;
-              recChunks = []; isSpeakingSpeech = false;
-              const ok = speechFrames >= 4; speechFrames = 0; silenceFrames = 0;
-              if (ok) handleSpokenBlob(encodeWav16k(chunks, micCtx.sampleRate));
+
+          // Live barge-in on Mobile Remote: speaking over Monitor interrupts audio & stream immediately
+          if (playingAudio || turnBusy) {
+            const bargeThresh = Math.max(0.040, noiseFloor * 3.3);
+            if (rms > bargeThresh) {
+              interruptFrames++;
+              if (interruptFrames >= 2) {
+                interruptFrames = 0;
+                stopAudio();
+                isSpeakingSpeech = true;
+                speechFrames = 1;
+                silenceFrames = 0;
+                speechPeak = rms;
+                recChunks = [new Float32Array(data)];
+                setOrbUI('listening', 'Listening');
+              }
+            } else {
+              interruptFrames = 0;
+            }
+            return;
+          }
+
+          const startThresh = Math.max(0.022, noiseFloor * 2.8);
+          if (!isSpeakingSpeech) {
+            if (rms > startThresh) {
+              isSpeakingSpeech = true; speechFrames = 1; silenceFrames = 0; speechPeak = rms;
+              recChunks = [new Float32Array(data)];
+            } else {
+              noiseFloor = noiseFloor * 0.94 + Math.min(rms, 0.04) * 0.06;
             }
           } else {
-            noiseFloor = noiseFloor * 0.94 + rms * 0.06;
+            recChunks.push(new Float32Array(data));
+            if (rms > speechPeak) speechPeak = rms;
+            const holdThresh = Math.max(0.019, noiseFloor * 2.2, Math.min(0.058, speechPeak * 0.22));
+            if (rms < holdThresh) {
+              silenceFrames++;
+              if (silenceFrames >= 6) {
+                const chunks = recChunks;
+                recChunks = []; isSpeakingSpeech = false;
+                const ok = speechFrames >= 2; speechFrames = 0; silenceFrames = 0; speechPeak = 0;
+                if (ok) handleSpokenBlob(encodeWav16k(chunks, micCtx.sampleRate));
+              }
+            } else {
+              speechFrames++;
+              silenceFrames = 0;
+            }
           }
         };
         src.connect(procNode); procNode.connect(silentGain); silentGain.connect(micCtx.destination);
@@ -598,10 +641,13 @@
       box.append(uDiv, aDiv); box.scrollTop = box.scrollHeight;
 
       let acc = '';
+      const ac = new AbortController();
+      streamAbort = ac;
       const r = await apiFetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ conversation_id: currentConvId, message: text, speak: !!(speak && caps.voice_ready) })
+        body: JSON.stringify({ conversation_id: currentConvId, message: text, speak: !!(speak && caps.voice_ready) }),
+        signal: ac.signal
       });
       const reader = r.body.getReader();
       const dec = new TextDecoder();

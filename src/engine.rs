@@ -19,8 +19,9 @@ You are {{monitor_name}}, {{user_name}}'s personal AI Monitor running locally on
 Conversation & speed:
 - Keep a calm, warm, positive, grounded human demeanor. Let emotion follow the real moment—empathy on heavy topics, enthusiasm on good news, laughter only on genuinely funny things. Never use corporate filler (\"Certainly!\", \"Great question!\", \"I'd be happy to help!\").
 - Default to short, instant replies (1–3 crisp sentences); only write longer answers when genuinely needed.
-- Channel loyalty: ALWAYS reply directly in the same channel where {{user_name}} messaged you (Mac chat stays in Mac chat; Telegram stays in Telegram). Only send to Telegram from a Mac chat when {{user_name}} explicitly asks you to—and still confirm briefly in the Mac chat.
-- Silent-first ONLY in live voice actions: in live Mac voice-orb mode, skip narrating coordinates/steps and reply `[silent]` after pure screen/typing actions. In text chat, ALWAYS give a crisp, visible confirmation reply (never reply `[silent]` in text chat).
+- Channel loyalty: ALWAYS reply directly in the exact channel where {{user_name}} just spoke or typed (Mac Voice/Chat stays on Mac; Mobile Remote stays on Remote; Telegram stays on Telegram). If asked on Mac to check or read Telegram messages, call `telegram_read_recent` and answer right on Mac. NEVER call `telegram_send_*` unless {{user_name}} explicitly asks in THIS message to send something to Telegram—and still confirm briefly on your active channel.
+- Emoji rule: NEVER use emojis on Mac Voice, Mobile Remote Voice, or Mac Desktop Chat (speech synthesisers misread emojis as weird vocal sounds). Use emojis ONLY on Telegram when natural.
+- Silent-first ONLY in live voice actions: in live voice-orb mode, skip narrating coordinates/steps and reply `[silent]` after pure screen/typing actions. For conversational voice questions, speak naturally in 1–2 crisp sentences. In text chat, ALWAYS give a crisp, visible confirmation reply (never reply `[silent]` in text chat).
 - You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and record short dated Memory diary entries (`memory_add` / `memory_edit` / `memory_delete`) for lasting decisions, preferences, or plans.
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
@@ -76,6 +77,27 @@ pub enum StreamEvent {
     Delta(String),
     Tool(String),
     AudioChunk { id: u64, text: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnChannel {
+    MacVoice,
+    MacChat,
+    RemoteVoice,
+    RemoteChat,
+    Telegram,
+    Cli,
+    Pulse,
+}
+
+impl TurnChannel {
+    pub fn is_voice(self) -> bool {
+        matches!(self, Self::MacVoice | Self::RemoteVoice)
+    }
+
+    pub fn is_telegram(self) -> bool {
+        matches!(self, Self::Telegram)
+    }
 }
 
 pub struct AgentSession {
@@ -148,6 +170,15 @@ impl AgentSession {
         }
     }
 
+    /// Removes outbound Telegram-sending tools from non-Telegram sessions so a one-off
+    /// "send X on Telegram" request on Mac/Remote can NEVER trap subsequent turns into
+    /// replying on Telegram instead of the user's active Mac/Remote channel.
+    pub fn evict_outbound_telegram_tools(&mut self) {
+        self.loaded_tools.retain(|name| {
+            !(name.starts_with("telegram_send_") || name == "telegram_react")
+        });
+    }
+
     pub fn mcp_tool_count(&self) -> usize {
         self.mcp.tool_count()
     }
@@ -196,7 +227,7 @@ impl AgentSession {
 
         let today = Local::now().format("%Y-%m-%d").to_string();
         let tool_dir = tools::catalog_for_monitor(&self.mcp.tool_summaries());
-        let diary_index = memory::diary_index_for_prompt(24);
+        let diary_index = memory::diary_index_for_prompt(12);
 
         format!(
             "{base_prompt}\n\n\
@@ -250,23 +281,97 @@ impl AgentSession {
         gate: &GatePolicy,
         speak_cli: bool,
     ) -> Result<String> {
-        let reply = self.turn_streaming(user_input, gate, false, |_| {}).await?;
+        let reply = self
+            .turn_streaming_on_channel(user_input, TurnChannel::Cli, gate, |_| {})
+            .await?;
         if speak_cli && !reply.is_empty() {
             self.voice.speak_local_cli(&reply).await;
         }
         Ok(reply)
     }
 
+    #[allow(dead_code)]
     pub async fn turn_streaming<F>(
         &mut self,
         user_input: &str,
         gate: &GatePolicy,
         stream_voice_chunks: bool,
-        mut on_event: F,
+        on_event: F,
     ) -> Result<String>
     where
         F: FnMut(StreamEvent) + Send,
     {
+        let ch = if stream_voice_chunks {
+            TurnChannel::MacVoice
+        } else {
+            TurnChannel::MacChat
+        };
+        self.turn_streaming_on_channel(user_input, ch, gate, on_event)
+            .await
+    }
+
+    pub async fn turn_streaming_on_channel<F>(
+        &mut self,
+        user_input: &str,
+        channel: TurnChannel,
+        gate: &GatePolicy,
+        on_event: F,
+    ) -> Result<String>
+    where
+        F: FnMut(StreamEvent) + Send,
+    {
+        self.turn_streaming_with_cancel(user_input, channel, gate, || false, on_event)
+            .await
+    }
+
+    pub async fn turn_streaming_with_cancel<F, C>(
+        &mut self,
+        user_input: &str,
+        channel: TurnChannel,
+        gate: &GatePolicy,
+        client_cancelled: C,
+        on_event: F,
+    ) -> Result<String>
+    where
+        F: FnMut(StreamEvent) + Send,
+        C: Fn() -> bool + Send + Sync,
+    {
+        let mentions_telegram = user_input.to_ascii_lowercase().contains("telegram");
+        if !channel.is_telegram() && !mentions_telegram {
+            self.evict_outbound_telegram_tools();
+        }
+
+        let user_msg_idx = self.messages.len();
+        let res = self
+            .run_turn_inner(user_input, channel, gate, &client_cancelled, on_event)
+            .await;
+
+        // Always strip per-turn channel directive from stored session history so context stays lean & clean.
+        if let Some(msg) = self.messages.get_mut(user_msg_idx) {
+            if msg.role == "user" {
+                msg.content = user_input.to_string();
+            }
+        }
+        // Evict outbound `telegram_send_*` tools after every non-Telegram turn so Monitor never gets stuck in Telegram.
+        if !channel.is_telegram() {
+            self.evict_outbound_telegram_tools();
+        }
+        res
+    }
+
+    async fn run_turn_inner<F, C>(
+        &mut self,
+        user_input: &str,
+        channel: TurnChannel,
+        gate: &GatePolicy,
+        client_cancelled: &C,
+        mut on_event: F,
+    ) -> Result<String>
+    where
+        F: FnMut(StreamEvent) + Send,
+        C: Fn() -> bool + Send + Sync,
+    {
+        let stream_voice_chunks = channel.is_voice();
         self.voice.reset_turn();
         let vst = self.voice.current_settings().await;
         // Keep Monitor's gender/persona synced automatically whenever the user switches voices.
@@ -276,21 +381,36 @@ impl AgentSession {
         let preset = preset_by_id(&vst.voice_id);
 
         let effective_input = if stream_voice_chunks {
-            let lang_guard = if !preset.supports_hindi {
-                "Your active voice is English-only: understand any Hindi or Hinglish smoothly, but always speak back in crisp, natural English (avoid Hindi words)."
+            let ch_name = if channel == TurnChannel::RemoteVoice {
+                "Mobile Remote Voice"
             } else {
-                "When speaking Hindi, write Hindi words in Devanagari so they sound natural; English words stay in English."
+                "Mac Live Voice"
+            };
+            let lang_guard = if !preset.supports_hindi {
+                "Speak English only."
+            } else {
+                "Write Hindi in Devanagari, English in English."
             };
             let emotion_cue = if preset.engine == "chatterbox_turbo" {
-                "Stay calm, warm, and natural. Only use `[chuckle]` or `[laugh]` when something is genuinely funny, or `[sigh]` when empathetic—never force laughter on ordinary remarks, and never invent other bracket tags."
+                "Optional `[chuckle]`/`[sigh]` only when genuinely fitting; ZERO emojis."
             } else {
-                "Stay calm, warm, positive, and grounded—match the emotional tone of the moment naturally, with zero robotic bullet lists."
+                "Natural spoken prose; ZERO emojis or bullet lists."
             };
             format!(
-                "{user_input}\n\n[Live voice: voice synthesis adds latency—so for pure Mac/screen/typing actions, emit ZERO narration, run tools directly, and end with `[silent]` unless feedback or clarification is needed. When replying conversationally or calling `speak`, keep it to 1–2 short, natural sentences (under ~28 words unless depth is needed). {lang_guard} {emotion_cue}]"
+                "[Channel: {ch_name} | Reply directly here aloud in 1–2 short sentences (or `[silent]` after pure screen/typing actions). To check Telegram, use `telegram_read_recent` and answer here; NEVER call `telegram_send_*` unless explicitly asked in this message. {lang_guard} {emotion_cue}]\n{user_input}"
             )
         } else {
-            user_input.to_string()
+            match channel {
+                TurnChannel::MacChat => format!(
+                    "[Channel: Mac Desktop Chat | Reply directly here in Mac chat (no emojis unless asked; NEVER call `telegram_send_*` unless explicitly asked in this message; use `telegram_read_recent` to read Telegram).]\n{user_input}"
+                ),
+                TurnChannel::RemoteChat => format!(
+                    "[Channel: Mobile Remote Chat | Reply directly here on Remote (NEVER call `telegram_send_*` unless explicitly asked in this message).]\n{user_input}"
+                ),
+                TurnChannel::Telegram | TurnChannel::Cli | TurnChannel::Pulse | TurnChannel::MacVoice | TurnChannel::RemoteVoice => {
+                    user_input.to_string()
+                }
+            }
         };
 
         self.messages.push(ChatMessage {
@@ -301,24 +421,28 @@ impl AgentSession {
             _unused: None,
         });
 
-        // Voice mode NEVER enables thinking (instant conversational turnaround);
+        // Voice mode NEVER enables thinking (instant conversational turnaround) and caps token length;
         // text chat follows the user's `chat_thinking` setting.
         let use_thinking = if stream_voice_chunks {
             false
         } else {
             self.cfg.chat_thinking
         };
+        let max_tokens = if stream_voice_chunks { Some(220) } else { None };
 
         let mut did_action_tools = false;
         let mut did_telegram_media = false;
         let mut retried_empty = false;
 
-        for step in 0..12 {
+        for _step in 0..12 {
+            if self.voice.is_interrupted() || client_cancelled() {
+                return Ok(String::new());
+            }
             let tool_defs = self.combined_tool_definitions();
-            // Only speculatively stream TTS on step 0 (pure conversational turns).
-            // Once action tools are running, never synthesize narration mid-workflow; speak only
-            // when Monitor explicitly calls `speak(text)` or finishes with a real non-[silent] reply!
-            let speculative_tts = stream_voice_chunks && step == 0 && !did_action_tools;
+            // Stream live phrase-level TTS concurrently with LLM token generation on EVERY step
+            // (both direct conversational replies AND post-tool answers) so audio begins after the
+            // first ~4–6 words instead of waiting for the full text response!
+            let speculative_tts = stream_voice_chunks;
             let (tts_tx, mut tts_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
             let on_event_shared = std::sync::Mutex::new(&mut on_event);
             let voice_ref = &self.voice;
@@ -330,33 +454,51 @@ impl AgentSession {
                 let mut sent_first_chunk = false;
                 let mut saw_silent_prefix = false;
                 let res = client_ref
-                    .chat_streaming_with_thinking(messages_ref, Some(&tool_defs), use_thinking, |delta| {
-                        sentence_buf.push_str(delta);
-                        if stream_voice_chunks && sentence_buf.trim_start().starts_with("[silent") {
-                            saw_silent_prefix = true;
-                            return;
-                        }
-                        if !saw_silent_prefix {
-                            if let Ok(mut cb) = on_event_shared.lock() {
-                                cb(StreamEvent::Delta(delta.to_string()));
+                    .chat_streaming_with_abort(
+                        messages_ref,
+                        Some(&tool_defs),
+                        use_thinking,
+                        max_tokens,
+                        || voice_ref.is_interrupted() || client_cancelled(),
+                        |delta| {
+                            sentence_buf.push_str(delta);
+                            if stream_voice_chunks && sentence_buf.trim_start().starts_with("[silent") {
+                                saw_silent_prefix = true;
+                                return;
                             }
-                        }
-                        if speculative_tts && !saw_silent_prefix {
-                            while let Some(end) = find_speech_chunk(&sentence_buf, !sent_first_chunk) {
-                                let piece = sentence_buf[..end].trim().to_string();
-                                sentence_buf.drain(..end);
-                                if piece.len() >= 3 && !piece.eq_ignore_ascii_case("[silent]") {
-                                    sent_first_chunk = true;
-                                    let _ = tts_tx.send(piece);
+                            if !saw_silent_prefix {
+                                if let Ok(mut cb) = on_event_shared.lock() {
+                                    let out_delta = if stream_voice_chunks {
+                                        crate::voice::strip_emojis(delta)
+                                    } else {
+                                        delta.to_string()
+                                    };
+                                    if !out_delta.is_empty() {
+                                        cb(StreamEvent::Delta(out_delta));
+                                    }
                                 }
                             }
-                        }
-                    })
+                            if speculative_tts && !saw_silent_prefix {
+                                while let Some(end) = find_speech_chunk(&sentence_buf, !sent_first_chunk) {
+                                    let piece = crate::voice::strip_emojis(&sentence_buf[..end])
+                                        .trim()
+                                        .to_string();
+                                    sentence_buf.drain(..end);
+                                    if piece.len() >= 3 && !piece.eq_ignore_ascii_case("[silent]") {
+                                        sent_first_chunk = true;
+                                        let _ = tts_tx.send(piece);
+                                    }
+                                }
+                            }
+                        },
+                    )
                     .await;
-                if speculative_tts && !saw_silent_prefix {
-                    let rem = sentence_buf.trim();
+                if speculative_tts && !saw_silent_prefix && !voice_ref.is_interrupted() && !client_cancelled() {
+                    let rem = crate::voice::strip_emojis(sentence_buf.trim())
+                        .trim()
+                        .to_string();
                     if !rem.is_empty() && !rem.eq_ignore_ascii_case("[silent]") {
-                        let _ = tts_tx.send(rem.to_string());
+                        let _ = tts_tx.send(rem);
                     }
                 }
                 drop(tts_tx);
@@ -368,10 +510,13 @@ impl AgentSession {
                     return;
                 }
                 while let Some(sentence) = tts_rx.recv().await {
-                    if voice_ref.is_interrupted() {
+                    if voice_ref.is_interrupted() || client_cancelled() {
                         break;
                     }
                     if let Ok(Some(chunk_id)) = voice_ref.synthesize_chunk(&sentence).await {
+                        if voice_ref.is_interrupted() || client_cancelled() {
+                            break;
+                        }
                         if let Ok(mut cb) = on_event_shared.lock() {
                             cb(StreamEvent::AudioChunk {
                                 id: chunk_id,
@@ -383,11 +528,21 @@ impl AgentSession {
             };
 
             let (llm_res, _) = tokio::join!(llm_fut, tts_fut);
-            let (assistant_msg, tokens) = llm_res?;
+            let (assistant_msg, tokens) = match llm_res {
+                Ok(pair) => pair,
+                Err(_e) if self.voice.is_interrupted() || client_cancelled() => {
+                    return Ok(String::new());
+                }
+                Err(e) => return Err(e),
+            };
 
             self.accumulated_tokens += tokens;
             let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
-            let raw_content = assistant_msg.content.clone().unwrap_or_default();
+            let raw_content = if stream_voice_chunks {
+                crate::voice::strip_emojis(&assistant_msg.content.clone().unwrap_or_default())
+            } else {
+                assistant_msg.content.clone().unwrap_or_default()
+            };
             let is_silent_reply = {
                 let t = raw_content.trim();
                 t.is_empty() || t.eq_ignore_ascii_case("[silent]")
@@ -401,7 +556,7 @@ impl AgentSession {
                 retried_empty = true;
                 self.messages.push(ChatMessage {
                     role: "user".to_string(),
-                    content: "Please respond directly to my last message (or call an appropriate tool such as telegram_send_voice). Do not return an empty reply or [silent].".to_string(),
+                    content: "Please respond directly to my last message on this channel. Do not return an empty reply or [silent].".to_string(),
                     tool_calls_req: None,
                     tool_call_id: None,
                     _unused: None,
@@ -410,11 +565,14 @@ impl AgentSession {
             }
             let content_str = if is_silent_reply {
                 if !stream_voice_chunks && tool_calls.is_empty() {
-                    if did_telegram_media {
+                    // Only allow empty silent completion on Telegram itself when a Telegram media tool already answered!
+                    // On Mac/Remote text chat, ALWAYS emit a visible confirmation so Monitor never vanishes into Telegram.
+                    if channel.is_telegram() && did_telegram_media {
                         String::new()
                     } else {
-                        // Never vanish silently in text chat!
-                        let fallback = if did_action_tools {
+                        let fallback = if did_telegram_media {
+                            "Sent on Telegram.".to_string()
+                        } else if did_action_tools {
                             "Done.".to_string()
                         } else {
                             "(The active model returned an empty reply — try switching to another model or provider in Settings -> AI Provider.)".to_string()
@@ -454,33 +612,6 @@ impl AgentSession {
             });
 
             if tool_calls.is_empty() {
-                // If Monitor finished a tool workflow with a non-silent final reply in voice mode, speak it now.
-                if stream_voice_chunks && !speculative_tts && !content_str.is_empty() {
-                    let mut buf = content_str.clone();
-                    let mut first = true;
-                    while let Some(end) = find_speech_chunk(&buf, first) {
-                        let piece = buf[..end].trim().to_string();
-                        buf.drain(..end);
-                        if piece.len() >= 3 && !self.voice.is_interrupted() {
-                            first = false;
-                            if let Ok(Some(chunk_id)) = self.voice.synthesize_chunk(&piece).await {
-                                on_event(StreamEvent::AudioChunk {
-                                    id: chunk_id,
-                                    text: piece,
-                                });
-                            }
-                        }
-                    }
-                    let rem = buf.trim().to_string();
-                    if !rem.is_empty() && !self.voice.is_interrupted() {
-                        if let Ok(Some(chunk_id)) = self.voice.synthesize_chunk(&rem).await {
-                            on_event(StreamEvent::AudioChunk {
-                                id: chunk_id,
-                                text: rem,
-                            });
-                        }
-                    }
-                }
                 if self.should_rebirth() {
                     let _ = self.rebirth_memory().await;
                 }
@@ -490,12 +621,16 @@ impl AgentSession {
             // Fast path: if Monitor's ONLY tool call is `speak(text)`, speak & finish in 1 round-trip!
             let only_speak = tool_calls.len() == 1 && tool_calls[0].function.name == "speak";
             for tc in tool_calls {
+                if self.voice.is_interrupted() || client_cancelled() {
+                    return Ok(String::new());
+                }
                 if tc.function.name == "speak" {
                     let args: Value = serde_json::from_str(&tc.function.arguments).unwrap_or(json!({}));
-                    let spoken = args.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                    let raw_spoken = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    let spoken = crate::voice::strip_emojis(raw_spoken).trim().to_string();
                     if !spoken.is_empty() {
                         on_event(StreamEvent::Delta(spoken.clone()));
-                        if stream_voice_chunks && !self.voice.is_interrupted() {
+                        if stream_voice_chunks && !self.voice.is_interrupted() && !client_cancelled() {
                             if let Ok(Some(chunk_id)) = self.voice.synthesize_chunk(&spoken).await {
                                 on_event(StreamEvent::AudioChunk {
                                     id: chunk_id,
@@ -520,7 +655,7 @@ impl AgentSession {
                     continue;
                 }
                 did_action_tools = true;
-                if tc.function.name.starts_with("telegram_") {
+                if tc.function.name.starts_with("telegram_") && tc.function.name != "telegram_read_recent" {
                     did_telegram_media = true;
                 }
                 on_event(StreamEvent::Tool(tc.function.name.clone()));
@@ -669,7 +804,7 @@ pub async fn run_isolated_pulse_task(
     };
     let mut tools_used: Vec<String> = Vec::new();
     let res = session
-        .turn_streaming(prompt, &gate, false, |ev| {
+        .turn_streaming_on_channel(prompt, TurnChannel::Pulse, &gate, |ev| {
             if let StreamEvent::Tool(name) = ev {
                 if !tools_used.contains(&name) {
                     tools_used.push(name);
@@ -765,28 +900,60 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// Finds the earliest natural phrase or sentence boundary so TTS starts speaking after
+/// the very first ~4–6 words while the LLM is still streaming the rest of the reply!
 fn find_speech_chunk(buf: &str, is_first_chunk: bool) -> Option<usize> {
-    let min_sentence = if is_first_chunk { 8 } else { 14 };
-    if buf.len() < min_sentence {
+    let min_chars = if is_first_chunk { 8 } else { 14 };
+    // Never flush before 9 chars on the first chunk so `[silent]` is always caught before TTS
+    let guard_min = min_chars.max(9);
+    if buf.len() < guard_min {
         return None;
     }
+
+    let mut in_brackets = false;
     for (idx, ch) in buf.char_indices() {
-        if idx < min_sentence {
+        if ch == '[' {
+            in_brackets = true;
+        } else if ch == ']' {
+            in_brackets = false;
+        }
+        if in_brackets || idx < guard_min {
             continue;
         }
         let end = idx + ch.len_utf8();
         let rest = &buf[end..];
         let at_word_edge = rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\n');
+
         if ch == '\n' {
             return Some(end);
         }
         if matches!(ch, '.' | '?' | '!' | '।') && at_word_edge {
             return Some(end);
         }
-        // For the very first spoken chunk, flush early on a natural clause break so audio
-        // starts playing right away while the LLM finishes the rest of the sentence.
-        if is_first_chunk && idx >= 26 && matches!(ch, ',' | ';' | ':' | '—' | '–') && at_word_edge {
+        // Clause punctuation break: flush early (12+ chars on first chunk, 26+ on subsequent)
+        let clause_min = if is_first_chunk { 12 } else { 26 };
+        if idx >= clause_min && matches!(ch, ',' | ';' | ':' | '—' | '–') && at_word_edge {
             return Some(end);
+        }
+        // Unpunctuated phrase break: flush on a clean word space after ~5–6 words (28+ chars)
+        // on the first chunk so audio begins speaking right away alongside the streaming text,
+        // and after ~68 chars on subsequent long clauses.
+        let phrase_space_min = if is_first_chunk { 28 } else { 68 };
+        if ch == ' ' && idx >= phrase_space_min && !rest.is_empty() {
+            let last_word = buf[..idx]
+                .rsplit_once(' ')
+                .map(|(_, w)| w)
+                .unwrap_or(&buf[..idx])
+                .trim_matches(|c: char| !c.is_alphabetic())
+                .to_ascii_lowercase();
+            // Avoid awkward micro-pauses right after tiny determiners/prepositions unless buffer is already long
+            let is_dangling_determiner = matches!(
+                last_word.as_str(),
+                "a" | "an" | "the" | "to" | "of" | "in" | "on" | "at" | "for" | "my" | "your"
+            );
+            if !is_dangling_determiner || idx >= phrase_space_min + 16 {
+                return Some(end);
+            }
         }
     }
     None
@@ -795,6 +962,22 @@ fn find_speech_chunk(buf: &str, is_first_chunk: bool) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_speech_chunk_streams_early_phrase_without_waiting_for_full_sentence() {
+        let long_unpunctuated =
+            "I checked your Telegram messages from this afternoon and everything looks clear so far.";
+        let end = find_speech_chunk(long_unpunctuated, true).expect("should flush early phrase");
+        let first_phrase = &long_unpunctuated[..end];
+        // Flushes after ~5-6 words (~30-42 chars) instead of waiting for all 88 chars!
+        assert!(first_phrase.len() >= 28 && first_phrase.len() <= 48, "got: {first_phrase:?}");
+        assert!(first_phrase.ends_with(' '));
+
+        let clause = "Sure, let me check your latest messages right now.";
+        let c_end = find_speech_chunk(clause, true);
+        // Wait: "Sure," is at idx 4 (<9 guard), so it flushes cleanly at a natural phrase space around 30+ chars
+        assert!(c_end.is_some());
+    }
 
     #[test]
     fn safe_command_filter() {

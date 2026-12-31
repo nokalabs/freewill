@@ -1716,31 +1716,37 @@
       if (playbackCtx.state === 'suspended') playbackCtx.resume();
     }
 
+    let playbackGen = 0;
+
     function enqueueAudioUrl(url, spokenText) {
       ensurePlaybackContext();
+      const myGen = playbackGen;
       // Start fetching & decoding immediately in parallel so subsequent chunks play with 0ms gap
       const readyPromise = fetch(url)
         .then((resp) => (resp.ok ? resp.arrayBuffer() : null))
-        .then((arr) => (arr ? playbackCtx.decodeAudioData(arr) : null))
+        .then((arr) => (arr && myGen === playbackGen ? playbackCtx.decodeAudioData(arr) : null))
         .catch(() => null);
-      audioQueue.push({ readyPromise, text: spokenText || '' });
-      if (!playingAudio) drainAudioQueue();
+      audioQueue.push({ readyPromise, text: spokenText || '', gen: myGen });
+      if (!playingAudio) drainAudioQueue(myGen);
     }
 
-    async function drainAudioQueue() {
+    async function drainAudioQueue(genToken) {
+      if (genToken !== playbackGen) return;
       playingAudio = true;
       ensurePlaybackContext();
-      while (audioQueue.length > 0) {
+      while (audioQueue.length > 0 && genToken === playbackGen) {
         const item = audioQueue.shift();
+        if (!item || item.gen !== playbackGen) continue;
         try {
           const audioBuf = await item.readyPromise;
-          if (!audioBuf) continue;
+          if (!audioBuf || genToken !== playbackGen || !liveMode) break;
           if (isHudMode && item.text && !activeVoiceApproval) {
             startTickerReveal(item.text, audioBuf.duration);
           } else if (!activeVoiceApproval) {
             setWaveState('speaking', monitorName() + ' is working...', false);
           }
           await new Promise((resolve) => {
+            if (genToken !== playbackGen) { resolve(); return; }
             const src = playbackCtx.createBufferSource();
             src.buffer = audioBuf;
             src.connect(outputAnalyser);
@@ -1748,7 +1754,7 @@
             src.onended = () => {
               if (currentSource === src) currentSource = null;
               stopTickerReveal();
-              if (isHudMode && item.text && !activeVoiceApproval) {
+              if (genToken === playbackGen && isHudMode && item.text && !activeVoiceApproval) {
                 const clean = cleanTickerText(item.text);
                 if (clean) {
                   tickerSpokenPrefix = tickerSpokenPrefix ? (tickerSpokenPrefix + ' ' + clean) : clean;
@@ -1761,9 +1767,10 @@
           });
         } catch (_) {}
       }
+      if (genToken !== playbackGen) return;
       stopTickerReveal();
       playingAudio = false;
-      playbackEndedAt = performance.now() + 260;
+      playbackEndedAt = performance.now() + 220;
       preRoll = [];
       targetBands = [0, 0, 0, 0];
       if (liveMode && !capturing && !streamAbort && !turnBusy) {
@@ -1774,7 +1781,8 @@
       }
     }
 
-    async function interruptEverything() {
+    function interruptEverything() {
+      playbackGen++;
       stopTickerReveal();
       tickerSpokenPrefix = '';
       audioQueue = [];
@@ -1783,11 +1791,12 @@
         currentSource = null;
       }
       playingAudio = false;
+      turnBusy = false;
       if (streamAbort) {
         streamAbort.abort();
         streamAbort = null;
       }
-      await fetch('/api/voice/interrupt', { method: 'POST' }).catch(() => {});
+      fetch('/api/voice/interrupt', { method: 'POST' }).catch(() => {});
     }
 
     let tPhase = 0;
@@ -1908,11 +1917,11 @@
     async function sendPrompt(text, speakReply) {
       const clean = text.trim();
       if (!clean) return;
+      interruptEverything();
       turnBusy = true;
       preRoll = [];
       chunks = [];
       speechMs = 0;
-      await interruptEverything();
       if (speakReply) ensurePlaybackContext();
 
       if (!currentConvId) {
@@ -2075,7 +2084,7 @@
     }
 
     let audioCtx = null, micStream = null, micAnalyser = null, micFreqData = null, processor = null;
-    let noiseFloor = 0.014, micWarmupUntil = 0, playbackEndedAt = 0, capturing = false, speechMs = 0, silenceMs = 0, capturePeak = 0, preRoll = [], chunks = [], transcribing = false, turnBusy = false;
+    let noiseFloor = 0.014, micWarmupUntil = 0, playbackEndedAt = 0, capturing = false, speechMs = 0, silenceMs = 0, activeSpeechRunMs = 0, capturePeak = 0, preRoll = [], chunks = [], transcribing = false, turnBusy = false;
     let activeVoiceApproval = null;
     const spokenApprovalIds = new Set();
 
@@ -2133,13 +2142,13 @@
       const sr = audioCtx.sampleRate;
       const frameMs = (2048 / sr) * 1000;
       const maxPreRoll = Math.ceil(320 / frameMs);
-      const maxCaptureFrames = Math.ceil(16000 / frameMs);
+      const maxCaptureFrames = Math.ceil(11500 / frameMs);
       noiseFloor = 0.014;
-      micWarmupUntil = performance.now() + 240;
+      micWarmupUntil = performance.now() + 220;
 
       processor.onaudioprocess = (ev) => {
         if (!liveMode) return;
-        // Skip initial CoreAudio AGC gain pop and post-playback echo tail
+        // Skip initial CoreAudio AGC gain pop and brief post-playback echo tail
         const nowTs = performance.now();
         if (nowTs < micWarmupUntil || nowTs < playbackEndedAt) return;
 
@@ -2149,35 +2158,35 @@
         for (let i = 0; i < vadData.length; i++) sq += vadData[i] * vadData[i];
         const rms = Math.sqrt(sq / vadData.length);
 
-        // Never let background noise or a second quick phrase collide with an in-flight turn,
-        // EXCEPT when a voice permission prompt is actively waiting for your spoken "yes" / "no".
-        const waitingOnLlm = (turnBusy || streamAbort !== null) && !playingAudio && !activeVoiceApproval;
-        if (transcribing || waitingOnLlm) {
+        // Only pause mic capture during the brief ~150ms Whisper decode (`transcribing`).
+        // While Monitor is speaking (`playingAudio`) or streaming (`turnBusy`), allow natural barge-in!
+        if (transcribing) {
           speechMs = 0;
           return;
         }
 
-        // Adapt smoothly to ambient room noise floor while idle
-        if (!capturing && !playingAudio) {
-          noiseFloor = noiseFloor * 0.94 + Math.min(rms, 0.065) * 0.06;
+        // Adapt smoothly to ambient room noise floor while idle (cap at 0.045 so loud rooms stay responsive)
+        if (!capturing && !playingAudio && !turnBusy) {
+          noiseFloor = noiseFloor * 0.93 + Math.min(rms, 0.045) * 0.07;
         }
 
         const copy = new Float32Array(cleanData);
-        const startThresh = playingAudio
-          ? Math.max(0.065, noiseFloor * 4.6)
-          : (activeVoiceApproval ? Math.max(0.024, noiseFloor * 2.8) : Math.max(0.030, noiseFloor * 3.3));
-        const holdThresh = Math.max(0.018, noiseFloor * 2.0);
+        const isInterruptingMonitor = playingAudio || ((turnBusy || streamAbort !== null) && !activeVoiceApproval);
+        const startThresh = isInterruptingMonitor
+          ? Math.max(0.036, noiseFloor * 3.1)
+          : (activeVoiceApproval ? Math.max(0.022, noiseFloor * 2.6) : Math.max(0.026, noiseFloor * 2.9));
 
         if (!capturing) {
           preRoll.push(copy);
           if (preRoll.length > maxPreRoll) preRoll.shift();
           if (rms > startThresh) {
             speechMs += frameMs;
-            const neededMs = playingAudio ? 260 : (activeVoiceApproval ? 85 : 160);
+            const neededMs = isInterruptingMonitor ? 145 : (activeVoiceApproval ? 80 : 125);
             if (speechMs >= neededMs) {
-              // If answering a vocal permission while Monitor speaks the question, only stop local prompt audio—NEVER abort the tool stream!
-              if (playingAudio && liveMode) {
+              // Live barge-in: immediately cut Monitor's speech/generation & begin recording your words!
+              if (isInterruptingMonitor && liveMode) {
                 if (activeVoiceApproval) {
+                  playbackGen++;
                   audioQueue = [];
                   if (currentSource) { try { currentSource.stop(); } catch (_) {} currentSource = null; }
                   playingAudio = false;
@@ -2187,25 +2196,39 @@
               }
               capturing = true;
               silenceMs = 0;
+              activeSpeechRunMs = frameMs;
               capturePeak = rms;
               chunks = preRoll.slice();
               chunks.push(copy);
               preRoll = [];
-              // Keep minimal 2-state pill: stay on "Listening..." while hearing you
               if (liveMode && !activeVoiceApproval) setWaveState('capturing', 'Listening...');
             }
           } else {
-            speechMs = Math.max(0, speechMs - frameMs * 0.5);
+            speechMs = Math.max(0, speechMs - frameMs * 0.6);
           }
         } else {
           chunks.push(copy);
           if (rms > capturePeak) capturePeak = rms;
+          // Peak-relative hold threshold (-13 dB below your voice peak in this utterance) prevents
+          // CoreAudio AGC post-speech room/fan boost from tricking Freewill into thinking you're still speaking!
+          const holdThresh = Math.max(
+            0.021,
+            noiseFloor * 2.3,
+            Math.min(0.062, capturePeak * 0.22)
+          );
           if (rms < holdThresh) {
             silenceMs += frameMs;
+            activeSpeechRunMs = 0;
           } else {
-            silenceMs = 0;
+            // Require >= 85ms of sustained voice energy to reset silenceMs so single clicks/breaths don't stall cutoff
+            activeSpeechRunMs += frameMs;
+            if (activeSpeechRunMs >= 85) {
+              silenceMs = 0;
+            } else {
+              silenceMs = Math.max(0, silenceMs - frameMs * 0.7);
+            }
           }
-          const stopSilenceMs = activeVoiceApproval ? 440 : 620;
+          const stopSilenceMs = activeVoiceApproval ? 380 : 450;
           if (silenceMs >= stopSilenceMs || chunks.length >= maxCaptureFrames) {
             const captured = chunks;
             const peak = capturePeak;
@@ -2213,8 +2236,9 @@
             capturing = false;
             speechMs = 0;
             silenceMs = 0;
+            activeSpeechRunMs = 0;
             capturePeak = 0;
-            const minPeak = activeVoiceApproval ? Math.max(0.026, noiseFloor * 2.6) : Math.max(0.036, noiseFloor * 3.1);
+            const minPeak = activeVoiceApproval ? Math.max(0.024, noiseFloor * 2.4) : Math.max(0.030, noiseFloor * 2.8);
             if (peak < minPeak) {
               if (liveMode) setWaveState('listening', activeVoiceApproval ? (activeVoiceApproval.short_label || 'Allow? Yes / No') : 'Listening...');
             } else {

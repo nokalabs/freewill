@@ -175,17 +175,36 @@ impl AiplugClient {
             .await
     }
 
-    /// Streams text deltas live via SSE from `aiplug` (`stream: true`), invoking `on_delta`
-    /// as each text chunk arrives while assembling any tool calls.
     pub async fn chat_streaming_with_thinking<F>(
         &self,
         messages: &[ChatMessage],
         tools: Option<&Value>,
         thinking: bool,
+        on_delta: F,
+    ) -> Result<(WireResponseMessage, usize)>
+    where
+        F: FnMut(&str),
+    {
+        self.chat_streaming_with_abort(messages, tools, thinking, None, || false, on_delta)
+            .await
+    }
+
+    /// Streams text deltas live via SSE from `aiplug` (`stream: true`), invoking `on_delta`
+    /// as each text chunk arrives while assembling any tool calls.
+    /// Immediately aborts the upstream HTTP stream when `should_abort()` returns `true`
+    /// so user voice barge-in stops LLM generation and frees the session lock in milliseconds.
+    pub async fn chat_streaming_with_abort<F, A>(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&Value>,
+        thinking: bool,
+        max_tokens: Option<u32>,
+        mut should_abort: A,
         mut on_delta: F,
     ) -> Result<(WireResponseMessage, usize)>
     where
         F: FnMut(&str),
+        A: FnMut() -> bool,
     {
         self.ensure_online().await?;
         let url = format!("{}/v1/chat/completions", self.base_url);
@@ -194,6 +213,9 @@ impl AiplugClient {
             "stream": true,
             "thinking": thinking,
         });
+        if let Some(mt) = max_tokens {
+            body["max_tokens"] = Value::Number(serde_json::Number::from(mt));
+        }
         if let Some(model) = &self.default_model {
             body["model"] = Value::String(model.clone());
         }
@@ -235,6 +257,10 @@ impl AiplugClient {
             let mut retry_ollama = false;
 
             while let Some(chunk) = resp.chunk().await? {
+                if should_abort() {
+                    drop(resp);
+                    bail!("interrupted");
+                }
                 buffer.push_str(&String::from_utf8_lossy(&chunk));
                 while let Some(pos) = buffer.find('\n') {
                     let line = buffer[..pos].trim().to_string();
