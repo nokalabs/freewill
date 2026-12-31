@@ -5,6 +5,7 @@ use crate::conversations::SavedTurn;
 use crate::gatekeeper::{ApprovalHub, PermissionGroup};
 use crate::mcp::McpManager;
 use crate::memory;
+use crate::modes::{self, FocusMode};
 use crate::tools;
 use crate::voice::{preset_by_id, VoiceEngine};
 use anyhow::Result;
@@ -25,6 +26,7 @@ Conversation & speed:
 - You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and record short dated Memory diary entries (`memory_add` / `memory_edit` / `memory_delete`) for lasting decisions, preferences, or plans.
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
+- Focus Modes: when {{user_name}} asks you to write, reply, or dictate into an app; browse or search the web; organise or bin files; or run a bulk folder script, call `enter_mode` first (`dictation`, `browser`, `files`, `sandbox`) to load that playbook and its tools, and call `exit_mode` once the task moves on. Never delete anything permanently; Freewill's System Guard blocks it.
 - Act directly & stay honest: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. Load and run tools yourself immediately instead of telling {{user_name}} to do it. Never claim you opened an app, clicked, or saw the screen unless you actually called the tool in this turn and it succeeded; never guess screen contents from earlier turns. You have full native cursor control (`mac_screen_see` + `mac_screen_act` for move/hover, click, double_click, right_click, drag, scroll, live typing, and hotkeys). Always pause for passwords, 2FA, or CAPTCHAs.";
 
 const SAFE_PREFIXES: &[&str] = &[
@@ -110,7 +112,20 @@ pub struct AgentSession {
     active_conversation_id: Option<String>,
     messages: Vec<ChatMessage>,
     accumulated_tokens: usize,
+    /// Currently active on-demand Focus Mode (its playbook is appended to the system message).
+    active_mode: Option<FocusMode>,
+    /// Extractive digest of older turns rolled out of the live window (kept in the system message).
+    rolling_checkpoint: Option<String>,
+    /// Cached context budget in tokens (4096 for local Ollama models, config value for cloud).
+    ctx_budget: Option<usize>,
 }
+
+/// Number of most recent messages always kept verbatim when rolling older context out.
+const KEEP_RECENT_MESSAGES: usize = 8;
+/// Tool outputs older than this many trailing messages get compacted in place.
+const TOOL_OUTPUT_FRESH_WINDOW: usize = 6;
+/// Hard cap for the rolling checkpoint digest (newest lines are preserved).
+const CHECKPOINT_MAX_CHARS: usize = 2400;
 
 impl AgentSession {
     pub fn new(cfg: Config, voice: VoiceEngine, agents: AgentRegistry) -> Result<Self> {
@@ -126,6 +141,9 @@ impl AgentSession {
             active_conversation_id: None,
             messages: Vec::new(),
             accumulated_tokens: 0,
+            active_mode: None,
+            rolling_checkpoint: None,
+            ctx_budget: None,
         };
         session.reset_with_fresh_memory()?;
         Ok(session)
@@ -159,6 +177,7 @@ impl AgentSession {
     pub fn update_config(&mut self, cfg: Config) -> Result<()> {
         self.client = AiplugClient::from_config(&cfg);
         self.cfg = cfg;
+        self.ctx_budget = None;
         self.reset_with_fresh_memory()
     }
 
@@ -229,14 +248,89 @@ impl AgentSession {
         let tool_dir = tools::catalog_for_monitor(&self.mcp.tool_summaries());
         let diary_index = memory::diary_index_for_prompt(12);
 
-        format!(
+        let mode_dir = modes::compact_directory_for_prompt();
+        let mut prompt = format!(
             "{base_prompt}\n\n\
              Today's date: {today}\n\n\
+             ## Focus Modes (call `enter_mode` to load a playbook and its tools on demand)\n\
+             {mode_dir}\n\n\
              ## Tool Directory (call `load_tools` with tool names when needed)\n\
              {tool_dir}\n\n\
              ## Memory Diary Index (load `memory_read` / `memory_add` / `memory_edit` / `memory_delete` as needed)\n\
              {diary_index}"
-        )
+        );
+        if let Some(cp) = self.rolling_checkpoint.as_deref().filter(|s| !s.trim().is_empty()) {
+            prompt.push_str(
+                "\n\n## Rolling Session Checkpoint (earlier in this conversation, oldest first; treat as facts already discussed)\n",
+            );
+            prompt.push_str(cp);
+        }
+        if let Some(mode) = self.active_mode {
+            prompt.push_str("\n\n");
+            prompt.push_str(mode.playbook());
+        }
+        prompt
+    }
+
+    /// Rebuilds the system message in place (mode playbook / checkpoint changes) without touching history.
+    fn rebuild_system_message(&mut self) {
+        let voice_id = self.cfg.voice_id.clone();
+        self.refresh_system_prompt(&voice_id);
+    }
+
+    async fn context_budget_tokens(&mut self) -> usize {
+        if let Some(b) = self.ctx_budget {
+            return b;
+        }
+        let info = self.client.runtime_info().await;
+        let transport = info
+            .get("transport")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let cfg_budget = self.cfg.max_context_tokens.max(2048);
+        // Local Ollama models run with `num_ctx: 4096` (see aiplug's Ollama transport).
+        let budget = if transport.contains("ollama") {
+            cfg_budget.min(4096)
+        } else {
+            cfg_budget
+        };
+        self.ctx_budget = Some(budget);
+        budget
+    }
+
+    /// Keeps the live context window lean so even 4K local models never overflow or lose state:
+    /// 1. compacts bulky stale tool outputs (old OCR dumps, file listings) in place;
+    /// 2. when history outgrows the budget, rolls older turns into an extractive checkpoint kept in
+    ///    the system message, always preserving the most recent messages verbatim.
+    async fn compact_working_context(&mut self, force_roll: bool) {
+        trim_stale_tool_outputs(&mut self.messages, TOOL_OUTPUT_FRESH_WINDOW);
+
+        let budget = self.context_budget_tokens().await;
+        let system_tokens = self
+            .messages
+            .first()
+            .map(|m| estimate_tokens(&m.content))
+            .unwrap_or(0);
+        let history_tokens: usize = self.messages.iter().skip(1).map(msg_tokens).sum();
+        // Leave ~40% of the window for the reply, tool schemas, and the next tool output.
+        let allowance = (budget * 6 / 10).saturating_sub(system_tokens).max(budget / 6);
+        let over_budget = history_tokens > allowance;
+        let too_many = self.messages.len() > 1 + 28;
+        if !(force_roll || over_budget || too_many) {
+            return;
+        }
+        let Some(split) = choose_roll_split(&self.messages, KEEP_RECENT_MESSAGES) else {
+            return;
+        };
+        let lines = extract_checkpoint_lines(&self.messages[1..split]);
+        self.messages.drain(1..split);
+        self.rolling_checkpoint = Some(merge_checkpoint(
+            self.rolling_checkpoint.as_deref(),
+            &lines,
+            CHECKPOINT_MAX_CHARS,
+        ));
+        self.rebuild_system_message();
     }
 
     pub fn refresh_system_prompt(&mut self, active_voice_id: &str) {
@@ -261,6 +355,8 @@ impl AgentSession {
     }
 
     pub fn reset_with_fresh_memory(&mut self) -> Result<()> {
+        self.active_mode = None;
+        self.rolling_checkpoint = None;
         let sys = self.build_system_prompt(&self.cfg.voice_id);
         self.messages = vec![ChatMessage {
             role: "system".to_string(),
@@ -413,6 +509,9 @@ impl AgentSession {
             }
         };
 
+        // Roll older context out BEFORE adding the new turn so the window always has headroom.
+        self.compact_working_context(false).await;
+
         self.messages.push(ChatMessage {
             role: "user".to_string(),
             content: effective_input,
@@ -434,9 +533,13 @@ impl AgentSession {
         let mut did_telegram_media = false;
         let mut retried_empty = false;
 
-        for _step in 0..12 {
+        for step in 0..12 {
             if self.voice.is_interrupted() || client_cancelled() {
                 return Ok(String::new());
+            }
+            if step > 0 {
+                // Long screen/tool loops: compact stale tool output between steps.
+                self.compact_working_context(false).await;
             }
             let tool_defs = self.combined_tool_definitions();
             // Stream live phrase-level TTS concurrently with LLM token generation on EVERY step
@@ -680,6 +783,35 @@ impl AgentSession {
     }
 
     async fn execute_tool(&mut self, name: &str, args: &Value, gate: &GatePolicy) -> String {
+        if name == "enter_mode" {
+            let raw = args.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(mode) = FocusMode::from_slug(raw) else {
+                return format!(
+                    "Unknown Focus Mode `{raw}`. Use one of: dictation, browser, files, sandbox."
+                );
+            };
+            let previous = self.active_mode.replace(mode);
+            let loaded = modes::apply_mode_tools(&mut self.loaded_tools, Some(mode));
+            self.rebuild_system_message();
+            let switched = match previous {
+                Some(p) if p != mode => format!(" (replaced `{}`)", p.slug()),
+                _ => String::new(),
+            };
+            return format!(
+                "Entered {} (`{}`){switched}. Playbook is now in your instructions; tools ready: {}.",
+                mode.title(),
+                mode.slug(),
+                loaded.join(", ")
+            );
+        }
+        if name == "exit_mode" {
+            let Some(prev) = self.active_mode.take() else {
+                return "No Focus Mode was active.".to_string();
+            };
+            modes::apply_mode_tools(&mut self.loaded_tools, None);
+            self.rebuild_system_message();
+            return format!("Exited `{}` Focus Mode; its playbook and tools are unloaded.", prev.slug());
+        }
         if name == "load_tools" {
             let names: Vec<String> = args
                 .get("names")
@@ -782,9 +914,12 @@ impl AgentSession {
                     body.trim(),
                     vec!["auto-summary".to_string()],
                 );
-                self.reset_with_fresh_memory()?;
             }
         }
+        // Non-destructive: roll older turns into the checkpoint but keep the recent window,
+        // the active conversation, and the active Focus Mode intact.
+        self.compact_working_context(true).await;
+        self.accumulated_tokens = 0;
         Ok(())
     }
 }
@@ -891,6 +1026,97 @@ pub async fn check_gate(
     }
 }
 
+fn estimate_tokens(s: &str) -> usize {
+    // Conservative (~3 chars/token) so Devanagari and code never overflow small windows.
+    s.chars().count() / 3 + 1
+}
+
+fn msg_tokens(m: &ChatMessage) -> usize {
+    let calls = m
+        .tool_calls_req
+        .as_ref()
+        .map(|c| c.iter().map(|t| estimate_tokens(&t.arguments.to_string()) + 8).sum())
+        .unwrap_or(0);
+    estimate_tokens(&m.content) + calls + 4
+}
+
+fn one_line(s: &str, max_chars: usize) -> String {
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max_chars {
+        flat
+    } else {
+        let head: String = flat.chars().take(max_chars).collect();
+        format!("{head}…")
+    }
+}
+
+/// Compacts bulky tool outputs that are older than the trailing `fresh_window` messages.
+fn trim_stale_tool_outputs(messages: &mut [ChatMessage], fresh_window: usize) {
+    const MARK: &str = "…[compacted earlier tool output]";
+    let cutoff = messages.len().saturating_sub(fresh_window);
+    for m in messages.iter_mut().take(cutoff) {
+        if m.role == "tool" && m.content.chars().count() > 360 && !m.content.ends_with(MARK) {
+            let head: String = m.content.chars().take(260).collect();
+            m.content = format!("{head} {MARK}");
+        }
+    }
+}
+
+/// Picks where to cut older history: a `user` message boundary (so no tool result is ever
+/// orphaned from its call) that keeps at least `keep_recent` trailing messages verbatim.
+fn choose_roll_split(messages: &[ChatMessage], keep_recent: usize) -> Option<usize> {
+    let target = messages.len().checked_sub(keep_recent)?;
+    (2..=target).rev().find(|&i| messages[i].role == "user")
+}
+
+/// Turns rolled-out messages into terse, factual digest lines (no LLM call, zero latency).
+fn extract_checkpoint_lines(messages: &[ChatMessage]) -> Vec<String> {
+    let mut out = Vec::new();
+    for m in messages {
+        match m.role.as_str() {
+            "user" => {
+                let body = m.content.trim();
+                if !body.is_empty() && !body.starts_with("Please respond directly to my last message") {
+                    out.push(format!("- User: {}", one_line(body, 180)));
+                }
+            }
+            "assistant" => {
+                if let Some(calls) = m.tool_calls_req.as_ref().filter(|c| !c.is_empty()) {
+                    let names: Vec<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+                    out.push(format!("- You used: {}", names.join(", ")));
+                }
+                let body = m.content.trim();
+                if !body.is_empty() && !body.eq_ignore_ascii_case("[silent]") {
+                    out.push(format!("- You: {}", one_line(body, 180)));
+                }
+            }
+            "tool" => {
+                let body = m.content.trim();
+                if !body.is_empty() && body != "Spoken aloud." {
+                    out.push(format!("  -> {}", one_line(body, 90)));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Appends new digest lines to the existing checkpoint, trimming the oldest lines past `max_chars`.
+fn merge_checkpoint(existing: Option<&str>, new_lines: &[String], max_chars: usize) -> String {
+    let mut lines: Vec<String> = existing
+        .map(|e| e.lines().map(String::from).collect())
+        .unwrap_or_default();
+    lines.extend(new_lines.iter().cloned());
+    let mut total: usize = lines.iter().map(|l| l.chars().count() + 1).sum();
+    let mut start = 0;
+    while total > max_chars && start < lines.len() {
+        total -= lines[start].chars().count() + 1;
+        start += 1;
+    }
+    lines[start..].join("\n")
+}
+
 pub fn truncate(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
@@ -977,6 +1203,57 @@ mod tests {
         let c_end = find_speech_chunk(clause, true);
         // Wait: "Sure," is at idx 4 (<9 guard), so it flushes cleanly at a natural phrase space around 30+ chars
         assert!(c_end.is_some());
+    }
+
+    fn msg(role: &str, content: &str) -> ChatMessage {
+        ChatMessage {
+            role: role.to_string(),
+            content: content.to_string(),
+            tool_calls_req: None,
+            tool_call_id: None,
+            _unused: None,
+        }
+    }
+
+    #[test]
+    fn stale_tool_outputs_compact_but_fresh_ones_stay_intact() {
+        let big = "x".repeat(5000);
+        let mut msgs = vec![msg("system", "sys"), msg("user", "see screen"), msg("tool", &big)];
+        for _ in 0..6 {
+            msgs.push(msg("assistant", "ok"));
+        }
+        msgs.push(msg("tool", &big));
+        trim_stale_tool_outputs(&mut msgs, 6);
+        assert!(msgs[2].content.len() < 400 && msgs[2].content.contains("compacted"));
+        assert_eq!(msgs.last().unwrap().content.len(), 5000);
+        // Idempotent
+        let before = msgs[2].content.clone();
+        trim_stale_tool_outputs(&mut msgs, 6);
+        assert_eq!(msgs[2].content, before);
+    }
+
+    #[test]
+    fn rolling_split_lands_on_user_boundary_and_keeps_recent_window() {
+        let mut msgs = vec![msg("system", "sys")];
+        for i in 0..10 {
+            msgs.push(msg("user", &format!("question {i}")));
+            msgs.push(msg("assistant", &format!("answer {i}")));
+            msgs.push(msg("tool", "Opened Safari"));
+        }
+        let split = choose_roll_split(&msgs, KEEP_RECENT_MESSAGES).expect("split");
+        assert_eq!(msgs[split].role, "user");
+        assert!(msgs.len() - split >= KEEP_RECENT_MESSAGES);
+
+        let lines = extract_checkpoint_lines(&msgs[1..split]);
+        assert!(lines.iter().any(|l| l.contains("question 0")));
+        assert!(lines.iter().any(|l| l.contains("Opened Safari")));
+
+        let merged = merge_checkpoint(Some("- User: very old"), &lines, 120);
+        assert!(merged.chars().count() <= 120);
+        assert!(!merged.contains("very old"), "oldest lines drop first");
+
+        // Too short to roll: nothing to split.
+        assert!(choose_roll_split(&msgs[..5], KEEP_RECENT_MESSAGES).is_none());
     }
 
     #[test]

@@ -116,6 +116,13 @@ final class NativeScreenBridge {
             return
         }
 
+        if path == "/dictate" && method == "POST" {
+            let obj = (try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]) ?? [:]
+            let (ok, payload) = executeDictate(obj)
+            reply(ok ? "200 OK" : "400 Bad Request", "application/json; charset=utf-8", payload)
+            return
+        }
+
         reply("404 Not Found", "text/plain", "Not found")
     }
 
@@ -428,6 +435,213 @@ final class NativeScreenBridge {
 
         default:
             return (false, "Unknown action `\(action)`")
+        }
+    }
+
+    private func sendCmdShortcut(_ keyCode: CGKeyCode, shift: Bool = false) {
+        var flags: CGEventFlags = [.maskCommand]
+        if shift { flags.insert(.maskShift) }
+        let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true)
+        down?.flags = flags
+        down?.post(tap: .cghidEventTap)
+        usleep(16_000)
+        let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false)
+        up?.flags = flags
+        up?.post(tap: .cghidEventTap)
+    }
+
+    private func pastePreservingClipboard(_ text: String) {
+        var saved: String? = nil
+        DispatchQueue.main.sync {
+            let pb = NSPasteboard.general
+            saved = pb.string(forType: .string)
+            pb.clearContents()
+            pb.setString(text, forType: .string)
+        }
+        usleep(18_000)
+        sendCmdShortcut(9) // Cmd+V
+        usleep(115_000)
+        DispatchQueue.main.sync {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            if let prev = saved {
+                pb.setString(prev, forType: .string)
+            }
+        }
+    }
+
+    private func inspectFocusedAXField() -> (appName: String, bundleId: String, role: String, placeholder: String, value: String?, selected: String?) {
+        var appName = "Unknown"
+        var bundleId = ""
+        DispatchQueue.main.sync {
+            if let app = NSWorkspace.shared.frontmostApplication {
+                appName = app.localizedName ?? "Unknown"
+                bundleId = app.bundleIdentifier ?? ""
+            }
+        }
+        let sysWide = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(sysWide, kAXFocusedUIElementAttribute as CFString, &focusedRef)
+        guard err == .success, let elemRef = focusedRef else {
+            return (appName, bundleId, "none", "", nil, nil)
+        }
+        let elem = elemRef as! AXUIElement
+
+        func strAttr(_ attr: String) -> String? {
+            var val: CFTypeRef?
+            if AXUIElementCopyAttributeValue(elem, attr as CFString, &val) == .success, let s = val as? String {
+                return s
+            }
+            return nil
+        }
+
+        let role = strAttr(kAXRoleAttribute as String) ?? "unknown"
+        let placeholder = strAttr("AXPlaceholderValue") ?? strAttr(kAXDescriptionAttribute as String) ?? ""
+        let value = strAttr(kAXValueAttribute as String)
+        let selected = strAttr(kAXSelectedTextAttribute as String)
+        return (appName, bundleId, role, placeholder, value, selected)
+    }
+
+    private func readFieldViaClipboardFallback() -> String {
+        var saved: String? = nil
+        DispatchQueue.main.sync {
+            let pb = NSPasteboard.general
+            saved = pb.string(forType: .string)
+            pb.clearContents()
+        }
+        sendCmdShortcut(0) // Cmd+A
+        usleep(35_000)
+        sendCmdShortcut(8) // Cmd+C
+        usleep(85_000)
+        var copied = ""
+        DispatchQueue.main.sync {
+            let pb = NSPasteboard.general
+            copied = pb.string(forType: .string) ?? ""
+            pb.clearContents()
+            if let prev = saved {
+                pb.setString(prev, forType: .string)
+            }
+        }
+        return copied
+    }
+
+    private func jsonEncode(_ dict: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{\"ok\":false}"
+        }
+        return str
+    }
+
+    /// Wispr-Flow-style focused input inspection, instant clipboard-preserved dictation insertion,
+    /// and surgical in-field text editing (start, middle, end, selection, or full rewrite).
+    private func executeDictate(_ obj: [String: Any]) -> (Bool, String) {
+        guard isAccessibilityTrusted(prompt: false) else {
+            DispatchQueue.main.async { _ = self.isAccessibilityTrusted(prompt: true) }
+            return (false, jsonEncode([
+                "ok": false,
+                "error": "macOS Accessibility permission is required for live dictation and input field editing. Enable Freewill in System Settings -> Privacy & Security -> Accessibility."
+            ]))
+        }
+
+        let action = (obj["action"] as? String) ?? "inspect_field"
+        let text = (obj["text"] as? String) ?? ""
+        let target = (obj["target"] as? String) ?? ""
+        let replacement = (obj["replacement"] as? String) ?? ""
+
+        let info = inspectFocusedAXField()
+        let isEditableRole = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXWebArea", "AXGroup"].contains(info.role) || info.value != nil
+
+        switch action {
+        case "inspect_field":
+            return (true, jsonEncode([
+                "ok": true,
+                "frontmost_app": info.appName,
+                "bundle_id": info.bundleId,
+                "focused_role": info.role,
+                "is_text_input": isEditableRole,
+                "placeholder": info.placeholder,
+                "current_text": info.value ?? "",
+                "selected_text": info.selected ?? ""
+            ]))
+
+        case "insert":
+            guard !text.isEmpty else {
+                return (false, jsonEncode(["ok": false, "error": "`text` is required for insert"]))
+            }
+            pastePreservingClipboard(text)
+            return (true, jsonEncode([
+                "ok": true,
+                "action": "insert",
+                "frontmost_app": info.appName,
+                "inserted_chars": text.count
+            ]))
+
+        case "replace_selection":
+            pastePreservingClipboard(text)
+            return (true, jsonEncode([
+                "ok": true,
+                "action": "replace_selection",
+                "frontmost_app": info.appName,
+                "inserted_chars": text.count
+            ]))
+
+        case "replace_all":
+            sendCmdShortcut(0) // Cmd+A
+            usleep(35_000)
+            if text.isEmpty {
+                let down = CGEvent(keyboardEventSource: nil, virtualKey: 51, keyDown: true)
+                down?.post(tap: .cghidEventTap)
+                usleep(16_000)
+                let up = CGEvent(keyboardEventSource: nil, virtualKey: 51, keyDown: false)
+                up?.post(tap: .cghidEventTap)
+            } else {
+                pastePreservingClipboard(text)
+            }
+            return (true, jsonEncode([
+                "ok": true,
+                "action": "replace_all",
+                "frontmost_app": info.appName,
+                "new_length": text.count
+            ]))
+
+        case "replace_segment":
+            guard !target.isEmpty else {
+                return (false, jsonEncode(["ok": false, "error": "`target` text to replace is required"]))
+            }
+            let current = (info.value != nil && !(info.value!.isEmpty)) ? info.value! : readFieldViaClipboardFallback()
+            guard !current.isEmpty else {
+                return (false, jsonEncode(["ok": false, "error": "Focused input field is empty or unreadable"]))
+            }
+            var updated: String? = nil
+            if let range = current.range(of: target) {
+                updated = current.replacingCharacters(in: range, with: replacement)
+            } else if let ciRange = current.range(of: target, options: [.caseInsensitive, .diacriticInsensitive]) {
+                updated = current.replacingCharacters(in: ciRange, with: replacement)
+            }
+            guard let finalDraft = updated else {
+                return (false, jsonEncode([
+                    "ok": false,
+                    "error": "Could not find `\(target)` inside the current field text",
+                    "current_text": current
+                ]))
+            }
+            sendCmdShortcut(0) // Cmd+A
+            usleep(35_000)
+            pastePreservingClipboard(finalDraft)
+            return (true, jsonEncode([
+                "ok": true,
+                "action": "replace_segment",
+                "frontmost_app": info.appName,
+                "updated_text": finalDraft
+            ]))
+
+        case "undo_edit":
+            sendCmdShortcut(6) // Cmd+Z
+            return (true, jsonEncode(["ok": true, "action": "undo_edit", "frontmost_app": info.appName]))
+
+        default:
+            return (false, jsonEncode(["ok": false, "error": "Unknown dictate action `\(action)`"]))
         }
     }
 }

@@ -117,6 +117,26 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
         summary: "Control macOS cursor & input: move/hover (e.g. reveal hidden Dock), click, double_click, right_click, drag, scroll, type, hotkey, or open_url",
     },
     ToolCatalogEntry {
+        name: "mac_dictate",
+        scope: ToolScope::MonitorOnly,
+        summary: "Live dictation & surgical focused-input editing (`inspect_field`, `insert`, `replace_all`, `replace_segment`, `replace_selection`, `undo_edit`)",
+    },
+    ToolCatalogEntry {
+        name: "mac_browser",
+        scope: ToolScope::MonitorOnly,
+        summary: "Default-browser-first web search, URL opening, tab switching, address bar & in-page find",
+    },
+    ToolCatalogEntry {
+        name: "safe_files",
+        scope: ToolScope::MonitorOnly,
+        summary: "Headless safe file manager (`list`, `stats`, `mkdir`, `move`, `rename`, `copy`, `reveal_in_finder`, Bin-only `trash`, `undo_last`)",
+    },
+    ToolCatalogEntry {
+        name: "sandbox_tool",
+        scope: ToolScope::MonitorOnly,
+        summary: "Sandboxed micro-script builder (`~/.freewill/sandbox/`) with Finder visual preview, confirmation & APFS rollback",
+    },
+    ToolCatalogEntry {
         name: "mac_system",
         scope: ToolScope::MonitorOnly,
         summary: "macOS controls: notifications, open apps, volume, dark mode, screenshot, clipboard, battery",
@@ -285,6 +305,8 @@ pub fn can_monitor_use(name: &str) -> bool {
 pub fn monitor_core_tools() -> Vec<Value> {
     vec![
         def_load_tools(),
+        crate::mode_tools::def_enter_mode(),
+        crate::mode_tools::def_exit_mode(),
         def_speak(),
         def_spawn_agent(),
         def_list_agents(),
@@ -376,6 +398,12 @@ pub fn definition_by_name(name: &str) -> Option<Value> {
         "github_cli" => Some(def_github_cli()),
         "mac_screen_see" => Some(def_mac_screen_see()),
         "mac_screen_act" => Some(def_mac_screen_act()),
+        "mac_dictate" => Some(crate::mode_tools::def_mac_dictate()),
+        "mac_browser" => Some(crate::mode_tools::def_mac_browser()),
+        "safe_files" => Some(crate::mode_tools::def_safe_files()),
+        "sandbox_tool" => Some(crate::mode_tools::def_sandbox_tool()),
+        "enter_mode" => Some(crate::mode_tools::def_enter_mode()),
+        "exit_mode" => Some(crate::mode_tools::def_exit_mode()),
         "mac_system" => Some(def_mac_system()),
         "mac_personal" => Some(def_mac_personal()),
         "schedule_pulse" => Some(def_schedule_pulse()),
@@ -520,6 +548,9 @@ pub async fn execute_tool(
             if cmd.is_empty() {
                 return "Error: missing `command`".to_string();
             }
+            if let Err(blocked) = crate::safety::check_shell_command_safety(cmd) {
+                return blocked;
+            }
             if !check_gate(active_conv_id, PermissionGroup::Commands, cmd, is_safe_command(cmd), gate).await {
                 return format!("Denied by permission check: `{cmd}`");
             }
@@ -579,6 +610,10 @@ pub async fn execute_tool(
         "mac_system" => tool_mac_system(args, gate, active_conv_id).await,
         "mac_personal" => tool_mac_personal(args, gate, active_conv_id).await,
         "mac_screen_act" => tool_mac_screen_act(args, gate, active_conv_id).await,
+        "mac_dictate" => crate::mode_tools::tool_mac_dictate(args, gate, active_conv_id).await,
+        "mac_browser" => crate::mode_tools::tool_mac_browser(args, gate, active_conv_id).await,
+        "safe_files" => crate::mode_tools::tool_safe_files(args, gate, active_conv_id).await,
+        "sandbox_tool" => crate::mode_tools::tool_sandbox_tool(args, gate, active_conv_id).await,
         "search_knowledge" => tool_search_knowledge(args),
         "read_conversation" => tool_read_conversation(args),
         "rename_conversation" => {
@@ -1131,6 +1166,9 @@ async fn tool_mac_personal(args: &Value, gate: &GatePolicy, session_id: Option<&
             }
         }
         "osascript" => {
+            if let Err(blocked) = crate::safety::check_shell_command_safety(text) {
+                return blocked;
+            }
             if !check_gate(session_id, PermissionGroup::Commands, &format!("osascript: {text}"), false, gate).await {
                 return "Denied by permission check".to_string();
             }
