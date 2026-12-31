@@ -384,42 +384,134 @@ impl UpdateManager {
             let cargo_bin = dirs::home_dir()
                 .map(|h| h.join(".cargo/bin/freewill").to_string_lossy().to_string())
                 .unwrap_or_default();
+            let log_path = dirs::home_dir()
+                .map(|h| h.join(".freewill/update.log").to_string_lossy().to_string())
+                .unwrap_or_else(|| "/tmp/freewill-update.log".to_string());
+            let helper_script_path = PathBuf::from(format!(
+                "/tmp/freewill-apply-update-{}.sh",
+                std::process::id()
+            ));
+            let daemon_pid = std::process::id();
 
+            // Write a standalone helper script (not inline `-c`) and kill by explicit PIDs rather
+            // than `pkill`, because macOS BSD `pkill` refuses to signal its own ancestor chain
+            // (`freewill` -> `freewill-daemon` -> updater shell).
             let script = format!(
-                r#"sleep 0.9
-set -e
+                r#"#!/bin/sh
+set -eu
+LOG="{log_path}"
+mkdir -p "$(dirname "$LOG")"
+exec >>"$LOG" 2>&1
+echo "=== Freewill update to {tag} started at $(date) ==="
+
+sleep 0.6
 MOUNT="{mount}"
 DMG="{dmg}"
 TARGET="{target}"
 CARGO_BIN="{cargo_bin}"
+DAEMON_PID="{daemon_pid}"
+SELF_SCRIPT="$0"
+
+# 1. Stage the verified bundle alongside $TARGET
 mkdir -p "$(dirname "$TARGET")"
 rm -rf "${{TARGET}}.new"
-ditto "$MOUNT/Freewill.app" "${{TARGET}}.new"
-xattr -cr "${{TARGET}}.new" 2>/dev/null || true
-pkill -x freewill 2>/dev/null || true
-pkill -f "freewill-daemon" 2>/dev/null || true
-sleep 0.6
+/usr/bin/ditto "$MOUNT/Freewill.app" "${{TARGET}}.new"
+/usr/bin/xattr -cr "${{TARGET}}.new" 2>/dev/null || true
+
+# 2. Capture all running Freewill PIDs before stopping them (explicit PIDs bypass BSD pkill ancestor skip)
+APP_PIDS="$(/usr/bin/pgrep -x freewill 2>/dev/null || true)"
+DAEMON_PIDS="$(/usr/bin/pgrep -x freewill-daemon 2>/dev/null || true)"
+
+# 3. Atomically swap the bundle and CLI binary while ~/.freewill/ stays untouched
 rm -rf "$TARGET"
 mv "${{TARGET}}.new" "$TARGET"
 if [ -n "$CARGO_BIN" ] && [ -f "$CARGO_BIN" ] && [ -f "$TARGET/Contents/MacOS/freewill-daemon" ]; then
   cp -f "$TARGET/Contents/MacOS/freewill-daemon" "$CARGO_BIN" 2>/dev/null || true
 fi
-hdiutil detach -quiet "$MOUNT" 2>/dev/null || true
+/usr/bin/hdiutil detach -quiet "$MOUNT" 2>/dev/null || true
 rm -rf "$MOUNT" "$DMG" 2>/dev/null || true
-open -a "$TARGET"
+
+# 4. Quit the old macOS app & daemon cleanly by explicit PID, waiting until fully exited
+/usr/bin/osascript -e 'tell application id "com.nokalabs.freewill" to quit' 2>/dev/null || true
+for p in $APP_PIDS $DAEMON_PIDS "$DAEMON_PID"; do
+  [ -n "$p" ] && [ "$p" != "$$" ] && kill -TERM "$p" 2>/dev/null || true
+done
+
+i=0
+while [ "$i" -lt 30 ]; do
+  ALIVE=0
+  for p in $APP_PIDS $DAEMON_PIDS "$DAEMON_PID"; do
+    if [ -n "$p" ] && [ "$p" != "$$" ] && kill -0 "$p" 2>/dev/null; then
+      ALIVE=1
+      break
+    fi
+  done
+  [ "$ALIVE" -eq 0 ] && break
+  sleep 0.15
+  i=$((i + 1))
+done
+
+# Force-kill any straggler so LaunchServices launches the new binary fresh
+for p in $APP_PIDS $DAEMON_PIDS "$DAEMON_PID"; do
+  if [ -n "$p" ] && [ "$p" != "$$" ] && kill -0 "$p" 2>/dev/null; then
+    kill -KILL "$p" 2>/dev/null || true
+  fi
+done
+sleep 0.3
+
+# 5. Relaunch the newly installed Freewill.app
+echo "Launching $TARGET..."
+/usr/bin/open -n -a "$TARGET"
+echo "=== Freewill update to {tag} completed at $(date) ==="
+rm -f "$SELF_SCRIPT" 2>/dev/null || true
 "#,
+                tag = tag,
+                log_path = log_path,
                 mount = mount_dir.to_string_lossy(),
                 dmg = dmg_path.to_string_lossy(),
                 target = target_app,
-                cargo_bin = cargo_bin
+                cargo_bin = cargo_bin,
+                daemon_pid = daemon_pid,
             );
 
-            let _ = Command::new("/usr/bin/nohup")
-                .args(["/bin/sh", "-c", &script])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+            if let Err(e) = std::fs::write(&helper_script_path, &script) {
+                let _ = Command::new("/usr/bin/hdiutil")
+                    .args(["detach", "-quiet", &mount_dir.to_string_lossy()])
+                    .status();
+                let _ = std::fs::remove_file(&dmg_path);
+                set_err(&state_lock, format!("Could not write updater script: {e}")).await;
+                return;
+            }
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                use std::os::unix::process::CommandExt;
+                let _ = std::fs::set_permissions(
+                    &helper_script_path,
+                    std::fs::Permissions::from_mode(0o700),
+                );
+                let mut cmd = Command::new("/bin/sh");
+                cmd.arg(&helper_script_path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .process_group(0);
+                if let Err(e) = cmd.spawn() {
+                    set_err(&state_lock, format!("Could not launch updater helper: {e}")).await;
+                    return;
+                }
+            }
+
+            #[cfg(not(unix))]
+            {
+                let _ = Command::new("/bin/sh")
+                    .arg(&helper_script_path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
         });
 
         self.state.read().await.clone()

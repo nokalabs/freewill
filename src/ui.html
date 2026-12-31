@@ -3427,9 +3427,21 @@
         if (stModal.open && activeStTab === 'general') renderSettingsTab(false);
         const busy = u.status === 'downloading' || u.status === 'installing' || u.status === 'restarting';
         if (busy && !updatePollTimer) {
+          const startedVer = u.current_version || '';
+          let sawRestart = u.status === 'restarting';
           updatePollTimer = setInterval(async () => {
             const next = await fetch('/api/updates/state').then((r) => r.json()).catch(() => null);
-            if (!next) return;
+            if (!next) {
+              sawRestart = true;
+              return;
+            }
+            if (sawRestart && (next.current_version !== startedVer || next.status === 'idle')) {
+              clearInterval(updatePollTimer);
+              updatePollTimer = null;
+              location.reload();
+              return;
+            }
+            if (next.status === 'restarting') sawRestart = true;
             cachedUpdateState = next;
             renderUpdateBanner();
             if (stModal.open && activeStTab === 'general') renderSettingsTab(false);
