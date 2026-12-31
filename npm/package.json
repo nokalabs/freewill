@@ -5,9 +5,6 @@
   "bin": {
     "freewill": "bin/freewill.js"
   },
-  "scripts": {
-    "postinstall": "node ./scripts/postinstall.js"
-  },
   "files": [
     "bin/",
     "scripts/",

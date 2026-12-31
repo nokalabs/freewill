@@ -13,9 +13,9 @@ cargo test --locked --quiet
 echo "==> 2/3 Running lite-audit security & privacy scan..."
 if command -v npx >/dev/null 2>&1; then
   if [ "${1:-}" = "--changed" ]; then
-    npx --yes lite-audit --changed --fail-on high
+    npx --yes lite-audit@latest --changed --fail-on high
   else
-    npx --yes lite-audit || true
+    npx --yes lite-audit@latest --fail-on high
   fi
 else
   echo "  (npx not found — skipping lite-audit)"

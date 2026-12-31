@@ -37,7 +37,7 @@ jobs:
           node-version: '24'
 
       - name: Run lite-audit
-        run: npx --yes lite-audit --skip-header || true
+        run: npx --yes lite-audit@latest --skip-header || true
 
   macos-app:
     name: macOS app & Swift build

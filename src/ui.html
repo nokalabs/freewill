@@ -2599,9 +2599,9 @@
           <div class="ob-pane ${animCls}">
             <div class="ob-step-head">
               <h2>Choose your AI</h2>
-              <p>Best fit for ${escapeHtml(sys.chip || 'your Mac')} (${sys.ram_gb || '?'} GB) is pre-selected. Ollama installs automatically if needed.</p>
+              <p>Best fit for ${escapeHtml(sys.chip || 'your Mac')} (${escapeHtml(sys.ram_gb || '?')} GB) is pre-selected. Ollama installs automatically if needed.</p>
             </div>
-            <div id="obAiSeg" class="ob-seg" data-active="${obState.aiTab}">
+            <div id="obAiSeg" class="ob-seg" data-active="${escapeHtml(obState.aiTab)}">
               <span class="ob-seg-thumb" aria-hidden="true"></span>
               <button type="button" id="obTabOff" class="${obState.aiTab === 'offline' ? 'active' : ''}">Offline (On this Mac)</button>
               <button type="button" id="obTabCloud" class="${obState.aiTab === 'cloud' ? 'active' : ''}">Cloud Provider</button>
@@ -2639,13 +2639,13 @@
                       <button type="button" class="status-dot check-btn ${dotCls}" data-ob-off-dl="${escapeHtml(m.id)}" data-installed="${m.installed ? 'true' : 'false'}" aria-pressed="${sel && m.installed ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${isDlThis ? 'disabled' : ''}>${dotIcon}</button>
                       <span class="panel-title">${escapeHtml(m.label)}${m.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
                     </span>
-                    <span class="tag" data-ob-off-pct="${escapeHtml(m.id)}">${isDlThis ? `Downloading ${offDl.percent || 5}%` : (m.installed ? 'Ready' : escapeHtml(m.size_label))}</span>
+                    <span class="tag" data-ob-off-pct="${escapeHtml(m.id)}">${isDlThis ? `Downloading ${Number(offDl.percent) || 5}%` : (m.installed ? 'Ready' : escapeHtml(m.size_label))}</span>
                   </div>
                   <div class="voice-meta" style="margin-left:34px;margin-bottom:${isDlThis ? '6px' : '0'}">${escapeHtml(m.traits)}</div>
                   ${isDlThis ? `
                     <div style="margin:4px 0 2px 34px">
                       <div data-ob-off-lbl="${escapeHtml(m.id)}" style="font-size:11.5px;color:var(--fg)">${escapeHtml(offDl.detail || 'Downloading…')}</div>
-                      <div class="progress-track"><div data-ob-off-fill="${escapeHtml(m.id)}" class="progress-fill" style="width:${offDl.percent || 5}%"></div></div>
+                      <div class="progress-track"><div data-ob-off-fill="${escapeHtml(m.id)}" class="progress-fill" style="width:${Number(offDl.percent) || 5}%"></div></div>
                     </div>` : ''}
                 </div>`;
             }).join('') : `<div class="panel-block" style="font-size:12.5px">No offline multimodal models match this Mac's memory — switch to Cloud Provider above.</div>`;
@@ -2742,7 +2742,7 @@
                 <div class="field-stack" style="margin-top:0">
                   <div class="field-group">
                     <label class="field-label" for="obProvSlug">Provider</label>
-                    <select id="obProvSlug" class="field">${cloudOpts.map((k) => `<option value="${k}" ${k === obState.cloudProvider ? 'selected' : ''}>${escapeHtml(PROVIDER_LABELS[k])}</option>`).join('')}</select>
+                    <select id="obProvSlug" class="field">${cloudOpts.map((k) => `<option value="${escapeHtml(k)}" ${k === obState.cloudProvider ? 'selected' : ''}>${escapeHtml(PROVIDER_LABELS[k])}</option>`).join('')}</select>
                   </div>
                   <div class="field-group">
                     <label class="field-label" for="obProvModel">Model</label>
@@ -3020,10 +3020,10 @@
           ]);
           const bars = [];
           if (offP.state === 'downloading') {
-            bars.push(`<div class="panel-block" style="margin-bottom:8px"><div style="font-size:12px;color:var(--fg)">${escapeHtml(offP.detail || 'Setting up local AI…')}</div><div class="progress-track"><div class="progress-fill" style="width:${offP.percent || 5}%"></div></div></div>`);
+            bars.push(`<div class="panel-block" style="margin-bottom:8px"><div style="font-size:12px;color:var(--fg)">${escapeHtml(offP.detail || 'Setting up local AI…')}</div><div class="progress-track"><div class="progress-fill" style="width:${Number(offP.percent) || 5}%"></div></div></div>`);
           }
           if (vcP.state === 'downloading') {
-            bars.push(`<div class="panel-block" style="margin-bottom:8px"><div style="font-size:12px;color:var(--fg)">${escapeHtml(vcP.detail || 'Downloading voice…')}</div><div class="progress-track"><div class="progress-fill" style="width:${vcP.percent || 5}%"></div></div></div>`);
+            bars.push(`<div class="panel-block" style="margin-bottom:8px"><div style="font-size:12px;color:var(--fg)">${escapeHtml(vcP.detail || 'Downloading voice…')}</div><div class="progress-track"><div class="progress-fill" style="width:${Number(vcP.percent) || 5}%"></div></div></div>`);
           }
           box.innerHTML = bars.join('');
           if (offP.state !== 'downloading' && vcP.state !== 'downloading') stopObPoll();
@@ -3103,14 +3103,14 @@
         return;
       }
       const row = (a, cls) => `
-        <div class="agent-row ${cls}">
+        <div class="agent-row ${escapeHtml(cls)}">
           <div class="who">
             <span class="live-dot ${a.status === 'active' ? '' : 'idle'}"></span>
             ${escapeHtml(a.name)}
             <small>${escapeHtml(a.role)}${a.status === 'idle' ? ` · waiting for ${escapeHtml(mon)}` : ''}</small>
           </div>
           <div class="report">${escapeHtml(a.current_step)}</div>
-          <div class="meta">${escapeHtml(oneLine(a.task, 90))} · ${ago(a.started_at)}</div>
+          <div class="meta">${escapeHtml(oneLine(a.task, 90))} · ${escapeHtml(ago(a.started_at))}</div>
         </div>`;
       box.innerHTML =
         (live.length ? live.map((a) => row(a, '')).join('') : `<div class="empty-line">Nobody is active right now.</div>`) +
@@ -3149,7 +3149,7 @@
             <div class="field-stack">
               <div class="field-group">
                 <label class="field-label" for="newMemDate">Date</label>
-                <input id="newMemDate" type="date" class="field" value="${todayStr}" />
+                <input id="newMemDate" type="date" class="field" value="${escapeHtml(todayStr)}" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="newMemTitle">Title</label>
@@ -3302,7 +3302,7 @@
                 <button class="flat-btn" data-purge="${escapeHtml(c.id)}" type="button">Delete</button>
               </span>
             </div>
-            <div style="font-size:12px;margin-top:4px">${c.turn_count} messages · ${new Date(c.updated_at).toLocaleDateString()}</div>
+            <div style="font-size:12px;margin-top:4px">${Number(c.turn_count) || 0} messages · ${new Date(c.updated_at).toLocaleDateString()}</div>
           </div>`).join('');
         body.querySelectorAll('[data-restore]').forEach((b) => b.onclick = async () => {
           await fetch('/api/conversations/' + encodeURIComponent(b.dataset.restore) + '/archive', {
@@ -3408,11 +3408,11 @@
       box.innerHTML = `
         <div class="update-banner-head">
           <span>Update ready · ${escapeHtml(u.latest_tag || '')}</span>
-          ${u.dmg_size_mb ? `<span class="tag">${u.dmg_size_mb} MB</span>` : ''}
+          ${u.dmg_size_mb ? `<span class="tag">${escapeHtml(u.dmg_size_mb)} MB</span>` : ''}
         </div>
         <div class="update-banner-sub">${escapeHtml(busy ? (u.detail || 'Updating…') : 'Your data and settings stay intact.')}</div>
         ${busy
-          ? `<div class="progress-track" style="margin-top:0"><div class="progress-fill" style="width:${u.percent || 8}%"></div></div>`
+          ? `<div class="progress-track" style="margin-top:0"><div class="progress-fill" style="width:${Number(u.percent) || 8}%"></div></div>`
           : `<button id="sidebarUpdateBtn" class="flat-btn light" type="button" style="width:100%">Download &amp; Update</button>`}
       `;
       const btn = document.getElementById('sidebarUpdateBtn');
@@ -3538,6 +3538,22 @@
       const sys = runtime.system || {};
 
       if (activeStTab === 'general') {
+        const upd = cachedUpdateState || { current_version: '0.1.0-beta.1', available: false, status: 'idle', detail: '' };
+        const updBusy = upd.status === 'downloading' || upd.status === 'installing' || upd.status === 'restarting';
+        const updBlockHtml = `
+          <div class="panel-block" style="font-size:12.5px">
+            <div class="panel-row">
+              <div>
+                <div class="panel-title">Software Update</div>
+                <div style="margin-top:4px">${escapeHtml(upd.detail || ('Current version: v' + (upd.current_version || '0.1.0-beta.1')))}</div>
+              </div>
+              <span style="display:flex;gap:6px;flex-shrink:0">
+                ${upd.available && !updBusy ? `<button id="genInstallUpdBtn" class="flat-btn light" type="button">Download &amp; Update</button>` : ''}
+                ${!updBusy ? `<button id="genCheckUpdBtn" class="flat-btn" type="button">${upd.status === 'checking' ? 'Checking…' : 'Check for updates'}</button>` : ''}
+              </span>
+            </div>
+            ${updBusy ? `<div class="progress-track"><div class="progress-fill" style="width:${Number(upd.percent) || 8}%"></div></div>` : ''}
+          </div>`;
         stBody.innerHTML = `
           <div class="panel-block">
             <div class="panel-row">
@@ -3561,26 +3577,9 @@
           </div>
           <div class="panel-block" style="font-size:12.5px">
             <div class="panel-title">System Hardware</div>
-            <div style="margin-top:6px">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB Unified Memory · ${sys.free_disk_gb || '?'} GB free disk</div>
+            <div style="margin-top:6px">${escapeHtml(sys.chip || 'Mac')} · ${escapeHtml(sys.ram_gb || '?')} GB Unified Memory · ${escapeHtml(sys.free_disk_gb || '?')} GB free disk</div>
           </div>
-          ${(() => {
-            const u = cachedUpdateState || { current_version: '0.1.0-beta.1', available: false, status: 'idle', detail: '' };
-            const busy = u.status === 'downloading' || u.status === 'installing' || u.status === 'restarting';
-            return `
-              <div class="panel-block" style="font-size:12.5px">
-                <div class="panel-row">
-                  <div>
-                    <div class="panel-title">Software Update</div>
-                    <div style="margin-top:4px">${escapeHtml(u.detail || ('Current version: v' + (u.current_version || '0.1.0-beta.1')))}</div>
-                  </div>
-                  <span style="display:flex;gap:6px;flex-shrink:0">
-                    ${u.available && !busy ? `<button id="genInstallUpdBtn" class="flat-btn light" type="button">Download &amp; Update</button>` : ''}
-                    ${!busy ? `<button id="genCheckUpdBtn" class="flat-btn" type="button">${u.status === 'checking' ? 'Checking…' : 'Check for updates'}</button>` : ''}
-                  </span>
-                </div>
-                ${busy ? `<div class="progress-track"><div class="progress-fill" style="width:${u.percent || 8}%"></div></div>` : ''}
-              </div>`;
-          })()}
+          ${updBlockHtml}
         `;
         document.getElementById('runOnboardingBtn').onclick = () => openOnboardingFlow(1);
         const chkUpdBtn = document.getElementById('genCheckUpdBtn');
@@ -3637,7 +3636,7 @@
               </div>
               <div class="field-group">
                 <label class="field-label" for="tgChatId">Allowed Telegram Chat ID</label>
-                <input id="tgChatId" type="number" class="field" value="${runtime.telegram_chat_id || ''}" placeholder="e.g. 123456789" />
+                <input id="tgChatId" type="number" class="field" value="${escapeHtml(runtime.telegram_chat_id || '')}" placeholder="e.g. 123456789" />
               </div>
               <div class="panel-row" style="margin-top:2px">
                 <span id="tgMsg" style="font-size:12px"></span>
@@ -3727,14 +3726,14 @@
             ${tunLive && tun.detail ? `<div style="font-size:11.5px;color:var(--muted);margin-bottom:10px">${escapeHtml(tun.detail)} · URL verified reachable</div>` : ''}
             ${tun.state === 'error' ? `<div style="font-size:12.5px;color:#f87171;margin-bottom:10px">${escapeHtml(tun.detail || 'Tunnel error')}</div>` : ''}
             <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
-              ${r.qr_svg ? `<div style="width:136px;height:136px;border-radius:12px;overflow:hidden;background:#fff;padding:6px;flex-shrink:0">${r.qr_svg.replace('<svg ', '<svg style="width:100%;height:100%;display:block" ')}</div>` : ''}
+              ${r.qr_svg ? `<div style="width:136px;height:136px;border-radius:12px;overflow:hidden;background:#fff;padding:6px;flex-shrink:0">${sanitizeHtml(r.qr_svg.replace('<svg ', '<svg style="width:100%;height:100%;display:block" '))}</div>` : ''}
               <div style="flex:1;min-width:200px">
-                <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px">6-Digit Security Key (rotates in ${fmtEta(r.expires_in_secs)})</div>
+                <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px">6-Digit Security Key (rotates in ${escapeHtml(fmtEta(r.expires_in_secs))})</div>
                 <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
                   <span id="remPinVal" style="font-family:var(--font-mono);font-size:24px;font-weight:650;letter-spacing:0.12em;color:var(--fg);font-variant-numeric:tabular-nums">${escapeHtml(fmtPin(r.pin))}</span>
                   <button id="remRotateBtn" class="flat-btn" type="button">Rotate Key</button>
                 </div>
-                <div style="font-size:11.5px;color:var(--muted);margin-bottom:10px">${r.active_sessions || 0} active remote session${r.active_sessions === 1 ? '' : 's'} · 5 wrong tries lock IP 15m</div>
+                <div style="font-size:11.5px;color:var(--muted);margin-bottom:10px">${Number(r.active_sessions) || 0} active remote session${r.active_sessions === 1 ? '' : 's'} · 5 wrong tries lock IP 15m</div>
                 ${r.remote_url ? `
                   <div style="display:flex;gap:6px;align-items:center">
                     <input id="remUrlIn" class="field" readonly value="${escapeHtml(r.remote_url)}" style="min-height:32px;height:32px;font-family:var(--font-mono);font-size:11px;padding:4px 9px" />
@@ -4291,7 +4290,7 @@
         <div class="panel-block" style="font-size:12.5px">
           <div class="panel-row">
             <span class="panel-title">Local Voice Models</span>
-            <span class="tag">${escapeHtml(sys.chip || 'Mac')} · ${sys.ram_gb || '?'} GB</span>
+            <span class="tag">${escapeHtml(sys.chip || 'Mac')} · ${escapeHtml(sys.ram_gb || '?')} GB</span>
           </div>
           <div style="margin-top:6px">Open the floating voice orb anytime with <strong>⌥ Space</strong> or the wave button in chat. Download a voice first, then click its circle to enable it.</div>
         </div>
@@ -4322,7 +4321,7 @@
                 ? `Download ${v.label} (${v.size_label})`
                 : (isSel ? `${v.label} is enabled` : `Click to enable ${v.label}`)));
           const statusRight = isDlThis
-            ? `<span class="tag" data-dl-pct="${escapeHtml(v.id)}">Downloading ${dl.percent || 5}%</span>`
+            ? `<span class="tag" data-dl-pct="${escapeHtml(v.id)}">Downloading ${Number(dl.percent) || 5}%</span>`
             : (isSel
               ? `<span class="status-pill ok">Enabled</span>`
               : (v.installed
@@ -4332,7 +4331,7 @@
             <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}" data-voice-card="${escapeHtml(v.id)}">
               <div class="panel-row">
                 <span style="display:flex;align-items:center;gap:10px;min-width:0">
-                  <button type="button" class="status-dot check-btn ${dotCls}" data-pickvoice="${escapeHtml(v.id)}" data-installed="${v.installed}" aria-pressed="${isSel ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${locked || isDlThis ? 'disabled' : ''}>${dotIcon}</button>
+                  <button type="button" class="status-dot check-btn ${dotCls}" data-pickvoice="${escapeHtml(v.id)}" data-installed="${v.installed ? 'true' : 'false'}" aria-pressed="${isSel ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${locked || isDlThis ? 'disabled' : ''}>${dotIcon}</button>
                   <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small>${v.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
                 </span>
                 ${statusRight}
@@ -4342,7 +4341,7 @@
               ${isDlThis ? `
                 <div style="margin:6px 0 4px 34px" data-dl-box="${escapeHtml(v.id)}">
                   <div data-dl-label="${escapeHtml(v.id)}" style="font-size:12px;color:var(--fg)">${escapeHtml(dl.detail || 'Downloading…')}</div>
-                  <div class="progress-track"><div data-dl-fill="${escapeHtml(v.id)}" class="progress-fill" style="width:${dl.percent || 5}%"></div></div>
+                  <div class="progress-track"><div data-dl-fill="${escapeHtml(v.id)}" class="progress-fill" style="width:${Number(dl.percent) || 5}%"></div></div>
                 </div>` : ''}
               ${isErrThis ? `<div style="font-size:12px;color:#f87171;margin:4px 0 4px 34px">${escapeHtml(dl.detail || 'Download failed')}</div>` : ''}
               ${v.installed ? `

@@ -32,11 +32,11 @@ jobs:
       - name: Run lite-audit and generate SARIF
         run: |
           set +e
-          npx --yes lite-audit --sarif > lite-audit.sarif
+          npx --yes lite-audit@latest --sarif > lite-audit.sarif
           CODE=$?
           set -e
           echo "lite-audit exited with code $CODE"
-          npx --yes lite-audit || true
+          npx --yes lite-audit@latest || true
 
       - name: Upload lite-audit SARIF to GitHub Code Scanning
         if: always() && hashFiles('lite-audit.sarif') != ''

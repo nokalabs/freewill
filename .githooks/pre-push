@@ -10,5 +10,5 @@ cargo test --quiet
 
 if command -v npx >/dev/null 2>&1; then
   echo "[pre-push] Running lite-audit on unpushed changes..."
-  npx --yes lite-audit --changed --fail-on high
+  npx --yes lite-audit@latest --changed --fail-on high
 fi

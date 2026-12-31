@@ -686,8 +686,8 @@
           <div class="approval-card">
             <span class="approval-txt">${esc(it.short_label || it.command || it.action || 'Action requires approval')}</span>
             <div class="approval-btns">
-              <button class="btn light" type="button" data-allow="${it.id}">Allow</button>
-              <button class="btn" type="button" data-deny="${it.id}">Deny</button>
+              <button class="btn light" type="button" data-allow="${esc(it.id)}">Allow</button>
+              <button class="btn" type="button" data-deny="${esc(it.id)}">Deny</button>
             </div>
           </div>`).join('');
         bar.querySelectorAll('[data-allow]').forEach((b) => b.onclick = () => apiFetch('/api/approvals/' + b.dataset.allow, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approved: true }) }).then(pollApprovals));
