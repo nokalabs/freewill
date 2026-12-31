@@ -22,7 +22,7 @@ else
 fi
 
 echo "==> 3/3 Checking for accidental local paths or tokens..."
-if grep -rnE "/Users/|Documents/Planner|sk-[A-Za-z0-9]{16}|ghp_[A-Za-z0-9]{20}|AIza[A-Za-z0-9_-]{20}" src macos scripts npm .github 2>/dev/null; then
+if grep -rnE --exclude="audit.sh" "/Users/|Documents/Planner|sk-[A-Za-z0-9]{16}|ghp_[A-Za-z0-9]{20}|AIza[A-Za-z0-9_-]{20}" src macos scripts npm .github 2>/dev/null; then
   echo "ERROR: Potential secret or personal path detected above."
   exit 1
 fi

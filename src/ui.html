@@ -1459,7 +1459,7 @@
         for (const attr of Array.from(el.attributes)) {
           const name = attr.name.toLowerCase();
           const val = attr.value.trim().toLowerCase();
-          if (name.startsWith('on') || ((name === 'href' || name === 'src' || name === 'xlink:href') && val.startsWith('javascript:'))) {
+          if (name.startsWith('on') || ((name === 'href' || name === 'src' || name === 'xlink:href') && val && !/^(https?:|mailto:|\/|#)/i.test(val))) {
             el.removeAttribute(attr.name);
           }
         }

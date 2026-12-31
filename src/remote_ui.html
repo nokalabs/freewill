@@ -274,7 +274,7 @@
         for (const attr of Array.from(el.attributes)) {
           const n = attr.name.toLowerCase();
           const v = attr.value.trim().toLowerCase();
-          if (n.startsWith('on') || ((n === 'href' || n === 'src') && v.startsWith('javascript:'))) el.removeAttribute(attr.name);
+          if (n.startsWith('on') || ((n === 'href' || n === 'src') && v && !/^(https?:|mailto:|\/|#)/i.test(v))) el.removeAttribute(attr.name);
         }
       });
       return tpl.innerHTML;
