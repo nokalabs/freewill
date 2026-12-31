@@ -388,7 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             onboardingWindow = win
             onboardingWebView = web
         }
-        let target = URL(string: "\(baseURL)/?onboarding=1&win=1&step=\(max(1, min(5, step)))")!
+        let target = URL(string: "\(baseURL)/?onboarding=1&win=1&step=\(max(1, min(6, step)))")!
         onboardingWebView?.load(URLRequest(url: target))
 
         NSApp.setActivationPolicy(.regular)

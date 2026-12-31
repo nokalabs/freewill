@@ -2466,7 +2466,7 @@
     }
 
     function openOnboardingFlow(startStep) {
-      const step = Math.max(1, Math.min(5, startStep || 1));
+      const step = Math.max(1, Math.min(6, startStep || 1));
       closeAllModals(null);
       if (!isOnboardingView && postNativeWindow('openOnboarding:' + step)) {
         return;
@@ -2480,10 +2480,12 @@
       closeAllModals(null);
       stopObPoll();
       await loadRuntime();
-      const [aiSt, offSt] = await Promise.all([
+      const [aiSt, offSt, permSt] = await Promise.all([
         fetch('/api/aiplug/state').then((r) => r.json()).catch(() => ({ providers: [], working: false })),
-        fetch('/api/offline-models/state').then((r) => r.json()).catch(() => ({ models: [], download: { state: 'idle' } }))
+        fetch('/api/offline-models/state').then((r) => r.json()).catch(() => ({ models: [], download: { state: 'idle' } })),
+        fetch('/api/permissions/mac').then((r) => r.json()).catch(() => ({ accessibility: false, screen_recording: false, microphone: false, automation: false, files_access: false }))
       ]);
+      cachedMacPerms = permSt;
       const models = offSt.models || [];
       const recOff = models.find((m) => m.active) || models.find((m) => m.recommended && m.supported) || models.find((m) => m.supported);
       const voices = runtime.voices || [];
@@ -2494,7 +2496,7 @@
         || voices.find((v) => v.supported);
       const activeCloud = (aiSt.providers || []).find((p) => p.active && p.name !== 'ollama' && aiSt.working);
 
-      obStep = Math.max(1, Math.min(5, startStep || 1));
+      obStep = Math.max(1, Math.min(6, startStep || 1));
       obNavDir = 'fade';
       obState = {
         userName: runtime.user_name || '',
@@ -2542,7 +2544,7 @@
       const dotsEl = document.getElementById('obDots');
       const stage = document.getElementById('obStage');
       backBtn.style.visibility = obStep > 1 ? 'visible' : 'hidden';
-      dotsEl.innerHTML = [1, 2, 3, 4, 5].map((i) =>
+      dotsEl.innerHTML = [1, 2, 3, 4, 5, 6].map((i) =>
         `<span class="ob-dot ${i === obStep ? 'active' : (i < obStep ? 'done' : '')}"></span>`
       ).join('');
 
@@ -2998,6 +3000,151 @@
           renderOnboardingStep();
         };
 
+      } else if (obStep === 5) {
+        const mp = cachedMacPerms || {
+          accessibility: false,
+          screen_recording: false,
+          microphone: false,
+          automation: false,
+          files_access: false
+        };
+        const obPerms = [
+          {
+            kind: 'accessibility',
+            ok: !!mp.accessibility,
+            title: 'Accessibility',
+            desc: 'Cursor, clicks, scrolling, and live dictation.'
+          },
+          {
+            kind: 'screen_recording',
+            ok: !!mp.screen_recording,
+            title: 'Screen Recording',
+            desc: 'Read visible text and buttons on your screen.'
+          },
+          {
+            kind: 'microphone',
+            ok: !!mp.microphone,
+            title: 'Microphone',
+            desc: 'Listen when you open the voice orb (⌥ Space).'
+          },
+          {
+            kind: 'automation',
+            ok: !!mp.automation,
+            title: 'App & Browser Automation',
+            desc: 'Browser tabs, Finder, Calendar, Reminders, Notes & Mail.'
+          },
+          {
+            kind: 'files_access',
+            ok: !!mp.files_access,
+            title: 'Files & Bin Access',
+            desc: 'Organise folders and recover items via macOS Bin.'
+          }
+        ];
+        const grantedCount = obPerms.filter((p) => p.ok).length;
+        const footMsg = (cnt) => cnt === obPerms.length
+          ? 'All 5 permissions ready.'
+          : `${cnt} of ${obPerms.length} granted · click any circle to allow.`;
+
+        stage.innerHTML = `
+          <div class="ob-pane ${animCls}">
+            <div class="ob-step-head">
+              <h2>Allow macOS permissions</h2>
+              <p>Grant what you want Freewill to handle on your Mac. You can change these anytime in Settings.</p>
+            </div>
+            <div class="ob-scroll-mid">
+              ${obPerms.map((p) => `
+                <div class="voice-card ${p.ok ? 'selected' : ''}" data-ob-perm-card="${escapeHtml(p.kind)}" style="cursor:${p.ok ? 'default' : 'pointer'}">
+                  <div class="panel-row">
+                    <span style="display:flex;align-items:center;gap:10px;min-width:0">
+                      <button type="button" class="status-dot check-btn ${p.ok ? 'ok' : ''}" data-ob-perm-dot="${escapeHtml(p.kind)}" aria-pressed="${p.ok ? 'true' : 'false'}" title="${p.ok ? escapeHtml(p.title) + ' granted' : 'Click to grant ' + escapeHtml(p.title)}">${p.ok ? CHECK_SVG : GHOST_CHECK_SVG}</button>
+                      <span class="panel-title">${escapeHtml(p.title)}</span>
+                    </span>
+                    <span data-ob-perm-badge="${escapeHtml(p.kind)}" class="${p.ok ? 'status-pill ok' : 'tag'}" style="${p.ok ? '' : 'color:var(--muted)'}">${p.ok ? 'Granted' : 'Allow'}</span>
+                  </div>
+                  <div class="voice-meta" style="margin-left:34px;margin-bottom:0">${escapeHtml(p.desc)}</div>
+                </div>
+              `).join('')}
+            </div>
+            <div class="ob-foot">
+              <span id="obPermFootText" style="font-size:12px;color:var(--muted)">${escapeHtml(footMsg(grantedCount))}</span>
+              <button id="obNext5" class="ob-circle-btn" type="button" aria-label="Next">${ARROW_RIGHT_SVG}</button>
+            </div>
+          </div>`;
+
+        // Smooth in-place checkmark sync without rebuilding the list
+        const syncPermCards = (next) => {
+          if (!next) return;
+          cachedMacPerms = next;
+          let cnt = 0;
+          obPerms.forEach((p) => {
+            const ok = !!next[p.kind];
+            if (ok) cnt += 1;
+            const card = stage.querySelector(`[data-ob-perm-card="${CSS.escape(p.kind)}"]`);
+            const dot = stage.querySelector(`[data-ob-perm-dot="${CSS.escape(p.kind)}"]`);
+            const badge = stage.querySelector(`[data-ob-perm-badge="${CSS.escape(p.kind)}"]`);
+            if (card) {
+              card.classList.toggle('selected', ok);
+              card.style.cursor = ok ? 'default' : 'pointer';
+            }
+            if (dot) {
+              dot.classList.remove('busy');
+              dot.classList.toggle('ok', ok);
+              dot.setAttribute('aria-pressed', ok ? 'true' : 'false');
+              dot.innerHTML = ok ? CHECK_SVG : GHOST_CHECK_SVG;
+              dot.disabled = false;
+            }
+            if (badge) {
+              badge.className = ok ? 'status-pill ok' : 'tag';
+              badge.style.color = ok ? '' : 'var(--muted)';
+              badge.textContent = ok ? 'Granted' : 'Allow';
+            }
+          });
+          const ft = document.getElementById('obPermFootText');
+          if (ft) ft.textContent = footMsg(cnt);
+        };
+
+        const refreshObPerms = async () => {
+          if (obStep !== 5 || !document.body.classList.contains('onboarding-standalone')) {
+            stopObPoll();
+            return;
+          }
+          const next = await fetch('/api/permissions/mac').then((r) => r.json()).catch(() => null);
+          if (next) syncPermCards(next);
+        };
+
+        stage.querySelectorAll('[data-ob-perm-card]').forEach((card) => {
+          card.onclick = async () => {
+            const kind = card.dataset.obPermCard;
+            if (cachedMacPerms && cachedMacPerms[kind]) return;
+            const dot = card.querySelector('[data-ob-perm-dot]');
+            if (dot) {
+              dot.disabled = true;
+              dot.classList.add('busy');
+              dot.innerHTML = SPIN_SVG;
+            }
+            const next = await fetch('/api/permissions/mac/grant', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ kind })
+            }).then((r) => r.json()).catch(() => null);
+            if (next && typeof next.accessibility === 'boolean') {
+              syncPermCards(next);
+            } else {
+              setTimeout(refreshObPerms, 800);
+            }
+          };
+        });
+
+        refreshObPerms();
+        obPollTimer = setInterval(refreshObPerms, 1200);
+
+        document.getElementById('obNext5').onclick = () => {
+          stopObPoll();
+          obNavDir = 'fwd';
+          obStep = 6;
+          renderOnboardingStep();
+        };
+
       } else {
         const mon = obState.monitorName || monitorName();
         stage.innerHTML = `
@@ -3037,7 +3184,7 @@
 
         const pollDownloads = async () => {
           const box = document.getElementById('obDownloadsBox');
-          if (!box || !document.body.classList.contains('onboarding-standalone') || obStep !== 5) { stopObPoll(); return; }
+          if (!box || !document.body.classList.contains('onboarding-standalone') || obStep !== 6) { stopObPoll(); return; }
           const [offP, vcP] = await Promise.all([
             fetch('/api/offline-models/progress').then((r) => r.json()).catch(() => ({ state: 'idle' })),
             fetch('/api/onboarding/progress').then((r) => r.json()).catch(() => ({ state: 'idle' }))
@@ -3516,7 +3663,7 @@
     }
 
     window.handleAppHash = (h) => {
-      const obm = /^#onboarding(?:-([1-5]))?$/.exec(h || '');
+      const obm = /^#onboarding(?:-([1-6]))?$/.exec(h || '');
       if (obm) { openOnboardingFlow(obm[1] ? Number(obm[1]) : 1); return; }
       if (h === '#agents') { openAgentsModal(); return; }
       if (h === '#library') { openLibraryModal('memory'); return; }
