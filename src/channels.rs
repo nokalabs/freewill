@@ -1340,10 +1340,12 @@ pub fn build_router(state: AppState) -> Router {
                     }
                 }
                 let bin = crate::tools::mac_ui_bin();
-                let arg = if req.kind == "screen_recording" {
-                    "prompt-screen-recording"
-                } else {
-                    "prompt-accessibility"
+                let arg = match req.kind.as_str() {
+                    "screen_recording" => "prompt-screen-recording",
+                    "microphone" => "prompt-microphone",
+                    "automation" => "prompt-automation",
+                    "files_access" => "prompt-files-access",
+                    _ => "prompt-accessibility",
                 };
                 let res = tokio::task::spawn_blocking(move || {
                     Command::new(bin)

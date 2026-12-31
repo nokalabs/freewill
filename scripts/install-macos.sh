@@ -26,7 +26,7 @@ cp -f "$HOME/.cargo/bin/freewill" "$APP_DIR/MacOS/freewill-daemon"
 # Also keep CLI helper for headless terminal usage
 echo "==> Compiling CLI fallback helper (~/.cargo/bin/freewill-mac-ui)..."
 swiftc -O "$ROOT/macos/FreewillMacUI.swift" \
-  -framework AppKit -framework ApplicationServices -framework Vision -framework CoreGraphics \
+  -framework AppKit -framework ApplicationServices -framework AVFoundation -framework Vision -framework CoreGraphics \
   -o "$HOME/.cargo/bin/freewill-mac-ui"
 
 cat > "$APP_DIR/Info.plist" <<'PLIST'
@@ -53,9 +53,21 @@ cat > "$APP_DIR/Info.plist" <<'PLIST'
   <key>LSUIElement</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Freewill uses microphone input only while you have the live voice orb open.</string>
+  <string>Freewill uses the microphone only while you have the live voice orb open.</string>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>Freewill uses screen vision so Monitor can see what is on your screen when you ask.</string>
+  <string>Freewill reads your screen only when you ask it to see or click something for you.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Freewill controls your browser tabs, Finder windows, Notes, Reminders, Calendar, and Music when you ask.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Freewill organises files on your Desktop when you ask.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Freewill reads and organises files in your Documents folder when you ask.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Freewill sorts and organises files in your Downloads folder when you ask.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Freewill checks your Calendar schedule when you ask.</string>
+  <key>NSRemindersFullAccessUsageDescription</key>
+  <string>Freewill lists and adds Reminders when you ask.</string>
 </dict>
 </plist>
 PLIST
@@ -67,7 +79,7 @@ iconutil -c icns "$ICONSET" -o "$APP_DIR/Resources/AppIcon.icns"
 
 echo "==> Compiling single unified macOS app ($APP_PATH/Contents/MacOS/freewill)..."
 swiftc -O "$ROOT/macos/FreewillMenuBar.swift" "$ROOT/macos/NativeScreenBridge.swift" \
-  -framework AppKit -framework WebKit -framework Carbon -framework Network \
+  -framework AppKit -framework WebKit -framework Carbon -framework Network -framework AVFoundation \
   -framework ApplicationServices -framework ScreenCaptureKit -framework Vision -framework CoreGraphics \
   -o "$APP_DIR/MacOS/freewill"
 

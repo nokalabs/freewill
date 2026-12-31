@@ -2,12 +2,12 @@
 name = "freewill"
 version = "0.1.0-beta.1"
 edition = "2021"
-description = "Open-source desktop AI that sees your screen and controls your Mac by voice, chat, phone, or Telegram."
+description = "Talk to your Mac and AI clicks, types, writes and organises files for you. Voice-controlled computer-use agent and personal AI assistant for macOS."
 license = "MIT"
 readme = "README.md"
 homepage = "https://github.com/nokalabs/freewill"
 repository = "https://github.com/nokalabs/freewill"
-keywords = ["ai", "agent", "voice", "macos", "assistant"]
+keywords = ["computer-use", "ai-agent", "voice-control", "macos", "ollama"]
 categories = ["command-line-utilities", "web-programming"]
 
 [dependencies]

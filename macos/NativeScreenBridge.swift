@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import AVFoundation
 import CoreGraphics
 import Foundation
 import Network
@@ -64,29 +65,16 @@ final class NativeScreenBridge {
             replyData(status, ct, text.data(using: .utf8) ?? Data())
         }
         if path == "/status" {
-            let ax = isAccessibilityTrusted(prompt: false)
-            let sr = CGPreflightScreenCaptureAccess()
-            reply("200 OK", "application/json", "{\"accessibility\":\(ax ? "true" : "false"),\"screen_recording\":\(sr ? "true" : "false")}")
+            let payload = currentPermissionsPayload()
+            reply("200 OK", "application/json", jsonEncode(payload))
             return
         }
 
         if path == "/grant" && method == "POST" {
             let obj = (try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]) ?? [:]
             let kind = (obj["kind"] as? String) ?? "accessibility"
-            DispatchQueue.main.async {
-                if kind == "screen_recording" {
-                    let ok = CGRequestScreenCaptureAccess()
-                    if !ok, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                        NSWorkspace.shared.open(url)
-                    }
-                    reply("200 OK", "application/json", "{\"screen_recording\":\(ok ? "true" : "false")}")
-                } else {
-                    let ok = self.isAccessibilityTrusted(prompt: true)
-                    if !ok, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                        NSWorkspace.shared.open(url)
-                    }
-                    reply("200 OK", "application/json", "{\"accessibility\":\(ok ? "true" : "false")}")
-                }
+            requestMacPermission(kind: kind) { payload in
+                reply("200 OK", "application/json", self.jsonEncode(payload))
             }
             return
         }
@@ -152,6 +140,122 @@ final class NativeScreenBridge {
     private func isAccessibilityTrusted(prompt: Bool) -> Bool {
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
         return AXIsProcessTrustedWithOptions(opts)
+    }
+
+    private func checkMicrophonePermission() -> (granted: Bool, state: String) {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            return (true, "granted")
+        case .notDetermined:
+            return (false, "prompt")
+        case .denied, .restricted:
+            return (false, "denied")
+        @unknown default:
+            return (false, "prompt")
+        }
+    }
+
+    /// Checks or prompts AppleEvents Automation permission (`com.apple.finder` is always running).
+    /// Must NOT be called on the main thread when `prompt == true`.
+    private func checkAutomationPermission(prompt: Bool) -> (granted: Bool, state: String) {
+        let bundleID = "com.apple.finder"
+        guard let data = bundleID.data(using: .utf8) else { return (false, "prompt") }
+        var targetDesc = AEDesc()
+        let createErr = data.withUnsafeBytes { rawBuf -> OSErr in
+            guard let base = rawBuf.baseAddress else { return -50 }
+            return AECreateDesc(DescType(typeApplicationBundleID), base, data.count, &targetDesc)
+        }
+        guard createErr == noErr else { return (false, "prompt") }
+        defer { AEDisposeDesc(&targetDesc) }
+        let status = AEDeterminePermissionToAutomateTarget(
+            &targetDesc,
+            AEEventClass(typeWildCard),
+            AEEventID(typeWildCard),
+            prompt
+        )
+        switch status {
+        case noErr:
+            return (true, "granted")
+        case OSStatus(errAEEventWouldRequireUserConsent):
+            return (false, "prompt")
+        default:
+            return (false, "denied")
+        }
+    }
+
+    /// Checks whether Freewill has Full Disk / Bin (`~/.Trash`) & protected user folder access.
+    private func checkFilesAndBinAccess() -> Bool {
+        let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+        if (try? FileManager.default.contentsOfDirectory(atPath: trash.path)) != nil {
+            return true
+        }
+        return false
+    }
+
+    private func currentPermissionsPayload() -> [String: Any] {
+        let ax = isAccessibilityTrusted(prompt: false)
+        let sr = CGPreflightScreenCaptureAccess()
+        let mic = checkMicrophonePermission()
+        let autoPerm = checkAutomationPermission(prompt: false)
+        let files = checkFilesAndBinAccess()
+        return [
+            "accessibility": ax,
+            "screen_recording": sr,
+            "microphone": mic.granted,
+            "microphone_state": mic.state,
+            "automation": autoPerm.granted,
+            "automation_state": autoPerm.state,
+            "files_access": files
+        ]
+    }
+
+    private func openPrivacyPane(_ anchor: String) {
+        DispatchQueue.main.async {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    private func requestMacPermission(kind: String, completion: @escaping ([String: Any]) -> Void) {
+        switch kind {
+        case "screen_recording":
+            DispatchQueue.main.async {
+                let ok = CGRequestScreenCaptureAccess()
+                if !ok { self.openPrivacyPane("Privacy_ScreenCapture") }
+                self.queue.async { completion(self.currentPermissionsPayload()) }
+            }
+        case "microphone":
+            let st = AVCaptureDevice.authorizationStatus(for: .audio)
+            if st == .notDetermined {
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    if !granted { self.openPrivacyPane("Privacy_Microphone") }
+                    self.queue.async { completion(self.currentPermissionsPayload()) }
+                }
+            } else {
+                if st != .authorized { openPrivacyPane("Privacy_Microphone") }
+                completion(currentPermissionsPayload())
+            }
+        case "automation":
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = self.checkAutomationPermission(prompt: true)
+                if !res.granted {
+                    self.openPrivacyPane("Privacy_Automation")
+                }
+                completion(self.currentPermissionsPayload())
+            }
+        case "files_access":
+            if !checkFilesAndBinAccess() {
+                openPrivacyPane("Privacy_AllFiles")
+            }
+            completion(currentPermissionsPayload())
+        default:
+            DispatchQueue.main.async {
+                let ok = self.isAccessibilityTrusted(prompt: true)
+                if !ok { self.openPrivacyPane("Privacy_Accessibility") }
+                self.queue.async { completion(self.currentPermissionsPayload()) }
+            }
+        }
     }
 
     private func glideCursor(to target: CGPoint, steps: Int = 6, durationUs: useconds_t = 36_000) {

@@ -3019,10 +3019,10 @@
                 </div>
               </div>
               <div class="ob-links">
-                <span>Freewill · v0.1.0-beta.1 · NokaLabs</span>
+                <span>Freewill · v${escapeHtml((cachedUpdateState && cachedUpdateState.current_version) || '0.1.0-beta.1')} · NokaLabs</span>
                 <span class="ob-link-group">
-                  <a class="ob-icon-link" href="https://github.com/nokalabs/freewill" target="_blank" rel="noopener">${GITHUB_SVG} GitHub</a>
-                  <a class="ob-icon-link" href="https://github.com/sponsors/mgks" target="_blank" rel="noopener">${HEART_SVG} Support</a>
+                  <a class="ob-icon-link" href="https://github.com/nokalabs/freewill" target="_blank" rel="noopener" title="Freewill on GitHub">${GITHUB_SVG} GitHub</a>
+                  <a class="ob-icon-link" href="https://github.com/sponsors/mgks" target="_blank" rel="noopener" title="Sponsor @mgks on GitHub">${HEART_SVG} Sponsor</a>
                 </span>
               </div>
             </div>
@@ -3576,12 +3576,13 @@
       if (activeStTab === 'general') {
         const upd = cachedUpdateState || { current_version: '0.1.0-beta.1', available: false, status: 'idle', detail: '' };
         const updBusy = upd.status === 'downloading' || upd.status === 'installing' || upd.status === 'restarting';
+        const curVer = upd.current_version || '0.1.0-beta.1';
         const updBlockHtml = `
           <div class="panel-block" style="font-size:12.5px">
             <div class="panel-row">
               <div>
                 <div class="panel-title">Software Update</div>
-                <div style="margin-top:4px">${escapeHtml(upd.detail || ('Current version: v' + (upd.current_version || '0.1.0-beta.1')))}</div>
+                <div style="margin-top:4px">${escapeHtml(upd.detail || ('Current version: v' + curVer))}</div>
               </div>
               <span style="display:flex;gap:6px;flex-shrink:0">
                 ${upd.available && !updBusy ? `<button id="genInstallUpdBtn" class="flat-btn light" type="button">Download &amp; Update</button>` : ''}
@@ -3589,6 +3590,13 @@
               </span>
             </div>
             ${updBusy ? `<div class="progress-track"><div class="progress-fill" style="width:${Number(upd.percent) || 8}%"></div></div>` : ''}
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.06)">
+              <span style="font-size:12px;color:var(--muted)">Freewill · v${escapeHtml(curVer)} · NokaLabs</span>
+              <span class="ob-link-group">
+                <a class="ob-icon-link" href="https://github.com/nokalabs/freewill" target="_blank" rel="noopener" title="View Freewill repository on GitHub" aria-label="Freewill GitHub repository">${GITHUB_SVG} GitHub</a>
+                <a class="ob-icon-link" href="https://github.com/sponsors/mgks" target="_blank" rel="noopener" title="Sponsor @mgks on GitHub" aria-label="Sponsor mgks on GitHub">${HEART_SVG} Sponsor</a>
+              </span>
+            </div>
           </div>`;
         stBody.innerHTML = `
           <div class="panel-block">
@@ -4483,54 +4491,92 @@
     /* ---------------- Settings: Permissions (instant render from cache + background refresh) ---------------- */
     async function renderPermissionsTab(bgRefresh = true) {
       const autoOn = !!runtime.auto_allow;
-      const macPerms = cachedMacPerms || { accessibility: false, screen_recording: false };
+      const macPerms = cachedMacPerms || {
+        accessibility: false,
+        screen_recording: false,
+        microphone: false,
+        automation: false,
+        files_access: false
+      };
       if (bgRefresh) {
         fetch('/api/permissions/mac').then((r) => r.json()).then((next) => {
-          const changed = next.accessibility !== macPerms.accessibility || next.screen_recording !== macPerms.screen_recording;
+          const changed = JSON.stringify(next) !== JSON.stringify(macPerms);
           cachedMacPerms = next;
           if (changed && stModal.open && activeStTab === 'permissions') renderPermissionsTab(false);
         }).catch(() => {});
       }
-      const axOk = !!macPerms.accessibility;
-      const srOk = !!macPerms.screen_recording;
+      const permRows = [
+        {
+          kind: 'accessibility',
+          ok: !!macPerms.accessibility,
+          title: 'Accessibility (Cursor, Clicks & Live Dictation)',
+          desc: 'Moves the cursor, clicks, scrolls, presses shortcuts, and edits text directly inside focused input fields.',
+          btnLabel: 'Grant'
+        },
+        {
+          kind: 'screen_recording',
+          ok: !!macPerms.screen_recording,
+          title: 'Screen Recording (Screen Vision)',
+          desc: 'Reads visible text, buttons, and coordinates on your screen only when a task needs to see.',
+          btnLabel: 'Grant'
+        },
+        {
+          kind: 'microphone',
+          ok: !!macPerms.microphone,
+          title: 'Microphone (Voice Orb & Spoken Approvals)',
+          desc: 'Listens only while you have the live voice orb open (⌥ Space). Never active in the background.',
+          btnLabel: macPerms.microphone_state === 'denied' ? 'Open Settings' : 'Grant'
+        },
+        {
+          kind: 'automation',
+          ok: !!macPerms.automation,
+          title: 'App & Browser Automation (AppleEvents)',
+          desc: 'Switches tabs in your default browser, opens Finder previews for scripts, and reads Calendar, Reminders, Notes, and Music.',
+          btnLabel: macPerms.automation_state === 'denied' ? 'Open Settings' : 'Grant'
+        },
+        {
+          kind: 'files_access',
+          ok: !!macPerms.files_access,
+          title: 'Files, Folders & Bin Access (Full Disk Access)',
+          desc: 'Sorts Desktop, Documents, and Downloads directly, and moves or restores confirmed items via the macOS Bin.',
+          btnLabel: 'Open Settings'
+        }
+      ];
+
       stBody.innerHTML = `
         <div class="panel-block">
           <div class="setting-row">
             <div class="setting-text">Allow actions without asking
-              <small>Shell commands, file edits, cursor moves and clicks run straight away. Passwords, 2FA and CAPTCHAs always wait for you.</small>
+              <small>Commands, file moves, cursor clicks, and scripts run straight away. Permanent deletion is still blocked at system level, and passwords, 2FA, and CAPTCHAs always wait for you.</small>
             </div>
             <input id="permAuto" class="toggle" type="checkbox" role="switch" aria-label="Allow actions without asking" ${autoOn ? 'checked' : ''} />
           </div>
         </div>
         <div class="panel-block">
-          <div class="setting-row">
-            <span style="display:flex;align-items:center;gap:10px">
-              <span class="status-dot ${axOk ? 'ok' : ''}">${axOk ? CHECK_SVG : ''}</span>
-              <div class="setting-text">macOS Accessibility (Cursor, Click, Scroll &amp; Typing)
-                <small>Required so Monitor can move the cursor, reveal your hidden Dock, click, drag, scroll, and live-type in any app.</small>
-              </div>
-            </span>
-            ${axOk
-              ? `<span class="status-pill ok">Granted</span>`
-              : `<button id="grantAxBtn" class="flat-btn light" type="button">Grant</button>`}
+          <div class="panel-row" style="margin-bottom:10px">
+            <span class="panel-title">macOS System Permissions</span>
+            <button id="refreshPermsBtn" class="flat-btn" type="button" style="height:26px;padding:0 9px;font-size:11.5px">Refresh</button>
           </div>
-          <div class="setting-row" style="margin-top:12px">
-            <span style="display:flex;align-items:center;gap:10px">
-              <span class="status-dot ${srOk ? 'ok' : ''}">${srOk ? CHECK_SVG : ''}</span>
-              <div class="setting-text">macOS Screen Recording (Live Screen Vision)
-                <small>Lets Monitor read visible text, links, and coordinates on your screen.</small>
-              </div>
-            </span>
-            ${srOk
-              ? `<span class="status-pill ok">Granted</span>`
-              : `<button id="grantSrBtn" class="flat-btn light" type="button">Grant</button>`}
-          </div>
+          ${permRows.map((p, idx) => `
+            <div class="setting-row" style="${idx > 0 ? 'margin-top:12px' : ''}">
+              <span style="display:flex;align-items:center;gap:10px;min-width:0">
+                <span class="status-dot ${p.ok ? 'ok' : ''}">${p.ok ? CHECK_SVG : ''}</span>
+                <div class="setting-text">${escapeHtml(p.title)}
+                  <small>${escapeHtml(p.desc)}</small>
+                </div>
+              </span>
+              ${p.ok
+                ? `<span class="status-pill ok" style="flex-shrink:0">Granted</span>`
+                : `<button class="flat-btn light" style="flex-shrink:0" type="button" data-grant-perm="${escapeHtml(p.kind)}">${escapeHtml(p.btnLabel)}</button>`}
+            </div>
+          `).join('')}
         </div>
         <div class="panel-block">
-          <div class="setting-text">Hands-free voice &amp; vocal permissions
-            <small>Press Option + Space anywhere (or click outside while voice is active) to float Monitor into the bottom-right circle. When an action needs approval during voice mode, Monitor asks you out loud—just say "yes" or "no".</small>
+          <div class="setting-text">Grouped approvals &amp; system data guard
+            <small>When "Allow actions without asking" is off, Freewill groups approvals once per conversation (commands, device control, or file edits) and lets you answer "yes" or "no" by voice. Destructive commands (<code>rm</code>, <code>unlink</code>, emptying the Bin, <code>sudo</code>, <code>git reset --hard</code>) are always blocked.</small>
           </div>
         </div>`;
+
       const permToggle = document.getElementById('permAuto');
       permToggle.onchange = async (e) => {
         const enabled = e.target.checked;
@@ -4541,17 +4587,28 @@
           body: JSON.stringify({ enabled })
         });
       };
-      const axBtn = document.getElementById('grantAxBtn');
-      if (axBtn) axBtn.onclick = async () => {
-        await fetch('/api/permissions/mac/grant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'accessibility' }) });
-        setTimeout(() => renderPermissionsTab(), 1500);
-      };
-      const srBtn = document.getElementById('grantSrBtn');
-      if (srBtn) srBtn.onclick = async () => {
-        await fetch('/api/permissions/mac/grant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'screen_recording' }) });
-        setTimeout(() => renderPermissionsTab(), 1500);
-      };
+      const refBtn = document.getElementById('refreshPermsBtn');
+      if (refBtn) refBtn.onclick = () => renderPermissionsTab(true);
+      stBody.querySelectorAll('[data-grant-perm]').forEach((btn) => {
+        btn.onclick = async () => {
+          const kind = btn.dataset.grantPerm;
+          btn.disabled = true;
+          const next = await fetch('/api/permissions/mac/grant', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind })
+          }).then((r) => r.json()).catch(() => null);
+          if (next && typeof next.accessibility === 'boolean') cachedMacPerms = next;
+          setTimeout(() => renderPermissionsTab(true), 900);
+        };
+      });
     }
+
+    window.addEventListener('focus', () => {
+      if (stModal.open && activeStTab === 'permissions') {
+        renderPermissionsTab(true);
+      }
+    });
 
     /* ---------------- Settings: Advanced (Keep Mac Awake, System Prompt & Lazy Tool Directory) ---------------- */
     function renderAdvancedTab() {

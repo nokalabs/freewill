@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import AVFoundation
 import CoreGraphics
 import Foundation
 import Vision
@@ -264,23 +265,37 @@ switch args[1] {
 case "status":
     let ax = isAccessibilityTrusted(prompt: false)
     let sr = CGPreflightScreenCaptureAccess()
-    print("{\"accessibility\":\(ax ? "true" : "false"),\"screen_recording\":\(sr ? "true" : "false")}")
+    let mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+    let files = ((try? FileManager.default.contentsOfDirectory(atPath: trash.path)) != nil)
+    print("{\"accessibility\":\(ax ? "true" : "false"),\"screen_recording\":\(sr ? "true" : "false"),\"microphone\":\(mic ? "true" : "false"),\"automation\":false,\"files_access\":\(files ? "true" : "false")}")
 case "prompt-accessibility":
     let ok = isAccessibilityTrusted(prompt: true)
-    if !ok {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+    if !ok, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+        NSWorkspace.shared.open(url)
     }
     print("{\"accessibility\":\(ok ? "true" : "false")}")
 case "prompt-screen-recording":
     let ok = CGRequestScreenCaptureAccess()
-    if !ok {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
+    if !ok, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+        NSWorkspace.shared.open(url)
     }
     print("{\"screen_recording\":\(ok ? "true" : "false")}")
+case "prompt-microphone":
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+        NSWorkspace.shared.open(url)
+    }
+    print("{\"ok\":true}")
+case "prompt-automation":
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+        NSWorkspace.shared.open(url)
+    }
+    print("{\"ok\":true}")
+case "prompt-files-access":
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+        NSWorkspace.shared.open(url)
+    }
+    print("{\"ok\":true}")
 case "screen-elements":
     runScreenOCR()
 case "move", "hover":

@@ -22,7 +22,7 @@ final class FloatingWavePanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
     private var statusItem: NSStatusItem!
     private var hudPanel: FloatingWavePanel!
     private var hudWebView: WKWebView!
@@ -381,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             let web = WKWebView(frame: win.contentView!.bounds, configuration: makeWebConfig())
             web.autoresizingMask = [.width, .height]
             web.uiDelegate = self
+            web.navigationDelegate = self
             web.setValue(false, forKey: "drawsBackground")
             win.contentView = web
 
@@ -478,6 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             let web = WKWebView(frame: win.contentView!.bounds, configuration: makeWebConfig())
             web.autoresizingMask = [.width, .height]
             web.uiDelegate = self
+            web.navigationDelegate = self
             web.setValue(false, forKey: "drawsBackground")
             win.contentView = web
 
@@ -569,6 +571,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             if isDaemonHealthy() { break }
             Thread.sleep(forTimeInterval: 0.06)
         }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if let url = navigationAction.request.url,
+           let host = url.host,
+           host != "127.0.0.1" && host != "localhost",
+           (url.scheme == "https" || url.scheme == "http") {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     func webView(
