@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Talk to your Mac and AI clicks, types, writes and handles your Mac for you.</strong><br />
-  Freewill is a voice-controlled computer-use agent and personal AI assistant for macOS. Run it offline with Ollama and local speech models, or connect Claude, OpenAI, Gemini, OpenRouter and 430+ cloud providers, and reach your Mac from your phone or Telegram.
+  Freewill is a voice-controlled computer-use agent and personal AI assistant for macOS. Run it offline with Ollama and local speech models, connect Claude, OpenAI, Gemini, OpenRouter, 430+ cloud providers or any MCP server, and reach your Mac from your phone or Telegram.
 </p>
 
 <p align="center">
@@ -68,17 +68,17 @@ Builds are signed with a persistent local certificate (`~/.freewill/signing`), s
 - **Quiet while acting** — clicks, scrolls, and typing run silently without narrating steps; Freewill speaks only when answering you or asking a question.
 - **Full native input** — combines ScreenCaptureKit and Apple Vision text recognition with smooth cursor movement (including revealing a hidden Dock or hover menus), clicks, double-clicks, right-clicks, dragging, scrolling, typing, and shortcuts across any app or website.
 
-## Specialist skills
+## Specialised skills
 
-Instead of cramming every instruction into every turn, Freewill loads dedicated task skills only when needed and unloads them once finished. Older tool dumps and turns compact automatically into a rolling summary so even small 4K local models stay fast and accurate.
+Instead of cramming every instruction into every turn, Freewill loads dedicated task skills only when needed and unloads them once finished. Older tool outputs and turns compact automatically into a rolling summary so even small 4K local models stay fast and accurate. Read-only checks stay quick in the background; whenever Freewill creates, edits, or moves something, it brings the app or Finder window to the front so you see it happen live.
 
 | Skill | What it handles |
 | --- | --- |
 | **Dictation** | Finds the right chat or email thread, focuses the reply box, cleans up spoken filler, polishes grammar, and inserts text while keeping your clipboard intact. Rewrites any section (start, middle, end, or selection) and never hits Send unless you say so. |
 | **Browser** | Detects and uses your default macOS browser first (Safari, Arc, Brave, Chrome, Firefox, Zen, Edge, Orion, Vivaldi) for search, URLs, tab switching, in-page find, and visual clicking. |
-| **Schedule** | Native API-level control of macOS **Calendar**, **Reminders**, **Apple Notes**, and system notification alerts without clicking through app windows. |
-| **Mail** | Native API-level control of **Apple Mail** to check unread mail, search, read plain text, mark read, open reviewable drafts, and send only after explicit confirmation. |
-| **Files** | Headless file listing, sorting, moving, renaming, and copying without opening Finder, backed by an instant undo ledger. |
+| **Schedule** | Native API-level control of macOS **Calendar**, **Reminders**, **Apple Notes**, and notification alerts — reads quietly and brings the app to the front when adding or updating events, reminders, or notes. |
+| **Mail** | Native API-level control of **Apple Mail** to check unread mail, search, read plain text, mark read, open reviewable drafts in front of you, and send only after explicit confirmation. |
+| **Files** | Fast local listing, sorting, moving, renaming, and copying with live Finder visibility on changes and an instant undo ledger. |
 | **Sandbox** | Builds and runs temporary Python, Node, or shell scripts inside `~/.freewill/sandbox/` for bulk folder jobs, opens the folder in Finder at the front of the screen, repeats the plan back before running, and supports one-step rollback. |
 
 ## Models and voices
@@ -99,7 +99,7 @@ Keep a local model, a cloud provider, or several saved configs and switch with o
 - **Parallel background workers** — spins up focused background tasks for code checks, file search, or past-conversation recall while your main chat stays responsive.
 - **Dated memory diary** — saves lasting decisions and preferences as plain dated Markdown entries you can read, edit, or delete anytime.
 - **Schedules and wake mode** — runs recurring jobs and housekeeping with a plain activity log, plus an optional toggle to keep your Mac reachable on AC power while the lid is closed.
-- **MCP servers** — attach any stdio Model Context Protocol server in `~/.freewill/config.toml`:
+- **Connect any MCP server** — attach any stdio Model Context Protocol server (GitHub, Gmail, Linear, Slack, databases, or custom tools) in `~/.freewill/config.toml`:
 
 ```toml
 [[mcp_servers]]
@@ -116,8 +116,8 @@ args = ["-y", "@modelcontextprotocol/server-github"]
 
 ## Coming soon
 
-- **Direct API skills for cloud apps** — native Specialist skills for Gmail, Outlook, Notion, Slack, Linear, and GitHub so everyday workspace tasks run straight through APIs without opening a browser.
-- **Custom Specialist skills** — drop your own lightweight skill playbooks into `~/.freewill/skills/` to teach Freewill your personal workflows.
+- **Direct API skills for cloud apps** — native Specialised skills for Gmail, Outlook, Notion, Slack, Linear, and GitHub so everyday workspace tasks run straight through APIs without opening a browser.
+- **Custom Specialised skills** — drop your own lightweight skill playbooks into `~/.freewill/skills/` to teach Freewill your personal workflows.
 - **Cross-platform support** — native builds for Windows and Linux alongside macOS.
 - **Notarised macOS releases** — Apple Developer ID signed and notarised `.dmg` installers for zero-prompt first launch.
 

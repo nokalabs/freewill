@@ -494,6 +494,9 @@ pub async fn tool_safe_files(
             }
             match fs::create_dir_all(&abs) {
                 Ok(_) => {
+                    if let Some(parent) = abs.parent() {
+                        let _ = Command::new("/usr/bin/open").arg(parent).status();
+                    }
                     let id = safety::record_undo_batch(
                         &format!("mkdir {}", abs.display()),
                         vec![UndoItem {
@@ -542,6 +545,20 @@ pub async fn tool_safe_files(
             let desc = format!("{action} {} item(s)", pairs.len());
             if !check_gate(session_id, PermissionGroup::Files, &desc, false, gate).await {
                 return format!("Denied by permission check: {desc}");
+            }
+
+            // Bring the target folder in Finder to the front so the user watches files update live
+            if let Some((first_src, first_dst)) = pairs.first() {
+                let reveal_dir = if first_dst.is_dir() {
+                    Some(first_dst.as_path())
+                } else {
+                    first_dst.parent().or_else(|| first_src.parent())
+                };
+                if let Some(dir) = reveal_dir {
+                    if dir.exists() {
+                        let _ = Command::new("/usr/bin/open").arg(dir).status();
+                    }
+                }
             }
 
             let mut undo_items = Vec::new();
@@ -655,6 +672,13 @@ pub async fn tool_safe_files(
                 return "Denied by user permission check.".to_string();
             }
 
+            // Bring the folder in Finder to the front so the user sees confirmed items move to Bin live
+            if let Some(parent) = targets.first().and_then(|p| p.parent()) {
+                if parent.exists() {
+                    let _ = Command::new("/usr/bin/open").arg(parent).status();
+                }
+            }
+
             let mut undo_items = Vec::new();
             let mut trashed = 0usize;
             let mut errors = Vec::new();
@@ -684,8 +708,25 @@ pub async fn tool_safe_files(
 
         "undo_last" => {
             let batch_id = args.get("batch_id").and_then(|v| v.as_str());
+            let reveal_dir = safety::recent_undo_batches(10)
+                .into_iter()
+                .find(|b| !b.undone && batch_id.map(|id| b.id == id).unwrap_or(true))
+                .and_then(|b| b.items.first().cloned())
+                .and_then(|it| {
+                    let p = if !it.from_path.is_empty() {
+                        PathBuf::from(it.from_path)
+                    } else {
+                        PathBuf::from(it.to_path)
+                    };
+                    p.parent().map(Path::to_path_buf)
+                });
             match safety::undo_batch(batch_id) {
-                Ok(msg) => msg,
+                Ok(msg) => {
+                    if let Some(dir) = reveal_dir.filter(|d| d.exists()) {
+                        let _ = Command::new("/usr/bin/open").arg(dir).status();
+                    }
+                    msg
+                }
                 Err(e) => format!("Undo error: {e}"),
             }
         }
@@ -995,8 +1036,20 @@ pub async fn tool_sandbox_tool(
             if run_id.is_empty() {
                 return "Error: `run_id` is required for `rollback`.".to_string();
             }
+            let manifest_target = runs_dir
+                .join(format!("{run_id}.json"))
+                .exists()
+                .then(|| fs::read_to_string(runs_dir.join(format!("{run_id}.json"))).ok())
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<SandboxRunManifest>(&raw).ok())
+                .map(|m| PathBuf::from(m.target_dir));
             match safety::rollback_sandbox_run(run_id) {
-                Ok(msg) => msg,
+                Ok(msg) => {
+                    if let Some(dir) = manifest_target.filter(|d| d.is_dir()) {
+                        let _ = Command::new("/usr/bin/open").arg(dir).status();
+                    }
+                    msg
+                }
                 Err(e) => format!("Rollback error: {e}"),
             }
         }
@@ -1208,6 +1261,8 @@ tell application "Calendar"
         end repeat
     end if
     if targetCal is missing value then error "No writable Calendar found."
+    activate
+    view calendar at startD
     tell targetCal
         set newEv to make new event with properties {summary:evTitle, start date:startD, end date:endD, location:evLoc, description:evNotes}
         if alertMins > 0 then
@@ -1264,6 +1319,9 @@ tell application "Calendar"
         if writable of c then
             set matches to (every event of c whose summary is targetTitle)
             if (count of matches) > 0 then
+                activate
+                set evDate to start date of item 1 of matches
+                view calendar at evDate
                 delete item 1 of matches
                 return "Deleted Calendar event \"" & targetTitle & "\" from [" & (name of c) & "]."
             end if
@@ -1388,6 +1446,10 @@ tell application "Reminders"
             end if
         end repeat
     end if
+    activate
+    try
+        show targetList
+    end try
     tell targetList
         if hasDue then
             set dueD to current date
@@ -1442,6 +1504,10 @@ tell application "Reminders"
         set rems to (reminders of l whose completed is false)
         repeat with r in rems
             if (name of r) contains needle then
+                activate
+                try
+                    show l
+                end try
                 set completed of r to true
                 return "Completed Reminder \"" & (name of r) & "\"."
             end if
@@ -1560,7 +1626,11 @@ tell application "Notes"
     try
         if fName is not "" then set targetFolder to folder fName
     end try
-    make new note at targetFolder with properties {name:nTitle, body:("<div><b>" & nTitle & "</b></div><div>" & nBody & "</div>")}
+    set newNote to make new note at targetFolder with properties {name:nTitle, body:("<div><b>" & nTitle & "</b></div><div>" & nBody & "</div>")}
+    activate
+    try
+        show newNote
+    end try
     return "Created Apple Note \"" & nTitle & "\" in [" & (name of targetFolder) & "]."
 end tell
 end run"#;
@@ -1589,6 +1659,10 @@ set extra to item 2 of argv
 tell application "Notes"
     repeat with nt in notes
         if (name of nt) contains needle then
+            activate
+            try
+                show nt
+            end try
             set body of nt to (body of nt) & "<div>" & extra & "</div>"
             return "Appended text to Apple Note \"" & (name of nt) & "\"."
         end if
@@ -1841,6 +1915,7 @@ tell application "Mail"
         end if
     end tell
     if doSend then
+        activate
         send msg
         return "Sent email to " & toAddr & " with subject \"" & subj & "\"."
     else
@@ -1877,14 +1952,14 @@ end run"#;
 pub fn def_use_skill() -> Value {
     json!({
         "name": "use_skill",
-        "description": "Activate an on-demand Specialist Skill (`dictation`, `browser`, `files`, `sandbox`, `schedule`, or `mail`). Loads ONLY that skill's playbook and specialised tools (replacing any prior skill) so context stays lean and accurate.",
+        "description": "Activate an on-demand Specialised Skill (`dictation`, `browser`, `files`, `sandbox`, `schedule`, or `mail`). Loads ONLY that skill's playbook and specialised tools (replacing any prior skill) so context stays lean and accurate.",
         "parameters": {
             "type": "object",
             "properties": {
                 "skill": {
                     "type": "string",
                     "enum": ["dictation", "browser", "files", "sandbox", "schedule", "mail"],
-                    "description": "Specialist Skill to activate"
+                    "description": "Specialised Skill to activate"
                 }
             },
             "required": ["skill"]
@@ -1895,7 +1970,7 @@ pub fn def_use_skill() -> Value {
 pub fn def_exit_skill() -> Value {
     json!({
         "name": "exit_skill",
-        "description": "Exit the currently active Specialist Skill and unload its playbook & specialised tools from active memory.",
+        "description": "Exit the currently active Specialised Skill and unload its playbook & specialised tools from active memory.",
         "parameters": { "type": "object", "properties": {} }
     })
 }

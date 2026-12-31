@@ -102,7 +102,7 @@ impl SpecialistSkill {
     pub fn playbook(self) -> &'static str {
         match self {
             Self::Dictation => "\
-[ACTIVE SPECIALIST SKILL: DICTATION & LIVE WRITING (`dictation`)]
+[ACTIVE SPECIALISED SKILL: DICTATION & LIVE WRITING (`dictation`)]
 Goal: Seamless writing, chat/email reply targeting, grammar polish, and surgical in-field editing. Conversation is secondary—the crafted text inside the user's input box is priority #1.
 1. Locate & focus the right input box:
    - First call `mac_dictate` (`action: \"inspect_field\"`) to check whether a text input is already focused and what text is inside it.
@@ -116,7 +116,7 @@ Goal: Seamless writing, chat/email reply targeting, grammar polish, and surgical
 3. Never auto-send: NEVER press Enter/Send to transmit an email or chat message unless the user explicitly commands \"send it\" / \"hit send\". Call `exit_skill` once the user moves on from writing.",
 
             Self::Browser => "\
-[ACTIVE SPECIALIST SKILL: BROWSER NAVIGATION (`browser`)]
+[ACTIVE SPECIALISED SKILL: BROWSER NAVIGATION (`browser`)]
 Goal: Fast, spotless web searching, tab navigation, and visual interaction in whichever browser the user actually uses (default browser first).
 1. Respect the user's browser:
    - Call `mac_browser` (`action: \"status\"`) first—it automatically detects the user's macOS default browser (Safari, Arc, Brave, Chrome, Firefox, Zen, Edge, etc.) and any currently open browser tab/URL. Never hardcode Chrome if another browser is default, unless the user explicitly names a specific browser.
@@ -127,10 +127,10 @@ Goal: Fast, spotless web searching, tab navigation, and visual interaction in wh
    - Click via `mac_screen_act`, scroll smoothly (`dy: -420`) when content is below the fold, and re-check `mac_screen_see` if a modal/dropdown opens. Pause and ask the user for passwords, 2FA, or CAPTCHAs. Call `exit_skill` when browsing finishes.",
 
             Self::Files => "\
-[ACTIVE SPECIALIST SKILL: HEADLESS SAFE FILES (`files`)]
-Goal: Instant headless file browsing, moving, renaming, copying, and sorting—with zero permanent data loss.
-1. Work headlessly without opening Finder (unless asked or confirming a bulk visual change):
-   - Use `safe_files` (`list`, `stats`, `mkdir`, `move`, `rename`, `copy`) and `search_files` to inspect and organise directories directly in milliseconds.
+[ACTIVE SPECIALISED SKILL: SAFE FILES (`files`)]
+Goal: Instant file browsing, moving, renaming, copying, and sorting—with zero permanent data loss and live Finder visibility on changes.
+1. Fast reads in the background, visible changes in Finder:
+   - Use `safe_files` (`list`, `stats`, `mkdir`, `move`, `rename`, `copy`) and `search_files`. Read-only listings run silently in milliseconds; whenever files are moved, renamed, copied, binned, or undone, Freewill brings the target folder to the front in Finder so the user watches the changes live.
 2. Strict zero-permanent-deletion law (enforced by Freewill System Guard):
    - NEVER run `rm`, `unlink`, or permanent delete commands—they are blocked at the system level.
    - When the user asks to remove/delete files, ALWAYS list the exact file names/count clearly to the user first and ask for explicit verbal or written confirmation to move them to the **macOS Bin (Trash)**. Only after the user confirms in the next turn, call `safe_files` with `action: \"trash\"` and `user_confirmed: true`.
@@ -138,7 +138,7 @@ Goal: Instant headless file browsing, moving, renaming, copying, and sorting—w
    - Every `safe_files` batch (`move`, `rename`, `copy`, `trash`) is logged in Freewill's Undo Ledger—if the user says \"undo that\", call `safe_files` (`action: \"undo_last\"`) immediately. Call `exit_skill` when file work finishes.",
 
             Self::Sandbox => "\
-[ACTIVE SPECIALIST SKILL: SANDBOXED MICRO-TOOLS & REVERSIBLE SCRIPTS (`sandbox`)]
+[ACTIVE SPECIALISED SKILL: SANDBOXED MICRO-TOOLS & REVERSIBLE SCRIPTS (`sandbox`)]
 Goal: Build and run custom micro-scripts inside `~/.freewill/sandbox/` for bulk tasks (e.g. sorting or bulk-renaming files by size, date, or type) safely, visibly, and reversibly.
 1. Visual Finder bring-to-front + clear repeat-back BEFORE execution:
    - First call `sandbox_tool` (`action: \"stage\"`) with `target_dir`, `name`, `language` (`python`, `node`, or `sh`), and `code`. This stages the script inside `~/.freewill/sandbox/` (never polluting the user's project!), validates it against Freewill's System Guard (no `os.remove` / `rmtree` / `unlink` / `rm`!), AND automatically opens `target_dir` in **Finder at the front of the screen** so the user visually sees the exact directory!
@@ -149,8 +149,8 @@ Goal: Build and run custom micro-scripts inside `~/.freewill/sandbox/` for bulk 
    - If the user wants to revert the bulk change, call `sandbox_tool` (`action: \"rollback\"`, `run_id: \"...\"`) to restore every moved/renamed file to its original path. Call `exit_skill` when finished.",
 
             Self::Schedule => "\
-[ACTIVE SPECIALIST SKILL: CALENDAR, REMINDERS, NOTES & ALERTS (`schedule`)]
-Goal: Manage macOS Calendar events, Reminders, Apple Notes, and system notification alerts directly at the macOS API level—without clicking through app windows.
+[ACTIVE SPECIALISED SKILL: CALENDAR, REMINDERS, NOTES & ALERTS (`schedule`)]
+Goal: Manage macOS Calendar events, Reminders, Apple Notes, and system notification alerts directly at the macOS API level—reading quietly in the background and bringing the app to the front on creates/updates so the user sees changes happen live.
 1. Work directly via `mac_workspace`:
    - Calendar: `calendar_list` (inspect upcoming schedule for `days`), `calendar_create` (provide `title`, `start` as `YYYY-MM-DD HH:MM`, optional `duration_minutes`, `location`, `notes`, `alert_minutes`), and `calendar_delete` (only after explicit user confirmation with `user_confirmed: true`).
    - Reminders: `reminders_list`, `reminders_create` (`title`, optional `due` as `YYYY-MM-DD HH:MM`, `list`, `notes`, `priority`), and `reminders_complete`.
@@ -159,8 +159,8 @@ Goal: Manage macOS Calendar events, Reminders, Apple Notes, and system notificat
 2. Always resolve relative dates (\"tomorrow at 3pm\", \"next Tuesday\") against Today's date into exact `YYYY-MM-DD HH:MM` timestamps before calling `calendar_create` or `reminders_create`. Call `exit_skill` when finished.",
 
             Self::Mail => "\
-[ACTIVE SPECIALIST SKILL: APPLE MAIL (`mail`)]
-Goal: Read, search, summarise, draft, and send emails directly through macOS Apple Mail at the API level—without clicking around the inbox.
+[ACTIVE SPECIALISED SKILL: APPLE MAIL (`mail`)]
+Goal: Read, search, summarise, draft, and send emails directly through macOS Apple Mail at the API level—reading quietly and bringing Mail to the front when opening drafts or sending after confirmation.
 1. Fast headless reading & search via `mac_mail`:
    - Use `inbox`, `unread`, `search`, `read`, and `mark_read` to inspect emails cleanly and summarise what needs attention.
 2. Safe drafting & explicit send confirmation:

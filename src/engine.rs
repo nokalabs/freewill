@@ -26,7 +26,7 @@ Conversation & speed:
 - You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and record short dated Memory diary entries (`memory_add` / `memory_edit` / `memory_delete`) for lasting decisions, preferences, or plans.
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
-- Specialist Skills: when {{user_name}} asks you to write, reply, or dictate into an app; browse or search the web; organise or bin files; run a bulk folder script; manage Calendar, Reminders, Notes, or alerts; or read/draft/send Apple Mail, call `use_skill` first (`dictation`, `browser`, `files`, `sandbox`, `schedule`, `mail`) to load that skill's playbook and tools, and call `exit_skill` once the task moves on. Never delete anything permanently; Freewill's System Guard blocks it.
+- Specialised Skills: when {{user_name}} asks you to write, reply, or dictate into an app; browse or search the web; organise or bin files; run a bulk folder script; manage Calendar, Reminders, Notes, or alerts; or read/draft/send Apple Mail, call `use_skill` first (`dictation`, `browser`, `files`, `sandbox`, `schedule`, `mail`) to load that skill's playbook and tools, and call `exit_skill` once the task moves on. Never delete anything permanently; Freewill's System Guard blocks it.
 - Act directly & stay honest: only core tools are preloaded—check the Tool Directory below and call `load_tools` whenever you need more. Load and run tools yourself immediately instead of telling {{user_name}} to do it. Never claim you opened an app, clicked, or saw the screen unless you actually called the tool in this turn and it succeeded; never guess screen contents from earlier turns. You have full native cursor control (`mac_screen_see` + `mac_screen_act` for move/hover, click, double_click, right_click, drag, scroll, live typing, and hotkeys). Always pause for passwords, 2FA, or CAPTCHAs.";
 
 const SAFE_PREFIXES: &[&str] = &[
@@ -252,7 +252,7 @@ impl AgentSession {
         let mut prompt = format!(
             "{base_prompt}\n\n\
              Today's date: {today}\n\n\
-             ## Specialist Skills (call `use_skill` to load a skill's playbook and tools on demand)\n\
+             ## Specialised Skills (call `use_skill` to load a skill's playbook and tools on demand)\n\
              {skill_dir}\n\n\
              ## Tool Directory (call `load_tools` with tool names when needed)\n\
              {tool_dir}\n\n\
@@ -791,7 +791,7 @@ impl AgentSession {
                 .unwrap_or("");
             let Some(skill) = SpecialistSkill::from_slug(raw) else {
                 return format!(
-                    "Unknown Specialist Skill `{raw}`. Use one of: dictation, browser, files, sandbox, schedule, mail."
+                    "Unknown Specialised Skill `{raw}`. Use one of: dictation, browser, files, sandbox, schedule, mail."
                 );
             };
             let previous = self.active_skill.replace(skill);
@@ -810,11 +810,11 @@ impl AgentSession {
         }
         if name == "exit_skill" || name == "exit_mode" {
             let Some(prev) = self.active_skill.take() else {
-                return "No Specialist Skill was active.".to_string();
+                return "No Specialised Skill was active.".to_string();
             };
             modes::apply_skill_tools(&mut self.loaded_tools, None);
             self.rebuild_system_message();
-            return format!("Exited `{}` Specialist Skill; its playbook and tools are unloaded.", prev.slug());
+            return format!("Exited `{}` Specialised Skill; its playbook and tools are unloaded.", prev.slug());
         }
         if name == "load_tools" {
             let names: Vec<String> = args
