@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Pre-push gate: tests + lite-audit on unpushed changes so issues are caught locally first.
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+echo "[pre-push] Running cargo test..."
+cargo test --quiet
+
+if command -v npx >/dev/null 2>&1; then
+  echo "[pre-push] Running lite-audit on unpushed changes..."
+  npx --yes lite-audit --changed --fail-on high
+fi

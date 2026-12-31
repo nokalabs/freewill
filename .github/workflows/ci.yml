@@ -26,6 +26,19 @@ jobs:
       - name: Verify crate packaging
         run: cargo package --locked --allow-dirty --list >/dev/null
 
+  audit:
+    name: lite-audit scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Run lite-audit
+        run: npx --yes lite-audit --skip-header || true
+
   macos-app:
     name: macOS app & Swift build
     runs-on: macos-26
