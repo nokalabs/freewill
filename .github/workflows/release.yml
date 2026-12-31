@@ -50,7 +50,7 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Determine version, pre-release flag & npm dist-tag
         id: meta
@@ -110,7 +110,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || !inputs.skip_macos
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -160,7 +160,7 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -200,7 +200,7 @@ jobs:
       (needs.macos-release.result == 'success' || needs.macos-release.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v6
         with:
@@ -255,7 +255,7 @@ jobs:
     needs: [plan, linux-release]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
