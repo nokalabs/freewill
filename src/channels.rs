@@ -256,6 +256,11 @@ struct VoiceSettingsReq {
 }
 
 #[derive(Deserialize)]
+struct OrbPositionReq {
+    orb_position: String,
+}
+
+#[derive(Deserialize)]
 struct OfflineDeleteReq {
     model: String,
 }
@@ -655,6 +660,7 @@ pub fn build_router(state: AppState) -> Router {
                     "voice_id": vst.voice_id,
                     "voice_ready": voice_ready,
                     "tts_speed": vst.speed,
+                    "orb_position": cfg.orb_position,
                     "voices": voices,
                     "download": dl_status,
                     "telegram_configured": cfg.telegram.bot_token.is_some(),
@@ -964,6 +970,23 @@ pub fn build_router(state: AppState) -> Router {
                     let _ = rag.update_config(disk_cfg);
                 }
                 Json(json!({ "ok": true }))
+            }),
+        )
+        .route(
+            "/api/settings/orb",
+            post(|State(st): State<AppState>, Json(req): Json<OrbPositionReq>| async move {
+                let pos = match req.orb_position.trim() {
+                    "bottom-left" => "bottom-left",
+                    "top-right" => "top-right",
+                    "top-left" => "top-left",
+                    _ => "bottom-right",
+                }
+                .to_string();
+                let mut disk_cfg = load_config().unwrap_or_default();
+                disk_cfg.orb_position = pos.clone();
+                let _ = save_config(&disk_cfg);
+                *st.cfg.write().await = disk_cfg;
+                Json(json!({ "ok": true, "orb_position": pos }))
             }),
         )
         .route(

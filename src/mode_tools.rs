@@ -31,6 +31,410 @@ fn expand_tilde(p: &str) -> String {
 }
 
 /* =========================================================================
+ * 0. APPLE SPOTLIGHT APP & FILE SEARCH / LAUNCH (`mac_spotlight`)
+ * ========================================================================= */
+
+fn list_installed_mac_apps() -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut apps = Vec::new();
+
+    // 1. Official Apple Spotlight query (`mdfind`) indexes every installed app bundle across macOS
+    if let Ok(out) = Command::new("/usr/bin/mdfind")
+        .arg("kMDItemContentType == 'com.apple.application-bundle'")
+        .output()
+    {
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let p = PathBuf::from(line.trim());
+                let s = p.to_string_lossy().to_string();
+                // Skip nested helper .app bundles inside another .app/Contents/...
+                if s.contains(".app/Contents/") || s.contains("/Library/Caches/") {
+                    continue;
+                }
+                if p.exists() && seen.insert(s) {
+                    apps.push(p);
+                }
+            }
+        }
+    }
+
+    // 2. Direct fallback scan of standard macOS Applications folders
+    let mut dirs_to_scan = vec![
+        PathBuf::from("/Applications"),
+        PathBuf::from("/System/Applications"),
+        PathBuf::from("/System/Applications/Utilities"),
+    ];
+    if let Some(h) = dirs::home_dir() {
+        dirs_to_scan.push(h.join("Applications"));
+    }
+    for dir in dirs_to_scan {
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().and_then(|x| x.to_str()) == Some("app") {
+                    let s = p.to_string_lossy().to_string();
+                    if seen.insert(s) {
+                        apps.push(p);
+                    }
+                }
+            }
+        }
+    }
+    apps
+}
+
+fn score_app_match(app_path: &Path, query_low: &str) -> u32 {
+    let stem = app_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if stem.is_empty() || query_low.is_empty() {
+        return 0;
+    }
+    let q_clean = query_low
+        .trim()
+        .trim_end_matches(".app")
+        .trim_end_matches(" app")
+        .trim();
+    if q_clean.is_empty() {
+        return 0;
+    }
+
+    // Singular/plural tolerance (e.g. "calculators" -> "calculator")
+    let q_sing = q_clean.strip_suffix('s').unwrap_or(q_clean);
+
+    let mut score = if stem == q_clean || stem == q_sing {
+        100
+    } else if stem.starts_with(q_clean) || stem.starts_with(q_sing) {
+        82
+    } else if stem.contains(q_clean) || stem.contains(q_sing) {
+        68
+    } else {
+        // Multi-word / acronym match (e.g. "vs code" -> "visual studio code")
+        let q_words: Vec<&str> = q_clean.split_whitespace().collect();
+        let stem_words: Vec<&str> = stem.split_whitespace().collect();
+        let acronym: String = stem_words
+            .iter()
+            .filter_map(|w| w.chars().next())
+            .collect();
+        if !acronym.is_empty() && (acronym == q_clean || q_clean.starts_with(&acronym)) {
+            74
+        } else if q_words.len() >= 2
+            && q_words.iter().all(|qw| {
+                stem.contains(qw)
+                    || stem_words
+                        .iter()
+                        .any(|sw| sw.starts_with(qw))
+                    || acronym.contains(qw)
+            })
+        {
+            72
+        } else {
+            0
+        }
+    };
+
+    if score > 0 {
+        let p_str = app_path.to_string_lossy();
+        if p_str.starts_with("/Applications/") || p_str.starts_with("/System/Applications/") {
+            score += 10;
+        }
+    }
+    score
+}
+
+fn find_best_mac_apps(query: &str, apps: &[PathBuf]) -> Vec<(u32, PathBuf)> {
+    let q_low = query.trim().to_ascii_lowercase();
+    let mut ranked: Vec<(u32, PathBuf)> = apps
+        .iter()
+        .filter_map(|p| {
+            let sc = score_app_match(p, &q_low);
+            if sc > 0 {
+                Some((sc, p.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    ranked
+}
+
+pub async fn tool_mac_spotlight(
+    args: &Value,
+    gate: &GatePolicy,
+    session_id: Option<&str>,
+) -> String {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("open_app");
+    let query = args
+        .get("query")
+        .or_else(|| args.get("name"))
+        .or_else(|| args.get("app"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+
+    match action {
+        "open_app" => {
+            if query.is_empty() {
+                return "Error: provide `query` (application name, e.g. `Calculator`, `Safari`, `VS Code`).".to_string();
+            }
+            let apps = tokio::task::spawn_blocking(list_installed_mac_apps)
+                .await
+                .unwrap_or_default();
+            let ranked = find_best_mac_apps(query, &apps);
+            let Some((_, best_path)) = ranked.first() else {
+                // Fall back once to `/usr/bin/open -a <query>` in case Spotlight index is rebuilding
+                let desc = format!("open app `{query}`");
+                if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                    return format!("Denied by permission check: {desc}");
+                }
+                if let Ok(o) = Command::new("/usr/bin/open").args(["-a", query]).output() {
+                    if o.status.success() {
+                        return format!("Opened `{query}`.");
+                    }
+                }
+                return format!(
+                    "No installed macOS application matching `{query}` was found via Spotlight."
+                );
+            };
+
+            let app_label = best_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(query);
+            let desc = format!("open {app_label}");
+            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                return format!("Denied by permission check: {desc}");
+            }
+
+            match Command::new("/usr/bin/open").arg(best_path).output() {
+                Ok(o) if o.status.success() => {
+                    format!("Opened {} (`{}`).", app_label, best_path.display())
+                }
+                Ok(o) => format!(
+                    "Error opening `{}`: {}",
+                    best_path.display(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ),
+                Err(e) => format!("Error launching `{}`: {e}", best_path.display()),
+            }
+        }
+
+        "search_apps" => {
+            let apps = tokio::task::spawn_blocking(list_installed_mac_apps)
+                .await
+                .unwrap_or_default();
+            let list: Vec<PathBuf> = if query.is_empty() {
+                apps.into_iter().take(40).collect()
+            } else {
+                find_best_mac_apps(query, &apps)
+                    .into_iter()
+                    .take(25)
+                    .map(|(_, p)| p)
+                    .collect()
+            };
+            if list.is_empty() {
+                return format!("No installed apps found matching `{query}`.");
+            }
+            let lines: Vec<String> = list
+                .iter()
+                .map(|p| {
+                    let nm = p.file_stem().and_then(|s| s.to_str()).unwrap_or("App");
+                    format!("- {nm} (`{}`)", p.display())
+                })
+                .collect();
+            format!("Installed apps via Spotlight ({}):\n{}", lines.len(), lines.join("\n"))
+        }
+
+        "search_files" => {
+            if query.is_empty() {
+                return "Error: `query` is required for `search_files`.".to_string();
+            }
+            let folder_raw = args.get("folder").and_then(|v| v.as_str()).unwrap_or("~");
+            let scope_dir = expand_tilde(folder_raw);
+            let kind = args
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("any")
+                .to_ascii_lowercase();
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(20)
+                .clamp(1, 50) as usize;
+
+            let q_owned = query.to_string();
+            let scope_owned = scope_dir.clone();
+            let kind_owned = kind.clone();
+            let out = tokio::task::spawn_blocking(move || {
+                let safe_q = q_owned.replace('\'', "").replace('"', "");
+                let kind_clause = match kind_owned.as_str() {
+                    "pdf" => " && kMDItemContentType == 'com.adobe.pdf'",
+                    "image" | "images" | "photo" => " && kMDItemContentTypeTree == 'public.image'",
+                    "folder" | "directory" => " && kMDItemContentType == 'public.folder'",
+                    "doc" | "document" => " && (kMDItemContentTypeTree == 'public.text' || kMDItemContentType == 'com.adobe.pdf')",
+                    _ => "",
+                };
+                let expr = format!("kMDItemFSName == '*{safe_q}*'cd{kind_clause}");
+                let mut cmd = Command::new("/usr/bin/mdfind");
+                if Path::new(&scope_owned).exists() {
+                    cmd.args(["-onlyin", &scope_owned]);
+                }
+                cmd.arg(&expr);
+                cmd.output()
+            })
+            .await;
+
+            let Ok(Ok(o)) = out else {
+                return "Error running Apple Spotlight (`mdfind`).".to_string();
+            };
+            let mut results = Vec::new();
+            for line in String::from_utf8_lossy(&o.stdout).lines() {
+                let p = line.trim();
+                if p.is_empty()
+                    || p.contains("/node_modules/")
+                    || p.contains("/.git/")
+                    || p.contains("/target/")
+                    || p.contains("/Library/Caches/")
+                    || p.contains("/.Trash/")
+                {
+                    continue;
+                }
+                let sz = fs::metadata(p)
+                    .map(|m| if m.is_dir() { "folder".to_string() } else { human_bytes(m.len()) })
+                    .unwrap_or_default();
+                results.push(format!("- `{p}` ({sz})"));
+                if results.len() >= limit {
+                    break;
+                }
+            }
+            if results.is_empty() {
+                format!("Spotlight found no files matching `{query}` in `{scope_dir}`.")
+            } else {
+                format!(
+                    "Spotlight results for `{query}` ({} match(es)):\n{}",
+                    results.len(),
+                    results.join("\n")
+                )
+            }
+        }
+
+        "open_file" => {
+            if query.is_empty() {
+                return "Error: `query` (file path or filename) is required for `open_file`.".to_string();
+            }
+            let expanded = PathBuf::from(expand_tilde(query));
+            let target = if expanded.exists() {
+                expanded
+            } else {
+                // Spotlight lookup in user home
+                let q_owned = query.replace('\'', "").replace('"', "");
+                let home = dirs::home_dir()
+                    .map(|h| h.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "/Users".to_string());
+                let found = tokio::task::spawn_blocking(move || {
+                    let expr = format!("kMDItemFSName == '*{q_owned}*'cd");
+                    Command::new("/usr/bin/mdfind")
+                        .args(["-onlyin", &home, &expr])
+                        .output()
+                        .ok()
+                        .and_then(|o| {
+                            String::from_utf8_lossy(&o.stdout)
+                                .lines()
+                                .find(|l| {
+                                    !l.contains("/node_modules/")
+                                        && !l.contains("/.git/")
+                                        && !l.contains("/Library/Caches/")
+                                        && !l.contains("/.Trash/")
+                                })
+                                .map(PathBuf::from)
+                        })
+                })
+                .await
+                .ok()
+                .flatten();
+                match found {
+                    Some(p) => p,
+                    None => return format!("Spotlight could not find any file matching `{query}`."),
+                }
+            };
+            let desc = format!("open `{}`", target.display());
+            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                return format!("Denied by permission check: {desc}");
+            }
+            match Command::new("/usr/bin/open").arg(&target).output() {
+                Ok(o) if o.status.success() => format!("Opened `{}`.", target.display()),
+                Ok(o) => format!(
+                    "Error opening `{}`: {}",
+                    target.display(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ),
+                Err(e) => format!("Error opening `{}`: {e}", target.display()),
+            }
+        }
+
+        _ => format!("Unknown `mac_spotlight` action `{action}`."),
+    }
+}
+
+pub fn def_mac_spotlight() -> Value {
+    json!({
+        "name": "mac_spotlight",
+        "description": "Official macOS Spotlight (`mdfind`) app launcher & instant file/application search. Use `open_app` immediately whenever the user asks to open any macOS app (Calculator, Safari, VS Code, WhatsApp, Notes, Settings, etc.), `search_apps` to list installed apps, `search_files` to find any local file in milliseconds, or `open_file` to open a file.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["open_app", "search_apps", "search_files", "open_file"]
+                },
+                "query": { "type": "string", "description": "App name, filename, or search term (e.g. `Calculator`, `VS Code`, `invoice`)" },
+                "folder": { "type": "string", "description": "Optional scope folder for `search_files` (defaults to `~`)" },
+                "kind": { "type": "string", "enum": ["any", "pdf", "image", "doc", "folder"], "description": "Optional file kind filter for `search_files`" },
+                "limit": { "type": "integer", "description": "Max Spotlight results (default 20)" }
+            },
+            "required": ["action", "query"]
+        }
+    })
+}
+
+#[cfg(test)]
+mod spotlight_tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_app_matcher_finds_calculator_and_vscode() {
+        let apps = vec![
+            PathBuf::from("/Applications/Safari.app"),
+            PathBuf::from("/Applications/Visual Studio Code.app"),
+            PathBuf::from("/System/Applications/Calculator.app"),
+            PathBuf::from("/Applications/WhatsApp.app"),
+        ];
+        assert_eq!(
+            find_best_mac_apps("Calculator", &apps)[0].1,
+            PathBuf::from("/System/Applications/Calculator.app")
+        );
+        assert_eq!(
+            find_best_mac_apps("calculators", &apps)[0].1,
+            PathBuf::from("/System/Applications/Calculator.app")
+        );
+        assert_eq!(
+            find_best_mac_apps("VS Code", &apps)[0].1,
+            PathBuf::from("/Applications/Visual Studio Code.app")
+        );
+        assert_eq!(
+            find_best_mac_apps("WhatsApp", &apps)[0].1,
+            PathBuf::from("/Applications/WhatsApp.app")
+        );
+    }
+}
+
+/* =========================================================================
  * 1. DICTATION & SURGICAL INPUT FIELD EDITING (`mac_dictate`)
  * ========================================================================= */
 

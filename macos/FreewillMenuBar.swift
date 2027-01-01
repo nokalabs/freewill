@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var hudFadedByHover = false
     private var hudVoiceActive = false
     private var hudConvId: String = ""
+    private var orbPosition: String = "bottom-right"
     private let screenBridge = NativeScreenBridge()
 
     private let baseURL = "http://127.0.0.1:3777"
@@ -267,18 +268,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         }.resume()
     }
 
-    private func showFloatingWave(resumeConvId: String = "") {
-        if let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
-            let panelW = hudPanel.frame.width
-            hudPanel.setFrameOrigin(NSPoint(x: screenFrame.maxX - panelW - 20, y: screenFrame.minY + 20))
+    private func positionHudPanel(animated: Bool = false) {
+        guard hudPanel != nil else { return }
+        let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let panelW = hudPanel.frame.width
+        let panelH = hudPanel.frame.height
+        let margin: CGFloat = 12
+        let x: CGFloat
+        let y: CGFloat
+        switch orbPosition {
+        case "bottom-left":
+            x = screenFrame.minX + margin
+            y = screenFrame.minY + margin
+        case "top-right":
+            x = screenFrame.maxX - panelW - margin
+            y = screenFrame.maxY - panelH - margin
+        case "top-left":
+            x = screenFrame.minX + margin
+            y = screenFrame.maxY - panelH - margin
+        default: // bottom-right
+            x = screenFrame.maxX - panelW - margin
+            y = screenFrame.minY + margin
         }
+        let origin = NSPoint(x: x, y: y)
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.24
+                hudPanel.animator().setFrameOrigin(origin)
+            }
+        } else {
+            hudPanel.setFrameOrigin(origin)
+        }
+        let jsPos = String(reflecting: orbPosition)
+        hudWebView?.evaluateJavaScript("window.setHudCorner && window.setHudCorner(\(jsPos));", completionHandler: nil)
+    }
+
+    private func syncOrbPositionFromRuntime() {
+        guard let url = URL(string: "\(baseURL)/api/runtime") else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.0
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let self = self, let data = data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let pos = obj["orb_position"] as? String, !pos.isEmpty else { return }
+            DispatchQueue.main.async {
+                if self.orbPosition != pos {
+                    self.orbPosition = pos
+                    self.positionHudPanel(animated: self.hudPanel?.isVisible ?? false)
+                }
+            }
+        }.resume()
+    }
+
+    private func showFloatingWave(resumeConvId: String = "") {
+        positionHudPanel(animated: false)
+        syncOrbPositionFromRuntime()
         hudVoiceActive = true
         hudConvId = resumeConvId
         hudPanel.alphaValue = 0.96
         hudPanel.orderFrontRegardless()
         let jsCid = String(reflecting: hudConvId)
         mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(true, \(jsCid));", completionHandler: nil)
-        let query = resumeConvId.isEmpty ? "hud=1" : "hud=1&cid=\(resumeConvId)"
+        let query = resumeConvId.isEmpty ? "hud=1&pos=\(orbPosition)" : "hud=1&cid=\(resumeConvId)&pos=\(orbPosition)"
         let target = URL(string: "\(baseURL)/?\(query)")!
         if hudWebView.url == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
@@ -314,6 +365,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                     self.onboardingWindow?.orderOut(nil)
                     self.showFullWindow(hash: "")
                     self.mainWebView?.evaluateJavaScript("window.refreshAfterOnboarding && window.refreshAfterOnboarding();", completionHandler: nil)
+                } else if action.hasPrefix("orb-pos:") {
+                    let pos = String(action.dropFirst("orb-pos:".count))
+                    if !pos.isEmpty {
+                        self.orbPosition = pos
+                        self.positionHudPanel(animated: self.hudPanel?.isVisible ?? false)
+                    }
                 } else if action == "closeOnboarding" {
                     self.onboardingWindow?.orderOut(nil)
                     if self.mainWindow != nil {
@@ -423,12 +480,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     private func setupFloatingWaveHUD() {
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        // Compact transparent bottom-right container: thin solid pill centered above 56px circular orb.
-        let width: CGFloat = 212
-        let height: CGFloat = 96
+        // Compact pill-less floating orb container anchored tight to the chosen corner.
+        let width: CGFloat = 240
+        let height: CGFloat = 76
         let rect = NSRect(
-            x: screenFrame.maxX - width - 20,
-            y: screenFrame.minY + 20,
+            x: screenFrame.maxX - width - 12,
+            y: screenFrame.minY + 12,
             width: width,
             height: height
         )

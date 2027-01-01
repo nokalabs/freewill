@@ -147,6 +147,11 @@ pub const TOOL_CATALOG: &[ToolCatalogEntry] = &[
         summary: "Native Apple Mail inbox reading, search, drafting & confirmed sending at the API level",
     },
     ToolCatalogEntry {
+        name: "mac_spotlight",
+        scope: ToolScope::MonitorOnly,
+        summary: "Official Apple Spotlight (`mdfind`) launcher & search: open any installed app, search installed apps, or search/open local files in milliseconds",
+    },
+    ToolCatalogEntry {
         name: "mac_system",
         scope: ToolScope::MonitorOnly,
         summary: "macOS controls: notifications, open apps, volume, dark mode, screenshot, clipboard, battery",
@@ -315,6 +320,7 @@ pub fn can_monitor_use(name: &str) -> bool {
 pub fn monitor_core_tools() -> Vec<Value> {
     vec![
         def_load_tools(),
+        crate::mode_tools::def_mac_spotlight(),
         crate::mode_tools::def_use_skill(),
         crate::mode_tools::def_exit_skill(),
         def_spawn_agent(),
@@ -407,6 +413,7 @@ pub fn definition_by_name(name: &str) -> Option<Value> {
         "github_cli" => Some(def_github_cli()),
         "mac_screen_see" => Some(def_mac_screen_see()),
         "mac_screen_act" => Some(def_mac_screen_act()),
+        "mac_spotlight" => Some(crate::mode_tools::def_mac_spotlight()),
         "mac_dictate" => Some(crate::mode_tools::def_mac_dictate()),
         "mac_browser" => Some(crate::mode_tools::def_mac_browser()),
         "safe_files" => Some(crate::mode_tools::def_safe_files()),
@@ -621,6 +628,7 @@ pub async fn execute_tool(
         "mac_system" => tool_mac_system(args, gate, active_conv_id).await,
         "mac_personal" => tool_mac_personal(args, gate, active_conv_id).await,
         "mac_screen_act" => tool_mac_screen_act(args, gate, active_conv_id).await,
+        "mac_spotlight" => crate::mode_tools::tool_mac_spotlight(args, gate, active_conv_id).await,
         "mac_dictate" => crate::mode_tools::tool_mac_dictate(args, gate, active_conv_id).await,
         "mac_browser" => crate::mode_tools::tool_mac_browser(args, gate, active_conv_id).await,
         "safe_files" => crate::mode_tools::tool_safe_files(args, gate, active_conv_id).await,
