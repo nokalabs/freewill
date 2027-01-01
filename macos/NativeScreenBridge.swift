@@ -574,7 +574,7 @@ final class NativeScreenBridge {
         }
     }
 
-    private func inspectFocusedAXField() -> (appName: String, bundleId: String, role: String, placeholder: String, value: String?, selected: String?) {
+    private func inspectFocusedAXField() -> (appName: String, bundleId: String, role: String, placeholder: String, value: String?, selected: String?, hasCaret: Bool) {
         var appName = "Unknown"
         var bundleId = ""
         DispatchQueue.main.sync {
@@ -587,7 +587,7 @@ final class NativeScreenBridge {
         var focusedRef: CFTypeRef?
         let err = AXUIElementCopyAttributeValue(sysWide, kAXFocusedUIElementAttribute as CFString, &focusedRef)
         guard err == .success, let elemRef = focusedRef else {
-            return (appName, bundleId, "none", "", nil, nil)
+            return (appName, bundleId, "none", "", nil, nil, false)
         }
         let elem = elemRef as! AXUIElement
 
@@ -599,11 +599,13 @@ final class NativeScreenBridge {
             return nil
         }
 
+        var rangeVal: CFTypeRef?
+        let hasCaret = AXUIElementCopyAttributeValue(elem, kAXSelectedTextRangeAttribute as CFString, &rangeVal) == .success
         let role = strAttr(kAXRoleAttribute as String) ?? "unknown"
         let placeholder = strAttr("AXPlaceholderValue") ?? strAttr(kAXDescriptionAttribute as String) ?? ""
         let value = strAttr(kAXValueAttribute as String)
         let selected = strAttr(kAXSelectedTextAttribute as String)
-        return (appName, bundleId, role, placeholder, value, selected)
+        return (appName, bundleId, role, placeholder, value, selected, hasCaret)
     }
 
     private func readFieldViaClipboardFallback() -> String {
@@ -654,7 +656,14 @@ final class NativeScreenBridge {
         let replacement = (obj["replacement"] as? String) ?? ""
 
         let info = inspectFocusedAXField()
-        let isEditableRole = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXWebArea", "AXGroup"].contains(info.role) || info.value != nil
+        let isEditableRole = info.hasCaret || ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(info.role) || (["AXWebArea", "AXGroup"].contains(info.role) && info.value != nil)
+
+        if action != "inspect_field" && info.bundleId == "com.nokalabs.freewill" {
+            return (false, jsonEncode([
+                "ok": false,
+                "error": "Freewill is currently the frontmost app—never dictate into Freewill itself. Ask the user to focus the target app first."
+            ]))
+        }
 
         switch action {
         case "inspect_field":
@@ -664,6 +673,7 @@ final class NativeScreenBridge {
                 "bundle_id": info.bundleId,
                 "focused_role": info.role,
                 "is_text_input": isEditableRole,
+                "has_caret": info.hasCaret,
                 "placeholder": info.placeholder,
                 "current_text": info.value ?? "",
                 "selected_text": info.selected ?? ""
@@ -691,6 +701,12 @@ final class NativeScreenBridge {
             ]))
 
         case "replace_all":
+            guard isEditableRole else {
+                return (false, jsonEncode([
+                    "ok": false,
+                    "error": "No editable text input is focused in \(info.appName) (role=\(info.role)). Refused Cmd+A to avoid selecting sidebars or files—ask the user to click into the input box first."
+                ]))
+            }
             sendCmdShortcut(0) // Cmd+A
             usleep(35_000)
             if text.isEmpty {
@@ -710,6 +726,12 @@ final class NativeScreenBridge {
             ]))
 
         case "replace_segment":
+            guard isEditableRole else {
+                return (false, jsonEncode([
+                    "ok": false,
+                    "error": "No editable text input is focused in \(info.appName) (role=\(info.role)). Ask the user to click into the input box first."
+                ]))
+            }
             guard !target.isEmpty else {
                 return (false, jsonEncode(["ok": false, "error": "`target` text to replace is required"]))
             }

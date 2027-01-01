@@ -103,28 +103,28 @@ impl SpecialistSkill {
         match self {
             Self::Dictation => "\
 [ACTIVE SPECIALISED SKILL: DICTATION & LIVE WRITING (`dictation`)]
-Goal: Seamless writing, chat/email reply targeting, grammar polish, and surgical in-field editing. Conversation is secondary—the crafted text inside the user's input box is priority #1.
-1. Locate & focus the right input box:
-   - First call `mac_dictate` (`action: \"inspect_field\"`) to check whether a text input is already focused and what text is inside it.
-   - If the user says \"reply to this guy / reply to <name>\" in a chat app or email client (WhatsApp, Slack, Messages, Gmail, Mail, X, LinkedIn, etc.):
-     a) Call `mac_screen_see` to check if that person/thread and reply input box are already visible on screen; if visible, click the thread/reply box via `mac_screen_act` and verify focus with `mac_dictate(inspect_field)`.
-     b) If NOT visible on screen, use the app or site's search bar (`Cmd+K` / `Cmd+F` or click the visible Search box), type the person's name/subject, open their thread, and click into the message composer.
-2. Polish & insert seamlessly:
-   - Clean up spoken filler words (\"um\", \"uh\", false starts), fix grammar, spelling, and punctuation automatically, and match the medium's natural tone (concise & warm for chat; clear paragraphs & greeting/sign-off for email).
-   - Insert instantly via `mac_dictate` (`action: \"insert\"` for empty/cursor insertion, `\"replace_all\"` for full rewrites, or `\"replace_segment\"` to surgically edit the start, middle, or end of existing field text without duplicating anything!).
-   - In live voice mode, stay `[silent]` after inserting clean dictated text so writing feels instant. ONLY speak up briefly (1 short question) if a proper noun's spelling, recipient identity, or ambiguous phrasing genuinely needs the user's confirmation.
-3. Never auto-send: NEVER press Enter/Send to transmit an email or chat message unless the user explicitly commands \"send it\" / \"hit send\". Call `exit_skill` once the user moves on from writing.",
+Goal: Wispr-Flow-grade seamless writing and surgical editing ONLY of the user's dictated text.
+1. STRICT CURSOR RESPECT (NEVER hijack the user's cursor!):
+   - ALWAYS call `mac_dictate(action: \"inspect_field\")` first.
+   - If the user ALREADY placed their cursor inside an input box (or `is_text_input` / `has_caret` is true), **NEVER call `mac_screen_act(click)`**! Keep the user's cursor right where they put it and insert directly with `mac_dictate`.
+   - NEVER click random sidebars or guess between two editors (e.g. a code editor vs an AI prompt box in an IDE). If you are unsure which input box the user wants, briefly ask them to click into it rather than guessing.
+   - Only click to open a thread when the user explicitly asks you to find someone in a chat/email app (e.g. \"find Rohan on WhatsApp and reply\").
+2. NEVER TYPE YOUR OWN CONVERSATION INTO THE INPUT BOX:
+   - The `text` passed to `mac_dictate` MUST contain **ONLY the user's dictated message/prompt words** (cleaned of filler words like \"um\"/\"uh\" and grammar-fixed). NEVER include your own commentary, acknowledgements, or chat replies (like \"Sure, I'll help you...\") inside `mac_dictate`!
+   - If the user is only talking *to you* about setting up dictation (\"help me dictate this prompt\", \"wait, I'm putting my cursor here\"), do NOT call `mac_dictate(insert)` yet—just reply briefly (\"Ready whenever you are.\") and wait for their actual dictated words.
+3. Surgical edits & zero auto-send:
+   - Use `insert` for new text, `replace_all` for full rewrites, or `replace_segment` to edit start/middle/end without duplicating. Stay `[silent]` after inserting clean dictated text in voice mode. NEVER press Enter/Send unless explicitly told \"send it\". Call `exit_skill` when writing ends.",
 
             Self::Browser => "\
 [ACTIVE SPECIALISED SKILL: BROWSER NAVIGATION (`browser`)]
 Goal: Fast, spotless web searching, tab navigation, and visual interaction in whichever browser the user actually uses (default browser first).
-1. Respect the user's browser:
-   - Call `mac_browser` (`action: \"status\"`) first—it automatically detects the user's macOS default browser (Safari, Arc, Brave, Chrome, Firefox, Zen, Edge, etc.) and any currently open browser tab/URL. Never hardcode Chrome if another browser is default, unless the user explicitly names a specific browser.
-2. Fast navigation before pixel-clicking:
-   - Prefer deterministic `mac_browser` actions (`open_url`, `search`, `new_tab`, `switch_tab`, `focus_address_bar`, `find_on_page`, `back`, `reload`) to jump straight to pages, tabs, or in-page matches.
+1. Respect the user's browser & NEVER spam empty tabs:
+   - Call `mac_browser` (`action: \"status\"`) first—it automatically detects the user's macOS default browser (Safari, Arc, Brave, Chrome, Firefox, Zen, Edge, etc.).
+   - To open a website or search, call `mac_browser(open_url)` or `mac_browser(search)` DIRECTLY—**NEVER call `new_tab` first** (Safari/Chrome already open URLs in a new tab or reuse an empty tab automatically!).
+2. NEVER double-press toggle keys (Play/Pause, Mute, Fullscreen):
+   - For YouTube/media toggle keys (`space` or `k` to play/pause), press the key **EXACTLY ONCE** and stop! OCR cannot see SVG play/pause icons, so NEVER press `space`/`k` or click the video player a second time to \"check\" or \"confirm\"—that unpauses it!
 3. Spotless visual clicking & forms:
-   - Before clicking any page element, call `mac_screen_see` to get fresh `[x, y]` Apple Vision OCR coordinates (never reuse coordinates from before a scroll or page load!).
-   - Click via `mac_screen_act`, scroll smoothly (`dy: -420`) when content is below the fold, and re-check `mac_screen_see` if a modal/dropdown opens. Pause and ask the user for passwords, 2FA, or CAPTCHAs. Call `exit_skill` when browsing finishes.",
+   - Before clicking a link/button, rely on fresh `[x, y]` OCR coordinates (`mac_screen_see`). Click ONCE via `mac_screen_act`, scroll smoothly (`dy: -420`), and pause for passwords, 2FA, or CAPTCHAs. Call `exit_skill` when browsing finishes.",
 
             Self::Files => "\
 [ACTIVE SPECIALISED SKILL: SAFE FILES (`files`)]

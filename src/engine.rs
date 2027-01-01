@@ -561,6 +561,11 @@ impl AgentSession {
         let mut did_action_tools = false;
         let mut did_telegram_media = false;
         let mut retried_empty = false;
+        let mut executed_toggle_sigs: HashSet<String> = HashSet::new();
+        let user_wants_repeat = {
+            let low = user_input.to_ascii_lowercase();
+            low.contains("twice") || low.contains("two ") || low.contains("multiple") || low.contains("again") && low.contains("times")
+        };
 
         for step in 0..12 {
             if self.voice.is_turn_cancelled(turn_gen) || client_cancelled() {
@@ -861,7 +866,24 @@ impl AgentSession {
                 }
                 on_event(StreamEvent::Tool(tc.function.name.clone()));
                 let args: Value = serde_json::from_str(&tc.function.arguments).unwrap_or(json!({}));
-                let output = self.execute_tool(&tc.function.name, &args, gate).await;
+                // Guard against duplicate stateful toggle/tab actions within the SAME user turn
+                // (e.g. pressing Space/K twice and unpausing YouTube, or opening 2+ empty browser tabs).
+                let dup_sig = if !user_wants_repeat {
+                    duplicate_action_signature(&tc.function.name, &args)
+                } else {
+                    None
+                };
+                let output = if let Some(sig) = dup_sig {
+                    if !executed_toggle_sigs.insert(sig.clone()) {
+                        format!(
+                            "Blocked duplicate action `{sig}` in this same turn: already executed once. Do NOT repeat toggle keys (like play/pause) or open extra empty tabs—assume the first execution worked and reply to the user."
+                        )
+                    } else {
+                        self.execute_tool(&tc.function.name, &args, gate).await
+                    }
+                } else {
+                    self.execute_tool(&tc.function.name, &args, gate).await
+                };
                 self.messages.push(ChatMessage {
                     role: "tool".to_string(),
                     content: output,
@@ -1181,6 +1203,56 @@ async fn fetch_live_screen_grounding() -> Option<String> {
     Some(truncate(trimmed, 2200))
 }
 
+/// Returns a canonical deduplication key for stateful toggle / tab-spawning / same-spot-click
+/// actions that should NEVER execute twice inside a single user turn (prevents double play/pause
+/// unpausing YouTube and multiple accidental blank browser tabs).
+fn duplicate_action_signature(tool_name: &str, args: &Value) -> Option<String> {
+    match tool_name {
+        "mac_browser" => {
+            let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            if act == "new_tab" {
+                return Some("browser:new_tab".to_string());
+            }
+            if act == "open_url" {
+                let u = args
+                    .get("url")
+                    .or_else(|| args.get("query"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if !u.is_empty() {
+                    return Some(format!("browser:open_url:{u}"));
+                }
+            }
+            None
+        }
+        "mac_screen_act" => {
+            let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            if act == "hotkey" {
+                let key = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if matches!(key.as_str(), "space" | "k" | "m" | "f" | "cmd+t" | "cmd+n") {
+                    return Some(format!("hotkey:{key}"));
+                }
+            } else if act == "click" {
+                let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(-1.0);
+                let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(-1.0);
+                if x >= 0.0 && y >= 0.0 {
+                    // Bucket coordinates to 20px grid so clicking the exact same button/video player twice in 1 turn is blocked
+                    return Some(format!("click:{},{}", (x as i64) / 20, (y as i64) / 20));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn estimate_tokens(s: &str) -> usize {
     // Conservative (~3 chars/token) so Devanagari and code never overflow small windows.
     s.chars().count() / 3 + 1
@@ -1408,6 +1480,31 @@ mod tests {
 
         // Too short to roll: nothing to split.
         assert!(choose_roll_split(&msgs[..5], KEEP_RECENT_MESSAGES).is_none());
+    }
+
+    #[test]
+    fn duplicate_action_guard_catches_double_play_pause_and_tab_spam() {
+        assert_eq!(
+            duplicate_action_signature("mac_screen_act", &json!({"action": "hotkey", "text": "space"})),
+            Some("hotkey:space".to_string())
+        );
+        assert_eq!(
+            duplicate_action_signature("mac_screen_act", &json!({"action": "hotkey", "text": "k"})),
+            Some("hotkey:k".to_string())
+        );
+        assert_eq!(
+            duplicate_action_signature("mac_browser", &json!({"action": "new_tab"})),
+            Some("browser:new_tab".to_string())
+        );
+        assert_eq!(
+            duplicate_action_signature("mac_screen_act", &json!({"action": "click", "x": 505, "y": 310})),
+            duplicate_action_signature("mac_screen_act", &json!({"action": "click", "x": 512, "y": 315}))
+        );
+        // Scrolling and typing remain repeatable!
+        assert_eq!(
+            duplicate_action_signature("mac_screen_act", &json!({"action": "scroll", "dy": -400})),
+            None
+        );
     }
 
     #[test]

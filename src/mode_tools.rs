@@ -449,6 +449,31 @@ pub async fn tool_mac_dictate(
         .unwrap_or("inspect_field");
 
     if action != "inspect_field" {
+        // Guard against pasting Monitor's own conversational chatter into the user's input box!
+        if matches!(action, "insert" | "replace_all" | "replace_selection") {
+            let txt = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let low = txt.to_ascii_lowercase();
+            const CHATTER_PREFIXES: &[&str] = &[
+                "sure, i'll",
+                "sure, let me",
+                "got it, i'll",
+                "got it —",
+                "i'm here to help",
+                "i can help you dictate",
+                "here is your",
+                "here's your",
+                "let me write",
+                "i'll type that",
+                "okay, i'll dictate",
+            ];
+            if CHATTER_PREFIXES.iter().any(|p| low.starts_with(p)) {
+                return "Blocked: `text` looks like your own conversational reply instead of the user's dictated content. Pass ONLY the exact words the user wants written into their input box (zero assistant commentary).".to_string();
+            }
+        }
         let desc = format!("dictate `{action}` into focused input");
         if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
             return format!("Denied by permission check: {desc}");
@@ -631,6 +656,28 @@ pub async fn tool_mac_browser(
             } else {
                 format!("https://{query_or_url}")
             };
+            // If Safari/Chromium is already front/running on a blank/Start Page tab, reuse THAT tab
+            // instead of spawning a second tab and leaving an empty tab behind!
+            let reused = match target_b.family {
+                "safari" => run_applescript(&format!(
+                    "tell application {:?}\nif running and (count of windows) > 0 then\nset curUrl to \"\"\ntry\nset curUrl to URL of current tab of front window\nend try\nif curUrl is \"\" or curUrl is missing value or curUrl starts with \"favorites://\" or curUrl is \"about:blank\" then\nset URL of current tab of front window to {:?}\nactivate\nreturn \"REUSED\"\nend if\nend if\nend tell\nreturn \"NEW\"",
+                    target_b.app_name, full_url
+                ))
+                .ok()
+                .map(|s| s == "REUSED")
+                .unwrap_or(false),
+                "chromium" => run_applescript(&format!(
+                    "tell application {:?}\nif running and (count of windows) > 0 then\nset curUrl to \"\"\ntry\nset curUrl to URL of active tab of front window\nend try\nif curUrl is \"\" or curUrl is \"about:blank\" or curUrl starts with \"chrome://newtab\" or curUrl starts with \"brave://newtab\" then\nset URL of active tab of front window to {:?}\nactivate\nreturn \"REUSED\"\nend if\nend if\nend tell\nreturn \"NEW\"",
+                    target_b.app_name, full_url
+                ))
+                .ok()
+                .map(|s| s == "REUSED")
+                .unwrap_or(false),
+                _ => false,
+            };
+            if reused {
+                return format!("Opened `{full_url}` in the active empty tab of {}.", target_b.app_name);
+            }
             let st = if requested_browser.is_some() {
                 Command::new("/usr/bin/open")
                     .args(["-a", target_b.app_name, &full_url])
