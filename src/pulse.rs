@@ -157,14 +157,40 @@ pub fn remove_job(id: &str) -> Result<bool> {
     Ok(removed)
 }
 
-/// System-owned append-only Pulse activity log (`~/.freewill/pulse_log.jsonl`).
+const PULSE_LOG_RETENTION_DAYS: i64 = 3;
+const PULSE_LOG_MAX_ENTRIES: usize = 60;
+
+/// System-owned Pulse activity log (`~/.freewill/pulse_log.jsonl`), automatically pruned to
+/// the last 3 days (max 60 entries) so activity history stays crisp and clutter-free.
 pub fn append_log(entry: &PulseLogEntry) -> Result<()> {
     let path = home_dir()?.join("pulse_log.jsonl");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{}", serde_json::to_string(entry)?)?;
+    let cutoff = Utc::now() - chrono::Duration::days(PULSE_LOG_RETENTION_DAYS);
+    let mut items: Vec<PulseLogEntry> = if path.exists() {
+        fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<PulseLogEntry>(line).ok())
+            .filter(|e| e.timestamp >= cutoff)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    items.push(entry.clone());
+    if items.len() > PULSE_LOG_MAX_ENTRIES {
+        let drop_n = items.len() - PULSE_LOG_MAX_ENTRIES;
+        items.drain(0..drop_n);
+    }
+    let mut file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    for item in &items {
+        writeln!(file, "{}", serde_json::to_string(item)?)?;
+    }
     Ok(())
 }
 
@@ -173,13 +199,15 @@ pub fn list_logs(limit: usize) -> Result<Vec<PulseLogEntry>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
+    let cutoff = Utc::now() - chrono::Duration::days(PULSE_LOG_RETENTION_DAYS);
     let raw = fs::read_to_string(path)?;
     let mut items: Vec<PulseLogEntry> = raw
         .lines()
         .filter_map(|line| serde_json::from_str::<PulseLogEntry>(line).ok())
+        .filter(|e| e.timestamp >= cutoff)
         .collect();
     items.reverse();
-    items.truncate(limit);
+    items.truncate(limit.min(PULSE_LOG_MAX_ENTRIES));
     Ok(items)
 }
 

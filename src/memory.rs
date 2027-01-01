@@ -24,6 +24,9 @@ pub struct MemoryEntry {
     /// `"core"` (always-active pinned facts) or `"recent"` (rolling 7-day active diary).
     #[serde(default = "default_recent_tier")]
     pub tier: String,
+    /// Number of times this entry has been reinforced/merged across sessions (auto-pins to Core at >= 2).
+    #[serde(default)]
+    pub merge_count: u32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -148,12 +151,20 @@ fn entry_is_core(e: &MemoryEntry) -> bool {
     e.tier.eq_ignore_ascii_case("core")
 }
 
+fn is_evergreen_tag(tags: &[String]) -> bool {
+    tags.iter().any(|t| {
+        matches!(
+            t.as_str(),
+            "profile" | "core" | "pinned" | "preference" | "preferences" | "identity" | "standing-rule"
+        )
+    })
+}
+
 fn infer_legacy_tier(e: &mut MemoryEntry) -> bool {
     if e.tier == "core" {
         return false;
     }
-    let is_profile = e.tags.iter().any(|t| t == "profile" || t == "core" || t == "pinned")
-        || e.title.eq_ignore_ascii_case("About You");
+    let is_profile = is_evergreen_tag(&e.tags) || e.title.eq_ignore_ascii_case("About You");
     if is_profile {
         e.tier = "core".to_string();
         return true;
@@ -214,6 +225,7 @@ fn seed_initial_diary() -> Result<DiaryStore> {
                 content: clamp_content(trimmed),
                 tags: vec!["profile".to_string()],
                 tier: "core".to_string(),
+                merge_count: 0,
                 created_at: now,
                 updated_at: now,
             });
@@ -255,6 +267,7 @@ fn seed_initial_diary() -> Result<DiaryStore> {
                     content: clamp_content(trimmed),
                     tags: vec!["planner".to_string(), stem],
                     tier: "recent".to_string(),
+                    merge_count: 0,
                     created_at: now,
                     updated_at: now,
                 });
@@ -376,7 +389,12 @@ pub fn add_entry_smart(
     let clean_title = title.trim().to_string();
     let clean_content = clamp_content(content);
     let clean_tags = normalize_tags(tags);
-    let target_tier = normalize_tier(tier);
+    let target_tier = if tier.is_none() && is_evergreen_tag(&clean_tags) {
+        "core".to_string()
+    } else {
+        normalize_tier(tier)
+    };
+    let current_core_count = store.entries.iter().filter(|e| entry_is_core(e)).count();
 
     if let Some(idx) = find_duplicate_index(
         &store.entries,
@@ -387,7 +405,12 @@ pub fn add_entry_smart(
     ) {
         let existing = &mut store.entries[idx];
         let mut changed = false;
-        if target_tier == "core" && existing.tier != "core" {
+        existing.merge_count = existing.merge_count.saturating_add(1);
+        if (target_tier == "core"
+            || is_evergreen_tag(&clean_tags)
+            || (existing.merge_count >= 2 && current_core_count < 12))
+            && existing.tier != "core"
+        {
             existing.tier = "core".to_string();
             changed = true;
         }
@@ -410,7 +433,9 @@ pub fn add_entry_smart(
             save_store(&store)?;
             return Ok((cloned, AddOutcome::MergedIntoExisting));
         } else {
-            return Ok((existing.clone(), AddOutcome::DuplicateSkipped));
+            let cloned = existing.clone();
+            save_store(&store)?;
+            return Ok((cloned, AddOutcome::DuplicateSkipped));
         }
     }
 
@@ -422,6 +447,7 @@ pub fn add_entry_smart(
         content: clean_content,
         tags: clean_tags,
         tier: target_tier,
+        merge_count: 0,
         created_at: now,
         updated_at: now,
     };

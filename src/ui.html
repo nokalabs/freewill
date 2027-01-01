@@ -989,6 +989,7 @@
     .live-dot.idle { background: #55555f; }
     .section-label { margin: 12px 2px 6px; font-size: 11.5px; color: var(--muted); }
     .empty-line { padding: 48px 16px; text-align: center; max-width: 36ch; margin: 0 auto; line-height: 1.55; }
+    .empty-section { width: 100%; padding: 14px 16px; margin: 6px 0 12px; border-radius: 10px; border: 1px dashed var(--divider); background: rgba(255, 255, 255, 0.02); text-align: center; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
     .conv-del svg { width: 13px; height: 13px; }
 
     .voice-card {
@@ -3596,11 +3597,11 @@
 
         const coreHtml = coreEntries.length
           ? coreEntries.map((e) => renderMemCard(e, true)).join('')
-          : `<div class="empty-line" style="margin:6px 0 12px">No pinned Core memories yet. Pin enduring preferences or active projects so they always stay in context.</div>`;
+          : `<div class="empty-section">No pinned Core memories yet. Pin enduring preferences or active projects so they always stay in context.</div>`;
 
         const recentHtml = recentEntries.length
           ? recentEntries.map((e) => renderMemCard(e, false)).join('')
-          : `<div class="empty-line" style="margin:6px 0 12px">No entries from the last 7 days. Older entries are neatly rolled into Cold Archives below.</div>`;
+          : `<div class="empty-section">No entries from the last 7 days. Older entries are neatly rolled into Cold Archives below.</div>`;
 
         const archiveHtml = archives.length ? archives.map((a) => {
           const kb = Math.max(1, Math.round((Number(a.size_bytes) || 0) / 1024));
@@ -3618,7 +3619,7 @@
               </div>
               <div style="font-size:11.5px;color:var(--muted);margin-top:5px">${escapeHtml(a.filename)} · ${Number(a.entry_count) || 1} entries · ${kb} KB · topic: ${escapeHtml(a.topic || 'general')}</div>
             </div>`;
-        }).join('') : `<div class="empty-line" style="margin:6px 0 0">No cold archives yet. Pulse automatically deduplicates and archives Recent entries older than 7 days.</div>`;
+        }).join('') : `<div class="empty-section" style="margin-bottom:0">No cold archives yet. Pulse automatically deduplicates and archives Recent entries older than 7 days.</div>`;
 
         body.innerHTML = `
           <div class="prov-toolbar">
