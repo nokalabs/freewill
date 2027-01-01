@@ -321,6 +321,7 @@ pub fn monitor_core_tools() -> Vec<Value> {
     vec![
         def_load_tools(),
         crate::mode_tools::def_mac_spotlight(),
+        def_mac_screen_see(),
         crate::mode_tools::def_use_skill(),
         crate::mode_tools::def_exit_skill(),
         def_spawn_agent(),

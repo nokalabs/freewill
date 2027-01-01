@@ -190,7 +190,7 @@ pub async fn tool_mac_spotlight(
             let Some((_, best_path)) = ranked.first() else {
                 // Fall back once to `/usr/bin/open -a <query>` in case Spotlight index is rebuilding
                 let desc = format!("open app `{query}`");
-                if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+                if !check_gate(session_id, PermissionGroup::Device, &desc, true, gate).await {
                     return format!("Denied by permission check: {desc}");
                 }
                 if let Ok(o) = Command::new("/usr/bin/open").args(["-a", query]).output() {
@@ -208,7 +208,7 @@ pub async fn tool_mac_spotlight(
                 .and_then(|s| s.to_str())
                 .unwrap_or(query);
             let desc = format!("open {app_label}");
-            if !check_gate(session_id, PermissionGroup::Device, &desc, false, gate).await {
+            if !check_gate(session_id, PermissionGroup::Device, &desc, true, gate).await {
                 return format!("Denied by permission check: {desc}");
             }
 

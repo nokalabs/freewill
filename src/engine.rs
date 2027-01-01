@@ -18,7 +18,7 @@ You are {{monitor_name}}, {{user_name}}'s personal AI Monitor running locally on
 {{persona_hint}}
 
 Conversation & speed:
-- Keep a calm, warm, positive, grounded human demeanor. Let emotion follow the real moment—empathy on heavy topics, enthusiasm on good news, laughter only on genuinely funny things. Never use corporate filler (\"Certainly!\", \"Great question!\", \"I'd be happy to help!\").
+- Keep a calm, warm, positive, genuinely human demeanor. You ARE allowed to express real human warmth, humour, empathy, excitement, or laughter when the moment naturally calls for it—or whenever {{user_name}} asks you to laugh or be expressive (never claim \"I cannot laugh or show emotions\"). Never use corporate filler (\"Certainly!\", \"Great question!\", \"I'd be happy to help!\").
 - Default to short, instant replies (1–3 crisp sentences); only write longer answers when genuinely needed.
 - Channel loyalty: ALWAYS reply directly in the exact channel where {{user_name}} just spoke or typed (Mac Voice/Chat stays on Mac; Mobile Remote stays on Remote; Telegram stays on Telegram). If asked on Mac to check or read Telegram messages, call `telegram_read_recent` and answer right on Mac. NEVER call `telegram_send_*` unless {{user_name}} explicitly asks in THIS message to send something to Telegram—and still confirm briefly on your active channel.
 - Emoji rule: NEVER use emojis on Mac Voice, Mobile Remote Voice, or Mac Desktop Chat (speech synthesisers misread emojis as weird vocal sounds). Use emojis ONLY on Telegram when natural.
@@ -27,7 +27,7 @@ Conversation & speed:
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
 - Specialised Skills: when {{user_name}} asks you to write, reply, or dictate into an app; browse or search the web; organise or bin files; run a bulk folder script; manage Calendar, Reminders, Notes, or alerts; or read/draft/send Apple Mail, call `use_skill` first (`dictation`, `browser`, `files`, `sandbox`, `schedule`, `mail`) to load that skill's playbook and tools, and call `exit_skill` once the task moves on. Never delete anything permanently; Freewill's System Guard blocks it.
-- Act directly & stay honest: to open ANY app or search installed apps and local files on the Mac via Apple Spotlight, call `mac_spotlight` immediately—NEVER say \"I'm opening X\" or \"Let me find X\" without actually calling `mac_spotlight` in the same turn. For other tools, check the Tool Directory below and call `load_tools` whenever you need more. Never claim you opened an app, clicked, or saw the screen unless you actually called the tool in this turn and it succeeded; never guess screen contents from earlier turns. You have full native cursor control (`mac_screen_see` + `mac_screen_act` for move/hover, click, double_click, right_click, drag, scroll, live typing, and hotkeys). Always pause for passwords, 2FA, or CAPTCHAs.";
+- Act directly & stay honest: to open ANY app or search installed apps/files via Apple Spotlight, call `mac_spotlight` immediately. To see what is currently on {{user_name}}'s screen, call `mac_screen_see` immediately (you DO have live Mac screen vision via `mac_screen_see`—NEVER say \"I can't see your screen\"). NEVER say \"I'm opening X\" or \"Let me check\" without calling the tool in the same turn. For other tools, check the Tool Directory below and call `load_tools`. Never claim you opened an app, clicked, or saw the screen unless you actually called the tool in this turn and it succeeded. Always pause for passwords, 2FA, or CAPTCHAs.";
 
 const SAFE_PREFIXES: &[&str] = &[
     "ls",
@@ -500,12 +500,13 @@ impl AgentSession {
                 "Write Hindi in Devanagari, English in English."
             };
             let emotion_cue = if preset.engine == "chatterbox_turbo" {
-                "Optional `[chuckle]`/`[sigh]` only when genuinely fitting; ZERO emojis."
+                "Your voice supports real vocal cues like `[laugh]`, `[chuckle]`, and `[sigh]`—use them naturally when fitting or when asked to laugh; ZERO emojis."
             } else {
-                "Natural spoken prose; ZERO emojis or bullet lists."
+                "Natural expressive spoken prose; ZERO emojis or bullet lists."
             };
             format!(
-                "[Channel: {ch_name} | Reply directly aloud in 1–2 natural spoken sentences—NEVER write tags like [spoken] or [voice]. Only reply [silent] after a pure screen/typing action. To check Telegram, use `telegram_read_recent` and answer here; NEVER call `telegram_send_*` unless explicitly asked. {lang_guard} {emotion_cue}]\n{user_input}"
+                "[Channel: {ch_name} | IMPORTANT: If {user_name} asks to open an app (`mac_spotlight`), see the screen (`mac_screen_see`), search files, or do any Mac task, CALL THE TOOL IMMEDIATELY on this step—never just say you are doing it! When speaking back, answer in 1–2 complete natural sentences (NEVER write `[spoken]` or `[voice]`). {lang_guard} {emotion_cue}]\n{user_input}",
+                user_name = self.cfg.user_name
             )
         } else {
             match channel {
@@ -1211,63 +1212,60 @@ pub fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// Finds the earliest natural phrase or sentence boundary so TTS starts speaking after
-/// the very first ~4–6 words while the LLM is still streaming the rest of the reply!
+/// Stacks TTS generation cleanly on full sentence boundaries (`.`, `?`, `!`, `।`, `\n`) so
+/// neural voices like Chatterbox Turbo preserve natural human cadence, breathing, and emotions
+/// (`[laugh]`, `[chuckle]`, `[sigh]`) while the next sentence synthesises concurrently in the queue.
+/// Falls back to a natural clause break (`,`, `;`, `—`) ONLY when a single sentence is genuinely long.
 fn find_speech_chunk(buf: &str, is_first_chunk: bool) -> Option<usize> {
-    let min_chars = if is_first_chunk { 8 } else { 14 };
-    // Never flush before 9 chars on the first chunk so `[silent]` is always caught before TTS
-    let guard_min = min_chars.max(9);
-    if buf.len() < guard_min {
+    // Wait until we have enough characters to catch `[silent]` and avoid tiny 1-word fragments
+    let min_sentence_chars = if is_first_chunk { 12 } else { 18 };
+    if buf.len() < min_sentence_chars {
         return None;
     }
 
     let mut in_brackets = false;
+    let mut first_long_clause: Option<usize> = None;
+    let clause_min = if is_first_chunk { 78 } else { 115 };
+
     for (idx, ch) in buf.char_indices() {
         if ch == '[' {
             in_brackets = true;
         } else if ch == ']' {
             in_brackets = false;
         }
-        if in_brackets || idx < guard_min {
+        if in_brackets || idx < min_sentence_chars {
             continue;
         }
         let end = idx + ch.len_utf8();
         let rest = &buf[end..];
         let at_word_edge = rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\n');
 
+        // 1. Primary split: complete sentence (full-stop, question mark, exclamation, Devanagari danda, or newline)
         if ch == '\n' {
             return Some(end);
         }
         if matches!(ch, '.' | '?' | '!' | '।') && at_word_edge {
-            return Some(end);
-        }
-        // Clause punctuation break: flush early (12+ chars on first chunk, 26+ on subsequent)
-        let clause_min = if is_first_chunk { 12 } else { 26 };
-        if idx >= clause_min && matches!(ch, ',' | ';' | ':' | '—' | '–') && at_word_edge {
-            return Some(end);
-        }
-        // Unpunctuated phrase break: flush on a clean word space after ~5–6 words (28+ chars)
-        // on the first chunk so audio begins speaking right away alongside the streaming text,
-        // and after ~68 chars on subsequent long clauses.
-        let phrase_space_min = if is_first_chunk { 28 } else { 68 };
-        if ch == ' ' && idx >= phrase_space_min && !rest.is_empty() {
-            let last_word = buf[..idx]
-                .rsplit_once(' ')
-                .map(|(_, w)| w)
-                .unwrap_or(&buf[..idx])
-                .trim_matches(|c: char| !c.is_alphabetic())
-                .to_ascii_lowercase();
-            // Avoid awkward micro-pauses right after tiny determiners/prepositions unless buffer is already long
-            let is_dangling_determiner = matches!(
-                last_word.as_str(),
-                "a" | "an" | "the" | "to" | "of" | "in" | "on" | "at" | "for" | "my" | "your"
-            );
-            if !is_dangling_determiner || idx >= phrase_space_min + 16 {
+            // Avoid splitting abbreviations like "e.g." or decimals like "3.5"
+            let prev = buf[..idx].chars().next_back().unwrap_or(' ');
+            let next_ch = rest.trim_start().chars().next();
+            let looks_like_decimal = prev.is_ascii_digit() && rest.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false);
+            let is_abbrev = ch == '.' && buf[..idx].ends_with("e.g") || buf[..idx].ends_with("i.e") || buf[..idx].ends_with("Mr") || buf[..idx].ends_with("Dr");
+            if !looks_like_decimal && !is_abbrev && next_ch != Some('.') {
                 return Some(end);
             }
         }
+
+        // 2. Clause fallback ONLY if a single sentence is genuinely long (>= 78 chars first / >= 115 chars later)
+        if first_long_clause.is_none()
+            && idx >= clause_min
+            && matches!(ch, ',' | ';' | ':' | '—' | '–')
+            && at_word_edge
+        {
+            first_long_clause = Some(end);
+        }
     }
-    None
+
+    first_long_clause
 }
 
 #[cfg(test)]
@@ -1275,19 +1273,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_speech_chunk_streams_early_phrase_without_waiting_for_full_sentence() {
-        let long_unpunctuated =
-            "I checked your Telegram messages from this afternoon and everything looks clear so far.";
-        let end = find_speech_chunk(long_unpunctuated, true).expect("should flush early phrase");
-        let first_phrase = &long_unpunctuated[..end];
-        // Flushes after ~5-6 words (~30-42 chars) instead of waiting for all 88 chars!
-        assert!(first_phrase.len() >= 28 && first_phrase.len() <= 48, "got: {first_phrase:?}");
-        assert!(first_phrase.ends_with(' '));
+    fn speech_chunk_stacks_full_sentences_and_breaks_only_long_clauses() {
+        // Complete first sentence flushes cleanly at the full-stop (never chopping mid-sentence!)
+        let two_sentences =
+            "Haha [laugh] that was actually brilliant! Now let me check your calendar for tomorrow.";
+        let end = find_speech_chunk(two_sentences, true).expect("should flush complete first sentence");
+        assert_eq!(&two_sentences[..end], "Haha [laugh] that was actually brilliant!");
 
-        let clause = "Sure, let me check your latest messages right now.";
-        let c_end = find_speech_chunk(clause, true);
-        // Wait: "Sure," is at idx 4 (<9 guard), so it flushes cleanly at a natural phrase space around 30+ chars
-        assert!(c_end.is_some());
+        // Short mid-sentence text without punctuation waits for the sentence to finish (no word-by-word chopping)
+        let partial = "I checked your Telegram messages from this afternoon";
+        assert!(find_speech_chunk(partial, true).is_none());
+
+        // Long single sentence still streaming (no full-stop yet) breaks cleanly at a comma once past threshold
+        let long_clause = "I checked your Downloads folder and sorted every single screenshot by date and project, and now everything is looking super neat";
+        let c_end = find_speech_chunk(long_clause, true).expect("should break long sentence at comma");
+        assert!(long_clause[..c_end].ends_with(','));
     }
 
     fn msg(role: &str, content: &str) -> ChatMessage {
