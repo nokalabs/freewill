@@ -72,18 +72,18 @@ pub const VOICE_CATALOG: &[VoicePreset] = &[
     VoicePreset {
         id: "meera_hi",
         label: "Meera",
-        engine: "chatterbox_mtl",
-        hf_repo: "mlx-community/chatterbox-4bit",
+        engine: "omnivoice",
+        hf_repo: "mlx-community/OmniVoice-4bit",
         ref_url: "https://storage.googleapis.com/chatterbox-demo-samples/mtl_prompts/hi_f1.flac",
-        languages: "Hindi & English",
+        languages: "Hindi, English & 600+ langs",
         gender: "Female",
-        tier: "Bilingual",
+        tier: "Multilingual",
         supports_hindi: true,
-        traits: "Natural female voice that switches smoothly between Hindi (Devanagari) and English.",
-        size_label: "~580 MB",
-        expected_mb: 580,
+        traits: "Fast multilingual female voice (OmniVoice). Speaks Hindi, English, Hinglish and 600+ languages naturally.",
+        size_label: "~1.1 GB",
+        expected_mb: 1120,
         min_ram_gb: 8,
-        min_disk_gb: 2,
+        min_disk_gb: 3,
         requires_apple_silicon: true,
     },
     VoicePreset {
@@ -130,6 +130,10 @@ pub fn is_voice_installed(id: &str) -> bool {
             hf_repo_cached(preset.hf_repo) && (!needs_ref || voice_ref_path(preset.id).exists())
         }
         "chatterbox_mtl" => hf_repo_cached(preset.hf_repo) && voice_ref_path(preset.id).exists(),
+        "omnivoice" => {
+            hf_omnivoice_cached(preset.hf_repo)
+                && (!needs_ref || voice_ref_path(preset.id).exists())
+        }
         _ => false,
     }
 }
@@ -154,10 +158,20 @@ pub fn delete_voice_assets(id: &str, active_voice_id: &str) -> Result<()> {
         bail!("Unknown voice model: {target}");
     };
     match preset.engine {
-        "chatterbox_turbo" | "chatterbox_mtl" => {
+        "chatterbox_turbo" | "chatterbox_mtl" | "omnivoice" => {
             let ref_p = voice_ref_path(preset.id);
             if ref_p.exists() {
                 let _ = std::fs::remove_file(&ref_p);
+            }
+            if let Ok(samples_dir) = home_dir().map(|r| r.join("samples")) {
+                if let Ok(rd) = std::fs::read_dir(&samples_dir) {
+                    let prefix = format!("{}.", preset.id);
+                    for e in rd.flatten() {
+                        if e.file_name().to_string_lossy().starts_with(&prefix) {
+                            let _ = std::fs::remove_file(e.path());
+                        }
+                    }
+                }
             }
             let shared_other_installed = VOICE_CATALOG.iter().any(|v| {
                 v.id != preset.id
@@ -236,6 +250,36 @@ fn hf_repo_cached(repo_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn hf_omnivoice_cached(repo_id: &str) -> bool {
+    let Some(repo_dir) = hf_repo_dir(repo_id) else {
+        return false;
+    };
+    let snapshots = repo_dir.join("snapshots");
+    if !snapshots.exists() {
+        return false;
+    }
+    std::fs::read_dir(&snapshots)
+        .ok()
+        .map(|mut d| {
+            d.any(|e| {
+                e.ok()
+                    .map(|entry| {
+                        let main_ok = std::fs::metadata(entry.path().join("model.safetensors"))
+                            .map(|m| m.len() >= 50_000_000)
+                            .unwrap_or(false);
+                        let tok_ok = std::fs::metadata(
+                            entry.path().join("audio_tokenizer/model.safetensors"),
+                        )
+                        .map(|m| m.len() >= 100_000_000)
+                        .unwrap_or(false);
+                        main_ok && tok_ok
+                    })
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
 fn dir_bytes(path: &Path) -> u64 {
     std::fs::read_dir(path)
         .ok()
@@ -283,9 +327,60 @@ def reply(obj):
 
 kokoro_inst = None
 mlx_models = {}
+ov_ref_cache = {}
 
 def has_devanagari(text):
     return any('\u0900' <= ch <= '\u097F' for ch in text)
+
+def resolve_hf_snap(repo):
+    import glob
+    folder = "models--" + repo.replace("/", "--")
+    snaps = sorted(glob.glob(os.path.expanduser(f"~/.cache/huggingface/hub/{folder}/snapshots/*")))
+    for s in reversed(snaps):
+        if os.path.exists(os.path.join(s, "model.safetensors")):
+            return s
+    raise RuntimeError(f"Cached snapshot not found for {repo}")
+
+def load_omnivoice(repo):
+    if repo in mlx_models:
+        return mlx_models[repo]
+    from pathlib import Path
+    import mlx.core as mx
+    from mlx_audio.tts.models.omnivoice import Model, ModelConfig
+    snap = Path(resolve_hf_snap(repo))
+    cfg = json.loads((snap / "config.json").read_text())
+    raw = mx.load(str(snap / "model.safetensors"))
+    manifest_path = snap / "mlx_manifest.json"
+    qmeta = {}
+    if manifest_path.exists():
+        qmeta = json.loads(manifest_path.read_text()).get("quantization", {}).get("tensors", {})
+    unpacked = {}
+    for k, v in raw.items():
+        if k.endswith(".scales"):
+            continue
+        sk = k + ".scales"
+        if sk in raw:
+            sc = raw[sk].astype(mx.float16)
+            cols = qmeta.get(k, {}).get("shape", [v.shape[0], v.shape[1] * v.shape[2] * 2])[-1]
+            lo = (v & 0x0F).astype(mx.float16) - 8.0
+            hi = ((v >> 4) & 0x0F).astype(mx.float16) - 8.0
+            vals = mx.stack([lo, hi], axis=-1).reshape(v.shape[0], v.shape[1], -1)
+            unpacked[k] = (vals * sc[:, :, None]).reshape(v.shape[0], -1)[:, :cols].astype(mx.bfloat16)
+        else:
+            unpacked[k] = v
+    mdl = Model(ModelConfig.from_dict(cfg))
+    mdl.load_weights(list(mdl.sanitize(unpacked).items()), strict=True)
+    mdl = Model.post_load_hook(mdl, snap)
+    mx.eval(mdl.parameters())
+    mlx_models[repo] = mdl
+    return mdl
+
+def get_ov_ref(repo, mdl, ref_audio):
+    key = (repo, ref_audio)
+    if key not in ov_ref_cache:
+        from mlx_audio.tts.models.omnivoice.utils import create_voice_clone_prompt
+        ov_ref_cache[key] = create_voice_clone_prompt(ref_audio, tokenizer=mdl.audio_tokenizer)
+    return ov_ref_cache[key]
 
 def load(repo):
     from mlx_audio.tts.utils import load_model
@@ -298,7 +393,7 @@ def run(mdl, **kw):
     chunks = [r.audio for r in mdl.generate(**kw)]
     if not chunks:
         raise RuntimeError("model returned no audio")
-    return np.asarray(mx.concatenate(chunks, axis=0)), int(getattr(mdl, "sample_rate", 24000))
+    return np.asarray(mx.concatenate(chunks, axis=0)).squeeze(), int(getattr(mdl, "sample_rate", 24000))
 
 reply({"ready": True})
 
@@ -320,6 +415,14 @@ for line in sys.stdin:
                         _ = run(mdl, text="Hi.")
                 else:
                     _ = run(mdl, text="Hi.", lang_code="en", ref_audio=ref_audio)
+            elif engine == "omnivoice":
+                mdl = load_omnivoice(req["hf_repo"])
+                ref_audio = req.get("ref_audio", "")
+                if ref_audio and os.path.exists(ref_audio):
+                    rt = get_ov_ref(req["hf_repo"], mdl, ref_audio)
+                    _ = run(mdl, text="Hi.", ref_tokens=rt, language="None", num_steps=16)
+                else:
+                    _ = run(mdl, text="Hi.", instruct="female, warm, clear", language="None", num_steps=16)
             elif engine == "kokoro_onnx":
                 from kokoro_onnx import Kokoro
                 if kokoro_inst is None:
@@ -344,6 +447,14 @@ for line in sys.stdin:
                 audio, sr = run(load(req["hf_repo"]), text=text, ref_audio=ref_audio)
             else:
                 audio, sr = run(load(req["hf_repo"]), text=text)
+        elif engine == "omnivoice":
+            mdl = load_omnivoice(req["hf_repo"])
+            ref_audio = req.get("ref_audio", "")
+            if ref_audio and os.path.exists(ref_audio):
+                rt = get_ov_ref(req["hf_repo"], mdl, ref_audio)
+                audio, sr = run(mdl, text=text, ref_tokens=rt, language="None", num_steps=16)
+            else:
+                audio, sr = run(mdl, text=text, instruct="female, warm, clear", language="None", num_steps=16)
         elif engine == "chatterbox_mtl":
             lang = "hi" if has_devanagari(text) else "en"
             audio, sr = run(
@@ -537,16 +648,27 @@ impl VoiceEngine {
         }
         let samples_dir = home_dir()?.join("samples");
         std::fs::create_dir_all(&samples_dir)?;
-        // Drop previews from earlier voice catalogs so no option can play someone else's sample.
+        let repo_slug: String = preset
+            .hf_repo
+            .rsplit('/')
+            .next()
+            .unwrap_or("default")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let cache_name = format!("{}.{}.{}.v3.wav", preset.id, preset.engine, repo_slug);
+        let cache_file = samples_dir.join(&cache_name);
+        // Drop any stale/legacy previews (including old `.v2.wav` from previous model engines)
+        // so a voice preview ALWAYS matches the exact currently deployed model & weights.
         if let Ok(rd) = std::fs::read_dir(&samples_dir) {
+            let prefix = format!("{}.", preset.id);
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
-                if name.ends_with(".wav") && !name.ends_with(".v2.wav") {
+                if (name.starts_with(&prefix) && name != cache_name) || name.ends_with(".v2.wav") {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
         }
-        let cache_file = samples_dir.join(format!("{}.v2.wav", preset.id));
         if let Ok(b) = std::fs::read(&cache_file) {
             if b.len() > 200 {
                 return Ok(b);
@@ -554,7 +676,9 @@ impl VoiceEngine {
         }
         let text = match preset.engine {
             "chatterbox_turbo" => "Hey! [chuckle] Good to see you. So, um, what are we working on today?",
-            "chatterbox_mtl" => "नमस्ते! आज हम क्या करने वाले हैं? Tell me, and let's get it done together.",
+            "chatterbox_mtl" | "omnivoice" => {
+                "नमस्ते! आज हम क्या करने वाले हैं? Tell me, and let's get it done together."
+            }
             _ => "Hey! Good to see you. What are we working on today?",
         };
         let wav_path = self
@@ -867,7 +991,7 @@ impl VoiceEngine {
                         .await
                         .unwrap_or_else(|e| Some(e.to_string()))
                     }
-                    "chatterbox_turbo" | "chatterbox_mtl" => {
+                    "chatterbox_turbo" | "chatterbox_mtl" | "omnivoice" => {
                         let py = root.join("tts-venv/bin/python");
                         let dl_script = format!(
                             "from huggingface_hub import snapshot_download; snapshot_download(repo_id={:?})",
@@ -875,6 +999,7 @@ impl VoiceEngine {
                         );
                         let ref_url = preset.ref_url;
                         let hf_repo = preset.hf_repo;
+                        let eng = preset.engine;
                         let preset_id = preset.id.to_string();
                         tokio::task::spawn_blocking(move || {
                             if !ref_url.is_empty() {
@@ -891,7 +1016,12 @@ impl VoiceEngine {
                                     return Some("Failed downloading voice reference sample.".to_string());
                                 }
                             }
-                            if hf_repo_cached(hf_repo) {
+                            let already_cached = if eng == "omnivoice" {
+                                hf_omnivoice_cached(hf_repo)
+                            } else {
+                                hf_repo_cached(hf_repo)
+                            };
+                            if already_cached {
                                 return None;
                             }
                             match Command::new(&py)
@@ -1401,6 +1531,7 @@ pub fn strip_meta_stage_tags(s: &str) -> String {
 /// `chatterbox_turbo`; every other `[...]` tag (including hallucinated `[spoken]`) is ALWAYS removed.
 fn clean_for_speech(s: &str, engine: &str) -> String {
     let allow_chatterbox_cues = engine == "chatterbox_turbo";
+    let allow_omnivoice_cues = engine == "omnivoice";
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -1421,6 +1552,12 @@ fn clean_for_speech(s: &str, engine: &str) -> String {
                     if allow_chatterbox_cues && VALID_CHATTERBOX_CUES.contains(&inner.as_str()) {
                         for c in &chars[i..=i + end] {
                             out.push(*c);
+                        }
+                    } else if allow_omnivoice_cues {
+                        match inner.as_str() {
+                            "laugh" | "chuckle" | "laughter" => out.push_str("[laughter]"),
+                            "sigh" => out.push_str("[sigh]"),
+                            _ => {}
                         }
                     }
                     i += end + 1;
