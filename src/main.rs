@@ -1,5 +1,6 @@
 mod agents;
 mod aiplug;
+mod asr;
 mod channels;
 mod config;
 mod conversations;

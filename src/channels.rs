@@ -271,6 +271,18 @@ struct VoiceDeleteReq {
 }
 
 #[derive(Deserialize)]
+struct SpeechPackReq {
+    pack_id: String,
+    #[serde(default = "default_true")]
+    enable_on_complete: bool,
+}
+
+#[derive(Deserialize)]
+struct SpeechAutoDetectReq {
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
 struct TelegramSettingsReq {
     bot_token: String,
     allowed_chat_id: Option<i64>,
@@ -577,21 +589,16 @@ pub fn build_router(state: AppState) -> Router {
                 let cfg = st.cfg.read().await.clone();
                 // NEVER lock `st.agent` here — active LLM/tool turns must never stall the UI or Settings!
                 let client = AiplugClient::from_config(&cfg);
-                let (aiplug_info, vst, dl_status) = tokio::join!(
+                let (aiplug_info, vst, dl_status, speech_dl) = tokio::join!(
                     client.runtime_info(),
                     st.voice.current_settings(),
                     st.voice.download_progress(),
+                    st.voice.asr.download_progress(),
                 );
                 let transports = list_aiplug_transports(&cfg);
                 let voice_ready = !vst.voice_id.trim().is_empty() && is_voice_installed(&vst.voice_id);
 
-                let best_voice = if st.system.supports(12, 3, true).0 {
-                    "aria_en_hq"
-                } else if st.system.supports(8, 2, true).0 {
-                    "aria_en"
-                } else {
-                    "maya_lite"
-                };
+                let best_voice = "aria_en";
 
                 let voices: Vec<Value> = VOICE_CATALOG
                     .iter()
@@ -611,6 +618,7 @@ pub fn build_router(state: AppState) -> Router {
                             "hf_repo": v.hf_repo,
                             "languages": v.languages,
                             "gender": v.gender,
+                            "tier": v.tier,
                             "supports_hindi": v.supports_hindi,
                             "traits": v.traits,
                             "size_label": v.size_label,
@@ -620,6 +628,30 @@ pub fn build_router(state: AppState) -> Router {
                             "recommended": v.id == best_voice,
                             "supported": supported,
                             "disabled_reason": reason,
+                        })
+                    })
+                    .collect();
+
+                let (enabled_speech_packs, speech_auto_detect) =
+                    st.voice.asr.current_preferences().await;
+                let speech_packs: Vec<Value> = crate::asr::SPEECH_PACKS
+                    .iter()
+                    .map(|p| {
+                        let is_dl =
+                            speech_dl.state == "downloading" && speech_dl.target_pack == p.id;
+                        let installed = !is_dl && crate::asr::is_pack_installed(p.id);
+                        let enabled = installed && enabled_speech_packs.iter().any(|x| x == p.id);
+                        json!({
+                            "id": p.id,
+                            "label": p.label,
+                            "languages_label": p.languages_label,
+                            "primary_lang": p.primary_lang,
+                            "codes": p.codes,
+                            "size_label": p.size_label,
+                            "recommended": p.recommended,
+                            "installed": installed,
+                            "enabled": enabled,
+                            "downloading": is_dl,
                         })
                     })
                     .collect();
@@ -663,6 +695,10 @@ pub fn build_router(state: AppState) -> Router {
                     "orb_position": cfg.orb_position,
                     "voices": voices,
                     "download": dl_status,
+                    "speech_packs": speech_packs,
+                    "speech_auto_detect": speech_auto_detect,
+                    "speech_lid_installed": crate::asr::is_lid_installed(),
+                    "speech_download": speech_dl,
                     "telegram_configured": cfg.telegram.bot_token.is_some(),
                     "telegram_chat_id": cfg.telegram.allowed_chat_id,
                     "mcp_count": cfg.mcp_servers.len(),
@@ -809,6 +845,84 @@ pub fn build_router(state: AppState) -> Router {
                     .await
                     .unwrap_or_else(|e| Err(anyhow::anyhow!(e.to_string())));
                 match res {
+                    Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
+                    Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
+                }
+            }),
+        )
+        .route(
+            "/api/speech/progress",
+            get(|State(st): State<AppState>| async move {
+                Json(st.voice.asr.download_progress().await)
+            }),
+        )
+        .route(
+            "/api/speech/download",
+            post(|State(st): State<AppState>, Json(req): Json<SpeechPackReq>| async move {
+                let pid = req.pack_id.trim().to_string();
+                if crate::asr::pack_by_id(&pid).is_none() {
+                    return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "Unknown speech pack" }))).into_response();
+                }
+                if crate::asr::is_pack_installed(&pid) {
+                    return (StatusCode::OK, Json(json!({ "ok": true, "downloading": false }))).into_response();
+                }
+                st.voice.asr.start_pack_download(pid, Arc::clone(&st.cfg), req.enable_on_complete);
+                (StatusCode::OK, Json(json!({ "ok": true, "downloading": true }))).into_response()
+            }),
+        )
+        .route(
+            "/api/speech/toggle",
+            post(|State(st): State<AppState>, Json(req): Json<SpeechPackReq>| async move {
+                let pid = req.pack_id.trim().to_string();
+                if crate::asr::pack_by_id(&pid).is_none() {
+                    return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "Unknown speech pack" }))).into_response();
+                }
+                if !crate::asr::is_pack_installed(&pid) {
+                    return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "Download this language pack first." }))).into_response();
+                }
+                let mut disk_cfg = load_config().unwrap_or_default();
+                let mut packs = disk_cfg.speech_packs.clone();
+                if let Some(idx) = packs.iter().position(|x| x == &pid) {
+                    if packs.len() <= 1 && !disk_cfg.speech_auto_detect {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({ "ok": false, "error": "Keep at least one speech language pack enabled (or enable Auto-detect)." })),
+                        )
+                            .into_response();
+                    }
+                    packs.remove(idx);
+                } else {
+                    packs.push(pid);
+                }
+                disk_cfg.speech_packs = packs.clone();
+                let auto_detect = disk_cfg.speech_auto_detect;
+                let _ = save_config(&disk_cfg);
+                *st.cfg.write().await = disk_cfg;
+                st.voice.asr.update_preferences(packs.clone(), auto_detect).await;
+                (StatusCode::OK, Json(json!({ "ok": true, "speech_packs": packs }))).into_response()
+            }),
+        )
+        .route(
+            "/api/speech/auto-detect",
+            post(|State(st): State<AppState>, Json(req): Json<SpeechAutoDetectReq>| async move {
+                let mut disk_cfg = load_config().unwrap_or_default();
+                disk_cfg.speech_auto_detect = req.enabled;
+                let packs = disk_cfg.speech_packs.clone();
+                let _ = save_config(&disk_cfg);
+                *st.cfg.write().await = disk_cfg;
+                st.voice.asr.update_preferences(packs, req.enabled).await;
+                Json(json!({ "ok": true, "speech_auto_detect": req.enabled }))
+            }),
+        )
+        .route(
+            "/api/speech/delete",
+            post(|State(st): State<AppState>, Json(req): Json<SpeechPackReq>| async move {
+                let pid = req.pack_id.trim().to_string();
+                let dl = st.voice.asr.download_progress().await;
+                if dl.state == "downloading" && dl.target_pack == pid {
+                    return (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "Language pack is currently downloading." }))).into_response();
+                }
+                match st.voice.asr.delete_pack(&pid).await {
                     Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))).into_response(),
                     Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
                 }

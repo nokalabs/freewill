@@ -2672,8 +2672,8 @@
       const voices = runtime.voices || [];
       const recVoice = voices.find((v) => v.id === runtime.voice_id && v.supported)
         || voices.find((v) => v.installed && v.supported)
-        || voices.find((v) => v.id === 'aria_en_hq' && v.supported)
         || voices.find((v) => v.id === 'aria_en' && v.supported)
+        || voices.find((v) => v.id === 'ethan_en' && v.supported)
         || voices.find((v) => v.supported);
       const activeCloud = (aiSt.providers || []).find((p) => p.active && p.name !== 'ollama' && aiSt.working);
 
@@ -3029,9 +3029,9 @@
               <div class="panel-row">
                 <span style="display:flex;align-items:center;gap:10px;min-width:0">
                   <button type="button" class="status-dot check-btn ${dotCls}" data-ob-voice-dl="${escapeHtml(v.id)}" data-installed="${v.installed ? 'true' : 'false'}" aria-pressed="${sel && v.installed ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${isDlThis ? 'disabled' : ''}>${dotIcon}</button>
-                  <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small>${v.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
+                  <span class="panel-title" style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px">${escapeHtml(v.label)}<span class="tag">${escapeHtml(v.gender || '')}</span><span class="tag">${escapeHtml(v.languages)}</span>${v.tier ? `<span class="tag">${escapeHtml(v.tier)}</span>` : ''}<span class="tag">${escapeHtml(v.size_label)}</span>${v.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
                 </span>
-                <span class="tag" data-ob-v-pct="${escapeHtml(v.id)}">${isDlThis ? `Downloading ${vDl.percent || 5}%` : (v.installed ? 'Ready' : escapeHtml(v.size_label))}</span>
+                <span class="tag" data-ob-v-pct="${escapeHtml(v.id)}">${isDlThis ? `Downloading ${Number(vDl.percent) || 5}%` : (v.installed ? 'Ready' : 'Download')}</span>
               </div>
               <div class="voice-meta" style="margin-left:34px;margin-bottom:${isDlThis ? '6px' : '0'}">${escapeHtml(v.traits)}</div>
               ${isDlThis ? `
@@ -3889,9 +3889,11 @@
 
     let voicePollTimer = null;
     let offlinePollTimer = null;
+    let speechPollTimer = null;
     function stopVoicePoll() {
       if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null; }
       if (offlinePollTimer) { clearInterval(offlinePollTimer); offlinePollTimer = null; }
+      if (speechPollTimer) { clearInterval(speechPollTimer); speechPollTimer = null; }
       if (remotePollTimer) { clearInterval(remotePollTimer); remotePollTimer = null; }
     }
 
@@ -4658,6 +4660,11 @@
       const isAnyDownloading = dl.state === 'downloading' && !!dl.target_voice;
       const textOnlyActive = curId === '';
 
+      const speechPacks = runtime.speech_packs || [];
+      const speechAuto = !!runtime.speech_auto_detect;
+      const sDl = runtime.speech_download || { state: 'idle', percent: 0, detail: '', target_pack: '' };
+      const isAnySpeechDl = sDl.state === 'downloading' && !!sDl.target_pack;
+
       const curOrbPos = runtime.orb_position || 'bottom-right';
       const orbCorners = [
         { id: 'top-left', label: 'Top Left' },
@@ -4665,6 +4672,46 @@
         { id: 'bottom-left', label: 'Bottom Left' },
         { id: 'bottom-right', label: 'Bottom Right' }
       ];
+
+      const renderSpeechCard = (p) => {
+        const isDlThis = isAnySpeechDl && sDl.target_pack === p.id;
+        const isErrThis = sDl.state === 'error' && sDl.target_pack === p.id;
+        const isOn = !isDlThis && !!p.installed && !!p.enabled;
+        const dotCls = isDlThis ? 'busy' : (!p.installed ? 'dl-btn' : (isOn ? 'ok' : ''));
+        const dotIcon = isDlThis ? SPIN_SVG : (!p.installed ? DOWNLOAD_SVG : (isOn ? CHECK_SVG : GHOST_CHECK_SVG));
+        const dotTitle = isDlThis
+          ? 'Downloading…'
+          : (!p.installed
+            ? `Download ${p.label} (${p.size_label})`
+            : (isOn ? `Click to disable ${p.label}` : `Click to enable ${p.label}`));
+        const statusRight = isDlThis
+          ? `<span class="tag" data-sdl-pct="${escapeHtml(p.id)}">Downloading ${Number(sDl.percent) || 5}%</span>`
+          : (isOn
+            ? `<span class="status-pill ok">Enabled</span>`
+            : (p.installed
+              ? `<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0"><span class="tag">${speechAuto ? 'Auto' : 'Downloaded'}</span><button class="icon-btn danger" type="button" data-delspeech="${escapeHtml(p.id)}" title="Delete downloaded language pack" aria-label="Delete ${escapeHtml(p.label)}">${TRASH_SVG}</button></span>`
+              : `<span class="tag" style="color:var(--muted)">Not downloaded</span>`));
+        return `
+          <div class="voice-card ${isOn ? 'selected' : ''}" data-speech-card="${escapeHtml(p.id)}">
+            <div class="panel-row">
+              <span style="display:flex;align-items:center;gap:10px;min-width:0">
+                <button type="button" class="status-dot check-btn ${dotCls}" data-pickspeech="${escapeHtml(p.id)}" data-installed="${p.installed ? 'true' : 'false'}" aria-pressed="${isOn ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${isDlThis ? 'disabled' : ''}>${dotIcon}</button>
+                <span class="panel-title" style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px">${escapeHtml(p.label)}<span class="tag">${escapeHtml(p.size_label)}</span>${p.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
+              </span>
+              ${statusRight}
+            </div>
+            <div class="voice-meta" style="margin-left:34px;margin-bottom:${isDlThis || isErrThis ? '8px' : '0'}">${escapeHtml(p.languages_label)}</div>
+            ${isDlThis ? `
+              <div style="margin:6px 0 4px 34px" data-sdl-box="${escapeHtml(p.id)}">
+                <div data-sdl-label="${escapeHtml(p.id)}" style="font-size:12px;color:var(--fg)">${escapeHtml(sDl.detail || 'Downloading…')}</div>
+                <div class="progress-track"><div data-sdl-fill="${escapeHtml(p.id)}" class="progress-fill" style="width:${Number(sDl.percent) || 5}%"></div></div>
+              </div>` : ''}
+            ${isErrThis ? `<div style="font-size:12px;color:#f87171;margin:4px 0 4px 34px">${escapeHtml(sDl.detail || 'Download failed')}</div>` : ''}
+          </div>`;
+      };
+
+      const featuredPacks = speechPacks.filter((p) => p.id === 'en_ru_uk' || p.id === 'hi_mr_ur' || p.installed || (isAnySpeechDl && sDl.target_pack === p.id));
+      const morePacks = speechPacks.filter((p) => !featuredPacks.some((f) => f.id === p.id));
 
       stBody.innerHTML = `
         <div class="panel-block" style="font-size:12.5px">
@@ -4686,10 +4733,32 @@
 
         <div class="panel-block" style="font-size:12.5px">
           <div class="panel-row">
+            <span class="panel-title">Speech Recognition Languages</span>
+            <span class="tag">TinyASR · On-device</span>
+          </div>
+          <div style="margin-top:6px;color:var(--muted)">Fast local speech-to-text for live voice and dictation. Download one or more ~30 MB language packs, enable several at once, or auto-detect between your downloaded packs.</div>
+          <div class="setting-row" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--divider)">
+            <div class="setting-text">Auto-detect between downloaded packs
+              <small>Uses TinyLID (~4 MB) to detect which downloaded language you are speaking.</small>
+            </div>
+            <input id="speechAutoToggle" class="toggle" type="checkbox" role="switch" aria-label="Auto-detect between downloaded packs" ${speechAuto ? 'checked' : ''} />
+          </div>
+        </div>
+
+        ${featuredPacks.map(renderSpeechCard).join('')}
+
+        ${morePacks.length ? `
+          <details class="voice-group" style="margin:6px 0 14px">
+            <summary><span>More speech languages</span><span>${morePacks.length}</span></summary>
+            <div style="margin-top:8px">${morePacks.map(renderSpeechCard).join('')}</div>
+          </details>` : ''}
+
+        <div class="panel-block" style="font-size:12.5px">
+          <div class="panel-row">
             <span class="panel-title">Local Voice Models</span>
             <span class="tag">${escapeHtml(sys.chip || 'Mac')} · ${escapeHtml(sys.ram_gb || '?')} GB</span>
           </div>
-          <div style="margin-top:6px">Open the floating voice orb anytime with <strong>⌥ Space</strong> or the wave button in chat. Download a voice first, then click its circle to enable it.</div>
+          <div style="margin-top:6px;color:var(--muted)">Open the floating voice orb anytime with <strong>⌥ Space</strong> or the wave button in chat. Download a voice first, then click its circle to enable it.</div>
         </div>
 
         <div class="voice-card ${textOnlyActive ? 'selected' : ''}">
@@ -4723,13 +4792,13 @@
               ? `<span class="status-pill ok">Enabled</span>`
               : (v.installed
                 ? `<span style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0"><span class="tag">Downloaded</span><button class="icon-btn danger" type="button" data-delvoice="${escapeHtml(v.id)}" title="Delete downloaded voice" aria-label="Delete ${escapeHtml(v.label)}">${TRASH_SVG}</button></span>`
-                : `<span class="tag" style="color:var(--muted)">${escapeHtml(v.size_label)}</span>`));
+                : `<span class="tag" style="color:var(--muted)">Not downloaded</span>`));
           return `
             <div class="voice-card ${isSel ? 'selected' : ''} ${locked ? 'locked' : ''}" data-voice-card="${escapeHtml(v.id)}">
               <div class="panel-row">
                 <span style="display:flex;align-items:center;gap:10px;min-width:0">
                   <button type="button" class="status-dot check-btn ${dotCls}" data-pickvoice="${escapeHtml(v.id)}" data-installed="${v.installed ? 'true' : 'false'}" aria-pressed="${isSel ? 'true' : 'false'}" title="${escapeHtml(dotTitle)}" ${locked || isDlThis ? 'disabled' : ''}>${dotIcon}</button>
-                  <span class="panel-title">${escapeHtml(v.label)} <small style="color:var(--muted);font-weight:400">${escapeHtml(v.languages)}</small>${v.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
+                  <span class="panel-title" style="display:inline-flex;align-items:center;flex-wrap:wrap;gap:5px">${escapeHtml(v.label)}<span class="tag">${escapeHtml(v.gender || '')}</span><span class="tag">${escapeHtml(v.languages)}</span>${v.tier ? `<span class="tag">${escapeHtml(v.tier)}</span>` : ''}<span class="tag">${escapeHtml(v.size_label)}</span>${v.recommended ? `<span class="tag rec">Recommended</span>` : ''}</span>
                 </span>
                 ${statusRight}
               </div>
@@ -4748,6 +4817,88 @@
             </div>`;
         }).join('')}
       `;
+
+      const speechAutoEl = document.getElementById('speechAutoToggle');
+      if (speechAutoEl) {
+        speechAutoEl.onchange = async (e) => {
+          const on = e.target.checked;
+          runtime.speech_auto_detect = on;
+          await fetch('/api/speech/auto-detect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: on })
+          }).catch(() => {});
+          await loadRuntime();
+          await renderSettingsTab();
+        };
+      }
+
+      function ensureSpeechDownloadPolling() {
+        if (speechPollTimer) { clearInterval(speechPollTimer); speechPollTimer = null; }
+        speechPollTimer = setInterval(async () => {
+          if (!stModal.open || activeStTab !== 'voice') {
+            clearInterval(speechPollTimer); speechPollTimer = null; return;
+          }
+          const st = await fetch('/api/speech/progress').then((r) => r.json()).catch(() => null);
+          if (!st) return;
+          runtime.speech_download = st;
+          const pid = st.target_pack || '';
+          const lbl = stBody.querySelector(`[data-sdl-label="${CSS.escape(pid)}"]`);
+          const fill = stBody.querySelector(`[data-sdl-fill="${CSS.escape(pid)}"]`);
+          const pctTag = stBody.querySelector(`[data-sdl-pct="${CSS.escape(pid)}"]`);
+          if (lbl) lbl.textContent = st.detail || 'Downloading…';
+          if (fill) fill.style.width = (Number(st.percent) || 5) + '%';
+          if (pctTag) pctTag.textContent = `Downloading ${Number(st.percent) || 5}%`;
+          if (st.state === 'ready' || st.state === 'error' || st.state === 'idle') {
+            clearInterval(speechPollTimer); speechPollTimer = null;
+            await loadRuntime();
+            await renderSettingsTab();
+          }
+        }, 550);
+      }
+
+      if (isAnySpeechDl) ensureSpeechDownloadPolling();
+
+      stBody.querySelectorAll('[data-pickspeech]').forEach((btn) => {
+        btn.onclick = async () => {
+          const pid = btn.dataset.pickspeech;
+          const inst = btn.dataset.installed === 'true';
+          btn.disabled = true;
+          btn.classList.remove('dl-btn');
+          btn.classList.add('busy');
+          btn.innerHTML = SPIN_SVG;
+          if (!inst) {
+            await fetch('/api/speech/download', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pack_id: pid, enable_on_complete: true })
+            }).catch(() => {});
+          } else {
+            await fetch('/api/speech/toggle', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pack_id: pid })
+            }).catch(() => {});
+          }
+          await loadRuntime();
+          await renderSettingsTab();
+        };
+      });
+
+      stBody.querySelectorAll('[data-delspeech]').forEach((btn) => {
+        btn.onclick = async () => {
+          const pid = btn.dataset.delspeech;
+          btn.disabled = true;
+          btn.innerHTML = SPIN_SVG;
+          await fetch('/api/speech/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pack_id: pid })
+          }).catch(() => {});
+          await loadRuntime();
+          await renderSettingsTab();
+        };
+      });
 
       stBody.querySelectorAll('[data-orb-pos]').forEach((btn) => {
         btn.onclick = async () => {

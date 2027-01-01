@@ -1,4 +1,5 @@
 use crate::aiplug::AiplugClient;
+use crate::asr::TinyAsrEngine;
 use crate::config::{home_dir, Config};
 use anyhow::{bail, Context, Result};
 use reqwest::multipart::{Form, Part};
@@ -23,6 +24,7 @@ pub struct VoicePreset {
     pub ref_url: &'static str,
     pub languages: &'static str,
     pub gender: &'static str,
+    pub tier: &'static str,
     pub supports_hindi: bool,
     pub traits: &'static str,
     pub size_label: &'static str,
@@ -40,11 +42,46 @@ pub const VOICE_CATALOG: &[VoicePreset] = &[
         hf_repo: "mlx-community/chatterbox-turbo-4bit",
         ref_url: "",
         languages: "English",
-        gender: "female",
+        gender: "Female",
+        tier: "Light",
         supports_hindi: false,
-        traits: "Warm and expressive. Laughs, sighs and says \"um\" the way people do.",
-        size_label: "~420 MB",
-        expected_mb: 420,
+        traits: "Warm, natural female voice. Fast 4-bit model with expressive chuckles and pauses.",
+        size_label: "~400 MB",
+        expected_mb: 400,
+        min_ram_gb: 8,
+        min_disk_gb: 2,
+        requires_apple_silicon: true,
+    },
+    VoicePreset {
+        id: "ethan_en",
+        label: "Ethan",
+        engine: "chatterbox_turbo",
+        hf_repo: "mlx-community/chatterbox-turbo-4bit",
+        ref_url: "https://storage.googleapis.com/chatterbox-demo-samples/prompts/Ethan.wav",
+        languages: "English",
+        gender: "Male",
+        tier: "Light",
+        supports_hindi: false,
+        traits: "Clear, calm male voice on the same fast 4-bit engine as Aria. Shares weights with Aria.",
+        size_label: "~400 MB",
+        expected_mb: 400,
+        min_ram_gb: 8,
+        min_disk_gb: 2,
+        requires_apple_silicon: true,
+    },
+    VoicePreset {
+        id: "meera_hi",
+        label: "Meera",
+        engine: "chatterbox_mtl",
+        hf_repo: "mlx-community/chatterbox-4bit",
+        ref_url: "https://storage.googleapis.com/chatterbox-demo-samples/mtl_prompts/hi_f1.flac",
+        languages: "Hindi & English",
+        gender: "Female",
+        tier: "Bilingual",
+        supports_hindi: true,
+        traits: "Natural female voice that switches smoothly between Hindi (Devanagari) and English.",
+        size_label: "~580 MB",
+        expected_mb: 580,
         min_ram_gb: 8,
         min_disk_gb: 2,
         requires_apple_silicon: true,
@@ -56,51 +93,24 @@ pub const VOICE_CATALOG: &[VoicePreset] = &[
         hf_repo: "mlx-community/chatterbox-turbo-8bit",
         ref_url: "",
         languages: "English",
-        gender: "female",
+        gender: "Female",
+        tier: "HQ",
         supports_hindi: false,
-        traits: "Same voice as Aria at higher precision. Slightly smoother, needs more memory.",
-        size_label: "~710 MB",
-        expected_mb: 710,
+        traits: "Higher-precision 8-bit Aria. Slightly smoother studio tone; uses more memory.",
+        size_label: "~680 MB",
+        expected_mb: 680,
         min_ram_gb: 12,
         min_disk_gb: 3,
         requires_apple_silicon: true,
     },
-    VoicePreset {
-        id: "meera_hi",
-        label: "Meera",
-        engine: "chatterbox_mtl",
-        hf_repo: "mlx-community/chatterbox-4bit",
-        ref_url: "https://storage.googleapis.com/chatterbox-demo-samples/mtl_prompts/hi_f1.flac",
-        languages: "Hindi and English",
-        gender: "female",
-        supports_hindi: true,
-        traits: "Female voice. Switches between Hindi (Devanagari) and English mid-conversation.",
-        size_label: "~610 MB",
-        expected_mb: 610,
-        min_ram_gb: 8,
-        min_disk_gb: 2,
-        requires_apple_silicon: true,
-    },
-    VoicePreset {
-        id: "maya_lite",
-        label: "Maya Compact",
-        engine: "kokoro_onnx",
-        hf_repo: "",
-        ref_url: "",
-        languages: "English",
-        gender: "female",
-        supports_hindi: false,
-        traits: "Small and instant, but plainer. For Macs with little memory.",
-        size_label: "~115 MB",
-        expected_mb: 115,
-        min_ram_gb: 4,
-        min_disk_gb: 1,
-        requires_apple_silicon: false,
-    },
 ];
 
 pub fn preset_by_id(id: &str) -> &'static VoicePreset {
-    let normalized = if id == "arjun_hi" { "meera_hi" } else { id };
+    let normalized = match id {
+        "arjun_hi" => "meera_hi",
+        "maya_lite" => "aria_en",
+        other => other,
+    };
     VOICE_CATALOG
         .iter()
         .find(|v| v.id == normalized)
@@ -114,14 +124,11 @@ pub fn is_voice_installed(id: &str) -> bool {
     let Some(preset) = VOICE_CATALOG.iter().find(|v| v.id == id) else {
         return false;
     };
+    let needs_ref = !preset.ref_url.is_empty();
     match preset.engine {
-        "kokoro_onnx" => home_dir()
-            .map(|r| {
-                r.join("models/kokoro-v1.0.int8.onnx").exists()
-                    && r.join("models/voices-v1.0.bin").exists()
-            })
-            .unwrap_or(false),
-        "chatterbox_turbo" => hf_repo_cached(preset.hf_repo),
+        "chatterbox_turbo" => {
+            hf_repo_cached(preset.hf_repo) && (!needs_ref || voice_ref_path(preset.id).exists())
+        }
         "chatterbox_mtl" => hf_repo_cached(preset.hf_repo) && voice_ref_path(preset.id).exists(),
         _ => false,
     }
@@ -147,32 +154,15 @@ pub fn delete_voice_assets(id: &str, active_voice_id: &str) -> Result<()> {
         bail!("Unknown voice model: {target}");
     };
     match preset.engine {
-        "kokoro_onnx" => {
-            if let Ok(root) = home_dir() {
-                let _ = std::fs::remove_file(root.join("models/kokoro-v1.0.int8.onnx"));
-                let _ = std::fs::remove_file(root.join("models/voices-v1.0.bin"));
-            }
-        }
-        "chatterbox_turbo" => {
-            let shared_active = VOICE_CATALOG.iter().any(|v| {
-                v.id != preset.id && v.hf_repo == preset.hf_repo && v.id == active_voice_id.trim()
-            });
-            if !shared_active {
-                if let Some(dir) = hf_repo_dir(preset.hf_repo) {
-                    if dir.exists() {
-                        std::fs::remove_dir_all(&dir)
-                            .with_context(|| format!("Failed removing {}", dir.display()))?;
-                    }
-                }
-            }
-        }
-        "chatterbox_mtl" => {
+        "chatterbox_turbo" | "chatterbox_mtl" => {
             let ref_p = voice_ref_path(preset.id);
             if ref_p.exists() {
                 let _ = std::fs::remove_file(&ref_p);
             }
             let shared_other_installed = VOICE_CATALOG.iter().any(|v| {
-                v.id != preset.id && v.hf_repo == preset.hf_repo && is_voice_installed(v.id)
+                v.id != preset.id
+                    && v.hf_repo == preset.hf_repo
+                    && (v.id == active_voice_id.trim() || is_voice_installed(v.id))
             });
             if !shared_other_installed {
                 if let Some(dir) = hf_repo_dir(preset.hf_repo) {
@@ -322,10 +312,14 @@ for line in sys.stdin:
             engine = req.get("engine", "")
             if engine in ("chatterbox_turbo", "chatterbox_mtl"):
                 mdl = load(req["hf_repo"])
+                ref_audio = req.get("ref_audio", "")
                 if engine == "chatterbox_turbo":
-                    _ = run(mdl, text="Hi.")
+                    if ref_audio and os.path.exists(ref_audio):
+                        _ = run(mdl, text="Hi.", ref_audio=ref_audio)
+                    else:
+                        _ = run(mdl, text="Hi.")
                 else:
-                    _ = run(mdl, text="Hi.", lang_code="en", ref_audio=req["ref_audio"])
+                    _ = run(mdl, text="Hi.", lang_code="en", ref_audio=ref_audio)
             elif engine == "kokoro_onnx":
                 from kokoro_onnx import Kokoro
                 if kokoro_inst is None:
@@ -345,7 +339,11 @@ for line in sys.stdin:
         os.close(fd)
 
         if engine == "chatterbox_turbo":
-            audio, sr = run(load(req["hf_repo"]), text=text)
+            ref_audio = req.get("ref_audio", "")
+            if ref_audio and os.path.exists(ref_audio):
+                audio, sr = run(load(req["hf_repo"]), text=text, ref_audio=ref_audio)
+            else:
+                audio, sr = run(load(req["hf_repo"]), text=text)
         elif engine == "chatterbox_mtl":
             lang = "hi" if has_devanagari(text) else "en"
             audio, sr = run(
@@ -386,6 +384,7 @@ pub struct VoiceSettings {
 #[derive(Clone)]
 pub struct VoiceEngine {
     http: reqwest::Client,
+    pub asr: TinyAsrEngine,
     whisper_url: String,
     whisper_bin: Option<PathBuf>,
     whisper_model: Option<PathBuf>,
@@ -419,6 +418,7 @@ impl VoiceEngine {
 
         Self {
             http: reqwest::Client::new(),
+            asr: TinyAsrEngine::from_config(cfg),
             whisper_url: format!("http://127.0.0.1:{}", cfg.whisper_port),
             whisper_bin,
             whisper_model,
@@ -437,7 +437,7 @@ impl VoiceEngine {
     }
 
     pub fn has_local_whisper(&self) -> bool {
-        self.whisper_bin.is_some() && self.whisper_model.is_some()
+        self.asr.has_any_installed() || (self.whisper_bin.is_some() && self.whisper_model.is_some())
     }
 
     pub async fn current_settings(&self) -> VoiceSettings {
@@ -505,12 +505,15 @@ impl VoiceEngine {
     }
 
     pub fn local_model_label(&self) -> String {
+        if let Some(lbl) = self.asr.status_label() {
+            return lbl;
+        }
         match (&self.whisper_bin, &self.whisper_model) {
             (Some(_), Some(m)) => m
                 .file_name()
                 .map(|n| format!("whisper.cpp ({})", n.to_string_lossy()))
                 .unwrap_or_else(|| "whisper.cpp".to_string()),
-            _ => "aiplug /v1/audio/transcriptions".to_string(),
+            _ => "TinyASR (no language pack downloaded yet)".to_string(),
         }
     }
 
@@ -758,7 +761,7 @@ impl VoiceEngine {
     ) {
         let status_lock = Arc::clone(&self.download_status);
         let settings_lock = Arc::clone(&self.settings);
-        let has_whisper = self.has_local_whisper();
+        let asr_engine = self.asr.clone();
 
         tokio::spawn(async move {
             let preset = preset_by_id(&voice_id);
@@ -781,45 +784,14 @@ impl VoiceEngine {
                 return;
             };
 
-            // 1. Ensure Whisper STT model exists if local whisper binary is present.
-            // On 16+ GB Apple Silicon Macs, prefer Large-v3-Turbo (Q5_0, ~547 MB) for near-cloud
-            // speech understanding across accents & fast speech; use Small on 8 GB Macs.
-            if !has_whisper {
-                let sys = crate::hardware::SystemProfile::detect();
-                let (whisper_file, whisper_dl_url) = if sys.apple_silicon && sys.ram_gb >= 16 {
-                    (
-                        "models/ggml-large-v3-turbo-q5_0.bin",
-                        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
-                    )
-                } else {
-                    (
-                        "models/ggml-small.bin",
-                        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
-                    )
-                };
-                let target_whisper = root.join(whisper_file);
-                if !target_whisper.exists() {
-                    {
-                        let mut st = status_lock.write().await;
-                        st.percent = 10;
-                        st.detail = "Downloading Whisper speech recognition model…".to_string();
-                    }
-                    let tw = target_whisper.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if let Some(parent) = tw.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        Command::new("curl")
-                            .args([
-                                "-sL",
-                                whisper_dl_url,
-                                "-o",
-                                &tw.to_string_lossy(),
-                            ])
-                            .status()
-                    })
-                    .await;
+            // 1. Ensure embedded TinyASR English pack + Silero VAD (~34 MB) exists if no speech pack is downloaded yet.
+            if !asr_engine.has_any_installed() {
+                {
+                    let mut st = status_lock.write().await;
+                    st.percent = 8;
+                    st.detail = "Downloading TinyASR English speech pack (~34 MB)…".to_string();
                 }
+                let _ = asr_engine.ensure_default_english_pack().await;
             }
 
             // 2. Download ONLY the selected voice's model assets (blocking I/O runs on spawn_blocking
@@ -902,6 +874,7 @@ impl VoiceEngine {
                             preset.hf_repo
                         );
                         let ref_url = preset.ref_url;
+                        let hf_repo = preset.hf_repo;
                         let preset_id = preset.id.to_string();
                         tokio::task::spawn_blocking(move || {
                             if !ref_url.is_empty() {
@@ -909,9 +882,17 @@ impl VoiceEngine {
                                 if let Some(dir) = ref_path.parent() {
                                     let _ = std::fs::create_dir_all(dir);
                                 }
-                                let _ = Command::new("curl")
+                                let ok = Command::new("curl")
                                     .args(["-sfL", ref_url, "-o", &ref_path.to_string_lossy()])
-                                    .status();
+                                    .status()
+                                    .map(|s| s.success())
+                                    .unwrap_or(false);
+                                if !ok {
+                                    return Some("Failed downloading voice reference sample.".to_string());
+                                }
+                            }
+                            if hf_repo_cached(hf_repo) {
+                                return None;
                             }
                             match Command::new(&py)
                                 .env("HF_HUB_DISABLE_XET", "1")
@@ -1061,13 +1042,23 @@ impl VoiceEngine {
         };
 
         // Run peak AGC normalisation + pure-Rust RNNoise neural denoiser + frame-level speech VAD (~2ms)
-        // before Whisper: boosts soft consonants, strips fan/AC/desk noise, and drops non-speech blips.
+        // before speech recognition: boosts soft consonants, strips fan/AC/desk noise, and drops non-speech blips.
         let wav_bytes = match tokio::task::spawn_blocking(move || denoise_wav_16k(wav_bytes)).await {
             Ok(Some(clean)) => clean,
             Ok(None) => return Ok(String::new()),
             Err(_) => audio_bytes.clone(),
         };
 
+        // 1. Primary embedded pure-Rust TinyASR (+ Silero VAD + optional tinylid auto-detect).
+        if let Ok(Some(tiny_text)) = self
+            .asr
+            .transcribe_wav_16k(&wav_bytes, monitor_name, user_name)
+            .await
+        {
+            return Ok(strip_whisper_artifacts(&tiny_text));
+        }
+
+        // 2. Legacy local whisper-server fallback if no TinyASR pack has been downloaded yet.
         if self.ensure_whisper_server().await.unwrap_or(false) {
             let vst = self.settings.read().await.clone();
             let supports_hindi = !vst.voice_id.trim().is_empty()

@@ -206,7 +206,7 @@ impl AgentSession {
         let monitor_name = self.cfg.effective_monitor_name();
         let persona_hint = if !active_voice_id.trim().is_empty() {
             let preset = preset_by_id(active_voice_id);
-            if preset.gender == "female" {
+            if preset.gender.eq_ignore_ascii_case("female") {
                 format!(
                     "Persona & voice: Your active voice ({}) is female—converse naturally as a woman, using feminine grammatical forms in Hindi/Hinglish (e.g. \"कर रही हूँ\", \"बताती हूँ\", \"समझ गई\").",
                     preset.label
