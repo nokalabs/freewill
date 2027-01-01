@@ -37,7 +37,7 @@
       overflow: hidden;
     }
 
-    /* Pill-less Floating Circular Orb (?hud=1): words float in crisp bold right over the gently dimmed orb */
+    /* Borderless Infinity Floating Orb (?hud=1): zero borders, zero backgrounds behind text */
     html:has(body.hud-mode), body.hud-mode {
       background: transparent !important;
     }
@@ -50,6 +50,7 @@
       align-items: center;
       justify-content: flex-end;
       padding: 0 8px;
+      background: transparent;
       pointer-events: none;
     }
     #hudRoot.corner-left {
@@ -57,13 +58,15 @@
     }
     body.hud-mode #hudRoot { display: flex; }
     .orb-circle {
-      width: 60px;
-      height: 60px;
+      width: 68px;
+      height: 68px;
+      border: none;
       border-radius: 50%;
       overflow: hidden;
-      background: rgba(14, 14, 19, 0.88);
-      backdrop-filter: blur(22px);
-      -webkit-backdrop-filter: blur(22px);
+      background: transparent;
+      box-shadow: none;
+      -webkit-mask-image: radial-gradient(circle, #000 44%, rgba(0, 0, 0, 0.72) 60%, transparent 74%);
+      mask-image: radial-gradient(circle, #000 44%, rgba(0, 0, 0, 0.72) 60%, transparent 74%);
       cursor: pointer;
       pointer-events: auto;
       display: flex;
@@ -73,22 +76,25 @@
       transition: opacity 240ms ease, transform 240ms ease, filter 240ms ease;
     }
     #hudRoot.has-text .orb-circle {
-      opacity: 0.34;
-      filter: blur(0.6px);
+      opacity: 0.30;
+      filter: blur(0.8px);
       transform: scale(0.95);
     }
-    .orb-circle canvas { width: 60px; height: 60px; display: block; }
+    .orb-circle canvas { width: 68px; height: 68px; display: block; background: transparent; }
     .orb-overlay {
       position: absolute;
       left: 8px;
       right: 8px;
       top: 50%;
       transform: translateY(-50%);
-      height: 30px;
+      height: 32px;
       display: flex;
       align-items: center;
+      background: transparent;
+      border: none;
+      box-shadow: none;
       pointer-events: none;
-      transition: opacity 220ms ease, transform 220ms ease;
+      transition: opacity 200ms ease, transform 200ms ease;
     }
     .orb-overlay.pill-hidden {
       opacity: 0;
@@ -100,20 +106,27 @@
       display: flex;
       align-items: center;
       justify-content: flex-end;
+      background: transparent;
     }
     #hudRoot.corner-left .orb-overlay-inner {
       justify-content: flex-start;
     }
-    .orb-overlay-inner.centered {
-      justify-content: flex-end;
-      padding-right: 4px;
+    /* Special status keys ("Listening...", "Working...", "Allow? Yes / No"): centered directly on the 68px orb */
+    .orb-overlay.is-status-key {
+      left: auto;
+      right: 8px;
+      width: 68px;
+      justify-content: center;
+    }
+    #hudRoot.corner-left .orb-overlay.is-status-key {
+      left: 8px;
+      right: auto;
+    }
+    .orb-overlay.is-status-key .orb-overlay-inner {
+      justify-content: center;
+      overflow: visible;
       -webkit-mask-image: none;
       mask-image: none;
-    }
-    #hudRoot.corner-left .orb-overlay-inner.centered {
-      justify-content: flex-start;
-      padding-right: 0;
-      padding-left: 4px;
     }
     .orb-overlay-inner.overflowing {
       justify-content: flex-end;
@@ -122,12 +135,26 @@
     }
     .orb-overlay-text {
       white-space: nowrap;
-      font-size: 13px;
+      font-size: 13.5px;
       font-weight: 600;
       letter-spacing: -0.015em;
-      color: rgba(255, 255, 255, 0.98);
-      text-shadow: 0 1px 10px rgba(0, 0, 0, 0.95), 0 0 18px rgba(0, 0, 0, 0.72);
+      color: #ffffff;
+      background: transparent;
+      text-shadow: 0 1px 12px rgba(0, 0, 0, 0.92), 0 0 22px rgba(0, 0, 0, 0.68);
       pointer-events: none;
+    }
+    @keyframes orbKeyPulse {
+      0%, 100% { opacity: 0.78; }
+      50% { opacity: 1; }
+    }
+    .orb-overlay.is-status-key .orb-overlay-text {
+      font-size: 10.5px;
+      font-weight: 500;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: rgba(235, 240, 255, 0.92);
+      text-shadow: 0 1px 10px rgba(0, 0, 0, 0.95), 0 0 16px rgba(0, 0, 0, 0.75);
+      animation: orbKeyPulse 1.8s ease-in-out infinite;
     }
     .orb-pos-grid {
       display: grid;
@@ -1283,10 +1310,10 @@
   </style>
 </head>
 <body>
-  <!-- Pill-less Floating Circular Orb (?hud=1): words float in crisp bold across the dimmed orb -->
+  <!-- Borderless Infinity Floating Orb (?hud=1): completely transparent text & infinity waves -->
   <div id="hudRoot">
     <div id="hudOrb" class="orb-circle" title="Click to stop voice">
-      <canvas id="hudWaveCanvas" width="120" height="120"></canvas>
+      <canvas id="hudWaveCanvas" width="136" height="136"></canvas>
     </div>
     <div id="hudTicker" class="orb-overlay pill-hidden">
       <div id="hudTickerInner" class="orb-overlay-inner centered"><span id="hudLabel" class="orb-overlay-text"></span></div>
@@ -1961,7 +1988,11 @@
         const cleaned = cleanTickerText(caption);
         hudLabel.textContent = cleaned;
         const hasText = !!cleaned;
-        if (hudTicker) hudTicker.classList.toggle('pill-hidden', !hasText);
+        const isStatusKey = hasText && !isLiveText;
+        if (hudTicker) {
+          hudTicker.classList.toggle('pill-hidden', !hasText);
+          hudTicker.classList.toggle('is-status-key', isStatusKey);
+        }
         if (hudRootEl) hudRootEl.classList.toggle('has-text', hasText);
         if (hudTickerInner) {
           if (!isLiveText) {
@@ -2293,7 +2324,7 @@
               chunks = preRoll.slice();
               chunks.push(copy);
               preRoll = [];
-              if (liveMode && !activeVoiceApproval) setWaveState('capturing', 'Hearing...');
+              if (liveMode && !activeVoiceApproval) setWaveState('capturing', 'Listening...');
             }
           } else {
             speechMs = Math.max(0, speechMs - frameMs * 0.6);

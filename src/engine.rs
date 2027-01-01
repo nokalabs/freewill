@@ -289,9 +289,9 @@ impl AgentSession {
             .unwrap_or("")
             .to_ascii_lowercase();
         let cfg_budget = self.cfg.max_context_tokens.max(2048);
-        // Local Ollama models run with `num_ctx: 4096` (see aiplug's Ollama transport).
+        // Local Ollama models run with `num_ctx: 16384` (see aiplug's Ollama transport).
         let budget = if transport.contains("ollama") {
-            cfg_budget.min(4096)
+            cfg_budget.min(16_384)
         } else {
             cfg_budget
         };
