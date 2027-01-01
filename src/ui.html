@@ -65,6 +65,11 @@
       align-items: center;
       padding: 4px 12px;
       pointer-events: none;
+      transition: opacity 200ms ease, transform 200ms ease;
+    }
+    .orb-pill.pill-hidden {
+      opacity: 0;
+      transform: translateY(4px);
     }
     .orb-pill-inner {
       width: 100%;
@@ -1238,8 +1243,8 @@
 <body>
   <!-- Bottom-right borderless circular floating Monitor (?hud=1): thin solid pill centered over 56px circle -->
   <div id="hudRoot">
-    <div id="hudTicker" class="orb-pill">
-      <div id="hudTickerInner" class="orb-pill-inner centered"><span id="hudLabel" class="orb-pill-text">Listening...</span></div>
+    <div id="hudTicker" class="orb-pill pill-hidden">
+      <div id="hudTickerInner" class="orb-pill-inner centered"><span id="hudLabel" class="orb-pill-text"></span></div>
     </div>
     <div id="hudOrb" class="orb-circle" title="Click to stop voice">
       <canvas id="hudWaveCanvas" width="112" height="112"></canvas>
@@ -1447,7 +1452,7 @@
       return String(text || '')
         .replace(/<(think|minimax:tool_call|tool_call|invoke|parameter)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, '')
         .replace(/[\[\]<>:\/]*minimax[\[\]<>:\/a-z_]*/gi, '')
-        .replace(/\s?\[(?:(?:soft|warm|light|gentle|quiet|small|slight)\s+)?(?:laugh|laughs|laughing|chuckle|chuckles|chuckling|giggle|giggles|sigh|sighs|sighing|gasp|gasps|cough|coughs|groan|sniff|shush|clear throat|clears throat|smile|smiles|smiling|exhale|inhale|pause|warmly|softly)\]/gi, '')
+        .replace(/\s?\[(?:(?:soft|warm|light|gentle|quiet|small|slight)\s+)?(?:laugh|laughs|laughing|chuckle|chuckles|chuckling|giggle|giggles|sigh|sighs|sighing|gasp|gasps|cough|coughs|groan|sniff|shush|clear throat|clears throat|smile|smiles|smiling|exhale|inhale|pause|warmly|softly|spoken|voice|aloud|reply|speaking|silent|speech|audio|action|assistant|monitor|thinking|thought|response|text)\]/gi, '')
         .replace(/\s{2,}/g, ' ');
     }
 
@@ -1488,6 +1493,7 @@
     const promptInput = document.getElementById('promptInput');
     const sendBtn = document.getElementById('sendBtn');
     const liveBtn = document.getElementById('liveBtn');
+    const hudTicker = document.getElementById('hudTicker');
     const hudLabel = document.getElementById('hudLabel');
     const hudTickerInner = document.getElementById('hudTickerInner');
     const runtimeMeta = document.getElementById('runtimeMeta');
@@ -1525,8 +1531,15 @@
 
     let conversations = [];
     let currentConvId = null;
-        let activeStTab = 'general';
+    let activeOrbConvId = null;
+    let activeStTab = 'general';
     let liveMode = false;
+
+    function syncLiveBtnState() {
+      if (!liveBtn) return;
+      const isActiveForThisConv = !!(activeOrbConvId && currentConvId && activeOrbConvId === currentConvId);
+      liveBtn.classList.toggle('active', isActiveForThisConv);
+    }
     let mode = 'idle';
     let streamAbort = null;
     let previewAudioEl = null;
@@ -1535,6 +1548,7 @@
     /* ---------------- Conversations Sidebar & History (Fresh New Conversation by Default) ---------------- */
     function renderEmptyConversation() {
       activeConvTitleEl.textContent = 'New conversation';
+      syncLiveBtnState();
       transcript.innerHTML = `
         <div class="empty-view">
           <strong>Start a conversation</strong>
@@ -1624,6 +1638,7 @@
 
     async function openConversation(cid, highlightSidebar) {
       currentConvId = cid;
+      syncLiveBtnState();
       if (highlightSidebar) renderConversationSidebar();
       const r = await fetch('/api/conversations/' + encodeURIComponent(cid));
       if (!r.ok) return;
@@ -1659,6 +1674,7 @@
     let playbackCtx = null;
     let outputAnalyser = null;
     let outputFreqData = null;
+    let outputTimeData = null;
     let audioQueue = [];
     let playingAudio = false;
     let currentSource = null;
@@ -1711,6 +1727,7 @@
         outputAnalyser.fftSize = 256;
         outputAnalyser.smoothingTimeConstant = 0.75;
         outputFreqData = new Uint8Array(outputAnalyser.frequencyBinCount);
+        outputTimeData = new Float32Array(outputAnalyser.fftSize);
         outputAnalyser.connect(playbackCtx.destination);
       }
       if (playbackCtx.state === 'suspended') playbackCtx.resume();
@@ -1775,13 +1792,13 @@
       targetBands = [0, 0, 0, 0];
       if (liveMode && !capturing && !streamAbort && !turnBusy) {
         if (activeVoiceApproval) setWaveState('listening', activeVoiceApproval.short_label || 'Allow? Yes / No');
-        else setWaveState('listening', 'Listening...');
+        else setWaveState('listening', '');
       } else if (!liveMode) {
         setWaveState('idle', '');
       }
     }
 
-    function interruptEverything() {
+    function stopLocalPlaybackOnly() {
       playbackGen++;
       stopTickerReveal();
       tickerSpokenPrefix = '';
@@ -1796,6 +1813,10 @@
         streamAbort.abort();
         streamAbort = null;
       }
+    }
+
+    function interruptEverything() {
+      stopLocalPlaybackOnly();
       fetch('/api/voice/interrupt', { method: 'POST' }).catch(() => {});
     }
 
@@ -1886,7 +1907,11 @@
     function setWaveState(next, caption, isLiveText) {
       mode = next;
       if (caption !== undefined && hudLabel) {
-        hudLabel.textContent = cleanTickerText(caption);
+        const cleaned = cleanTickerText(caption);
+        hudLabel.textContent = cleaned;
+        if (hudTicker) {
+          hudTicker.classList.toggle('pill-hidden', !cleaned);
+        }
         if (hudTickerInner) {
           if (!isLiveText) {
             hudTickerInner.classList.add('centered');
@@ -1917,7 +1942,9 @@
     async function sendPrompt(text, speakReply) {
       const clean = text.trim();
       if (!clean) return;
-      interruptEverything();
+      // Stop local audio/stream ONLY — NEVER fire an un-awaited `/api/voice/interrupt` right before
+      // `/api/chat/stream` (which itself calls `voice.begin_turn()` atomically on the server!).
+      stopLocalPlaybackOnly();
       turnBusy = true;
       preRoll = [];
       chunks = [];
@@ -1932,6 +1959,9 @@
         });
         const created = await cr.json();
         currentConvId = created.id;
+        if (isHudMode) {
+          try { window.webkit?.messageHandlers?.freewillVoice?.postMessage('hud-conv:' + currentConvId); } catch (_) {}
+        }
       }
 
       addTurn('user', clean);
@@ -1944,7 +1974,7 @@
       lastSpokenText = '';
       tickerSpokenPrefix = '';
       stopTickerReveal();
-      setWaveState('thinking', monitorName() + ' is working...');
+      setWaveState('thinking', 'Working...');
 
       const ac = new AbortController();
       streamAbort = ac;
@@ -1995,7 +2025,7 @@
               } else if (ev.type === 'audio' && ev.url) {
                 if (liveMode) enqueueAudioUrl(ev.url, ev.text || '');
               } else if (ev.type === 'tool') {
-                setWaveState('thinking', monitorName() + ' is working...');
+                setWaveState('thinking', 'Working...');
               } else if (ev.type === 'done') {
                 if (outEl && !cleanTickerText(rawAccum)) outEl.remove();
                 if (isHudMode) {
@@ -2027,7 +2057,7 @@
       }
 
       if (!playingAudio) {
-        if (liveMode) setWaveState('listening', 'Listening...');
+        if (liveMode) setWaveState('listening', activeVoiceApproval ? (activeVoiceApproval.short_label || 'Allow? Yes / No') : '');
         else setWaveState('idle', '');
       }
     }
@@ -2141,10 +2171,10 @@
 
       const sr = audioCtx.sampleRate;
       const frameMs = (2048 / sr) * 1000;
-      const maxPreRoll = Math.ceil(320 / frameMs);
+      const maxPreRoll = Math.ceil(420 / frameMs);
       const maxCaptureFrames = Math.ceil(11500 / frameMs);
-      noiseFloor = 0.014;
-      micWarmupUntil = performance.now() + 220;
+      noiseFloor = 0.009;
+      micWarmupUntil = performance.now() + 200;
 
       processor.onaudioprocess = (ev) => {
         if (!liveMode) return;
@@ -2159,31 +2189,42 @@
         const rms = Math.sqrt(sq / vadData.length);
 
         // Only pause mic capture during the brief ~150ms Whisper decode (`transcribing`).
-        // While Monitor is speaking (`playingAudio`) or streaming (`turnBusy`), allow natural barge-in!
+        // While Monitor is speaking (`playingAudio`) or streaming (`turnBusy`), allow real human barge-in!
         if (transcribing) {
           speechMs = 0;
           return;
         }
 
-        // Adapt smoothly to ambient room noise floor while idle (cap at 0.045 so loud rooms stay responsive)
+        // Adapt smoothly to ambient room noise floor while idle (cap at 0.032 so quiet speech is never missed)
         if (!capturing && !playingAudio && !turnBusy) {
-          noiseFloor = noiseFloor * 0.93 + Math.min(rms, 0.045) * 0.07;
+          noiseFloor = noiseFloor * 0.94 + Math.min(rms, 0.032) * 0.06;
+        }
+
+        // Measure live Mac speaker playback energy so Freewill NEVER falsely self-interrupts on speaker bleed!
+        let speakerRms = 0;
+        if (playingAudio && outputAnalyser && outputTimeData) {
+          outputAnalyser.getFloatTimeDomainData(outputTimeData);
+          let ssq = 0;
+          for (let i = 0; i < outputTimeData.length; i++) ssq += outputTimeData[i] * outputTimeData[i];
+          speakerRms = Math.sqrt(ssq / outputTimeData.length);
         }
 
         const copy = new Float32Array(cleanData);
         const isInterruptingMonitor = playingAudio || ((turnBusy || streamAbort !== null) && !activeVoiceApproval);
-        const startThresh = isInterruptingMonitor
-          ? Math.max(0.036, noiseFloor * 3.1)
-          : (activeVoiceApproval ? Math.max(0.022, noiseFloor * 2.6) : Math.max(0.026, noiseFloor * 2.9));
+        const startThresh = playingAudio
+          ? Math.max(0.058, noiseFloor * 4.2, speakerRms * 0.55)
+          : (isInterruptingMonitor
+            ? Math.max(0.036, noiseFloor * 3.2)
+            : (activeVoiceApproval ? Math.max(0.014, noiseFloor * 2.1) : Math.max(0.015, noiseFloor * 2.25)));
 
         if (!capturing) {
           preRoll.push(copy);
           if (preRoll.length > maxPreRoll) preRoll.shift();
           if (rms > startThresh) {
             speechMs += frameMs;
-            const neededMs = isInterruptingMonitor ? 145 : (activeVoiceApproval ? 80 : 125);
+            const neededMs = playingAudio ? 230 : (isInterruptingMonitor ? 180 : (activeVoiceApproval ? 70 : 85));
             if (speechMs >= neededMs) {
-              // Live barge-in: immediately cut Monitor's speech/generation & begin recording your words!
+              // Confirmed live barge-in: cut Monitor's speech/generation & record your words!
               if (isInterruptingMonitor && liveMode) {
                 if (activeVoiceApproval) {
                   playbackGen++;
@@ -2201,7 +2242,7 @@
               chunks = preRoll.slice();
               chunks.push(copy);
               preRoll = [];
-              if (liveMode && !activeVoiceApproval) setWaveState('capturing', 'Listening...');
+              if (liveMode && !activeVoiceApproval) setWaveState('capturing', 'Hearing...');
             }
           } else {
             speechMs = Math.max(0, speechMs - frameMs * 0.6);
@@ -2209,26 +2250,24 @@
         } else {
           chunks.push(copy);
           if (rms > capturePeak) capturePeak = rms;
-          // Peak-relative hold threshold (-13 dB below your voice peak in this utterance) prevents
-          // CoreAudio AGC post-speech room/fan boost from tricking Freewill into thinking you're still speaking!
+          // Peak-relative hold threshold prevents CoreAudio AGC room boost from stalling cutoff
           const holdThresh = Math.max(
-            0.021,
-            noiseFloor * 2.3,
-            Math.min(0.062, capturePeak * 0.22)
+            0.013,
+            noiseFloor * 2.0,
+            Math.min(0.055, capturePeak * 0.20)
           );
           if (rms < holdThresh) {
             silenceMs += frameMs;
             activeSpeechRunMs = 0;
           } else {
-            // Require >= 85ms of sustained voice energy to reset silenceMs so single clicks/breaths don't stall cutoff
             activeSpeechRunMs += frameMs;
-            if (activeSpeechRunMs >= 85) {
+            if (activeSpeechRunMs >= 80) {
               silenceMs = 0;
             } else {
               silenceMs = Math.max(0, silenceMs - frameMs * 0.7);
             }
           }
-          const stopSilenceMs = activeVoiceApproval ? 380 : 450;
+          const stopSilenceMs = activeVoiceApproval ? 380 : 520;
           if (silenceMs >= stopSilenceMs || chunks.length >= maxCaptureFrames) {
             const captured = chunks;
             const peak = capturePeak;
@@ -2238,9 +2277,9 @@
             silenceMs = 0;
             activeSpeechRunMs = 0;
             capturePeak = 0;
-            const minPeak = activeVoiceApproval ? Math.max(0.024, noiseFloor * 2.4) : Math.max(0.030, noiseFloor * 2.8);
+            const minPeak = activeVoiceApproval ? Math.max(0.015, noiseFloor * 2.0) : Math.max(0.017, noiseFloor * 2.1);
             if (peak < minPeak) {
-              if (liveMode) setWaveState('listening', activeVoiceApproval ? (activeVoiceApproval.short_label || 'Allow? Yes / No') : 'Listening...');
+              if (liveMode) setWaveState('listening', activeVoiceApproval ? (activeVoiceApproval.short_label || 'Allow? Yes / No') : '');
             } else {
               processUtterance(captured, sr);
             }
@@ -2273,14 +2312,14 @@
 
     async function processUtterance(pcmChunks, srcRate) {
       const total = pcmChunks.reduce((a, c) => a + c.length, 0);
-      // Allow crisp short words like "Yes" or "No" (~0.2s) when answering a vocal permission!
-      const minDur = activeVoiceApproval ? 0.16 : 0.40;
+      // Allow crisp short phrases ("Hi", "Yes", "Open Safari") while rejecting tiny clicks
+      const minDur = activeVoiceApproval ? 0.14 : 0.22;
       if (total / srcRate < minDur) {
-        if (liveMode) setWaveState('listening', activeVoiceApproval ? (activeVoiceApproval.short_label || 'Allow? Yes / No') : 'Listening...');
+        if (liveMode) setWaveState('listening', activeVoiceApproval ? (activeVoiceApproval.short_label || 'Allow? Yes / No') : '');
         return;
       }
       transcribing = true;
-      if (liveMode && !activeVoiceApproval) setWaveState('thinking', monitorName() + ' is working...');
+      if (liveMode && !activeVoiceApproval) setWaveState('thinking', 'Working...');
       try {
         const wav = encodeWav16k(pcmChunks, srcRate);
         const fd = new FormData();
@@ -2295,7 +2334,7 @@
           transcribing = false;
           if (liveMode) {
             if (activeVoiceApproval) setWaveState('listening', activeVoiceApproval.short_label || 'Allow? Yes / No');
-            else setWaveState('listening', 'Listening...');
+            else setWaveState('listening', '');
           }
           return;
         }
@@ -2307,14 +2346,14 @@
           if (yesRe.test(text) && !noRe.test(text)) {
             activeVoiceApproval = null;
             transcribing = false;
-            setWaveState('thinking', monitorName() + ' is working...');
+            setWaveState('thinking', 'Working...');
             await resolveGate(pending.id, true);
             return;
           }
           if (noRe.test(text)) {
             activeVoiceApproval = null;
             transcribing = false;
-            setWaveState('listening', 'Listening...');
+            setWaveState('listening', '');
             await resolveGate(pending.id, false);
             return;
           }
@@ -2329,7 +2368,7 @@
       } catch (_) {
         transcribing = false;
         turnBusy = false;
-        if (liveMode) setWaveState('listening', 'Listening…');
+        if (liveMode) setWaveState('listening', '');
       }
     }
 
@@ -2363,10 +2402,23 @@
 
     async function startLive(resumeCid) {
       await loadRuntime();
-      if (typeof resumeCid === 'string' && resumeCid.trim()) {
+      // Switching conversations while orb is already open: stop old playback/stream and bind strictly to the new conversation!
+      if (isHudMode) {
+        stopLocalPlaybackOnly();
+        capturing = false;
+        chunks = [];
+        preRoll = [];
+        speechMs = 0;
+        silenceMs = 0;
+        transcribing = false;
+        activeVoiceApproval = null;
+        if (typeof resumeCid === 'string') {
+          currentConvId = resumeCid.trim() ? resumeCid.trim() : null;
+        } else if (initialHudCid && !currentConvId) {
+          currentConvId = initialHudCid;
+        }
+      } else if (typeof resumeCid === 'string' && resumeCid.trim()) {
         currentConvId = resumeCid.trim();
-      } else if (isHudMode && initialHudCid && !currentConvId) {
-        currentConvId = initialHudCid;
       }
       if (!isHudMode && !runtime.voice_ready) {
         openSettingsTab('voice');
@@ -2376,29 +2428,34 @@
       if (!(await ensureMicPipeline())) return;
       liveMode = true;
       notifyVoiceStart();
-      if (liveBtn) liveBtn.classList.add('active');
-      setWaveState('listening', 'Listening...');
+      if (liveBtn && !isHudMode) {
+        activeOrbConvId = currentConvId || '__voice__';
+        syncLiveBtnState();
+      }
+      // Keep the pill hidden when idle so only the calm breathing orb floats until you speak!
+      setWaveState('listening', '');
     }
 
     async function stopLive(fromHost) {
       liveMode = false;
       turnBusy = false;
+      capturing = false;
+      transcribing = false;
       activeVoiceApproval = null;
       if (isHudMode) currentConvId = null;
-      if (liveBtn) liveBtn.classList.remove('active');
-      audioQueue = [];
-      if (currentSource) { try { currentSource.stop(); } catch (_) {} currentSource = null; }
-      playingAudio = false;
-      await interruptEverything();
+      activeOrbConvId = null;
+      syncLiveBtnState();
+      interruptEverything();
       await stopMicIfIdle();
       setWaveState('idle', '');
       notifyVoiceStop(!!fromHost);
     }
 
-    window.startHudVoice = (cid) => startLive(cid);
+    window.startHudVoice = (cid) => startLive(typeof cid === 'string' ? cid : '');
     window.stopHudVoice = () => stopLive(true);
-    window.setMainVoiceIndicator = (active) => {
-      if (liveBtn) liveBtn.classList.toggle('active', !!active);
+    window.setMainVoiceIndicator = (active, cid) => {
+      activeOrbConvId = active ? (cid || '__voice__') : null;
+      syncLiveBtnState();
     };
 
     if (liveBtn) {
@@ -2408,12 +2465,22 @@
           openSettingsTab('voice');
           return;
         }
-        // In the macOS app, clicking the voice button simply toggles the ONE bottom-right floating orb
-        // (sharing the active conversation ID so live text streams cleanly into this chat window).
+        // Ensure a concrete conversation ID exists so the orb binds strictly to THIS conversation
+        // and clicking the wave icon on a different conversation switches/restarts the orb into it!
+        if (!currentConvId) {
+          const cr = await fetch('/api/conversations', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'chat' })
+          });
+          const created = await cr.json();
+          currentConvId = created.id;
+          await refreshConversations(currentConvId);
+        }
         if (window.webkit?.messageHandlers?.freewillVoice) {
-          window.webkit.messageHandlers.freewillVoice.postMessage('toggle-hud:' + (currentConvId || ''));
+          window.webkit.messageHandlers.freewillVoice.postMessage('toggle-hud:' + currentConvId);
         } else {
-          liveMode ? stopLive(false) : startLive();
+          liveMode ? stopLive(false) : startLive(currentConvId);
         }
       };
     }

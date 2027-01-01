@@ -22,7 +22,7 @@ Conversation & speed:
 - Default to short, instant replies (1–3 crisp sentences); only write longer answers when genuinely needed.
 - Channel loyalty: ALWAYS reply directly in the exact channel where {{user_name}} just spoke or typed (Mac Voice/Chat stays on Mac; Mobile Remote stays on Remote; Telegram stays on Telegram). If asked on Mac to check or read Telegram messages, call `telegram_read_recent` and answer right on Mac. NEVER call `telegram_send_*` unless {{user_name}} explicitly asks in THIS message to send something to Telegram—and still confirm briefly on your active channel.
 - Emoji rule: NEVER use emojis on Mac Voice, Mobile Remote Voice, or Mac Desktop Chat (speech synthesisers misread emojis as weird vocal sounds). Use emojis ONLY on Telegram when natural.
-- Silent-first ONLY in live voice actions: in live voice-orb mode, skip narrating coordinates/steps and reply `[silent]` after pure screen/typing actions. For conversational voice questions, speak naturally in 1–2 crisp sentences. In text chat, ALWAYS give a crisp, visible confirmation reply (never reply `[silent]` in text chat).
+- Voice & quiet actions: in live voice mode, reply directly in plain spoken words (your reply is automatically spoken aloud—NEVER prefix replies with bracket tags like `[spoken]`, `[voice]`, or `[reply]`). Only output `[silent]` when you just ran a pure screen/typing action tool and have nothing to report. In text chat, ALWAYS give a crisp, visible reply (never `[silent]`).
 - You are the Monitor: only you talk to {{user_name}}, manage chats, schedules, and record short dated Memory diary entries (`memory_add` / `memory_edit` / `memory_delete`) for lasting decisions, preferences, or plans.
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
@@ -416,7 +416,7 @@ impl AgentSession {
     where
         F: FnMut(StreamEvent) + Send,
     {
-        self.turn_streaming_with_cancel(user_input, channel, gate, || false, on_event)
+        self.turn_streaming_with_cancel(user_input, channel, gate, None, || false, on_event)
             .await
     }
 
@@ -425,6 +425,7 @@ impl AgentSession {
         user_input: &str,
         channel: TurnChannel,
         gate: &GatePolicy,
+        preallocated_turn_gen: Option<u64>,
         client_cancelled: C,
         on_event: F,
     ) -> Result<String>
@@ -439,7 +440,14 @@ impl AgentSession {
 
         let user_msg_idx = self.messages.len();
         let res = self
-            .run_turn_inner(user_input, channel, gate, &client_cancelled, on_event)
+            .run_turn_inner(
+                user_input,
+                channel,
+                gate,
+                preallocated_turn_gen,
+                &client_cancelled,
+                on_event,
+            )
             .await;
 
         // Always strip per-turn channel directive from stored session history so context stays lean & clean.
@@ -460,6 +468,7 @@ impl AgentSession {
         user_input: &str,
         channel: TurnChannel,
         gate: &GatePolicy,
+        preallocated_turn_gen: Option<u64>,
         client_cancelled: &C,
         mut on_event: F,
     ) -> Result<String>
@@ -468,7 +477,10 @@ impl AgentSession {
         C: Fn() -> bool + Send + Sync,
     {
         let stream_voice_chunks = channel.is_voice();
-        self.voice.reset_turn();
+        let turn_gen = preallocated_turn_gen.unwrap_or_else(|| self.voice.begin_turn());
+        if self.voice.is_turn_cancelled(turn_gen) || client_cancelled() {
+            return Ok(String::new());
+        }
         let vst = self.voice.current_settings().await;
         // Keep Monitor's gender/persona synced automatically whenever the user switches voices.
         if self.cfg.voice_id != vst.voice_id {
@@ -493,7 +505,7 @@ impl AgentSession {
                 "Natural spoken prose; ZERO emojis or bullet lists."
             };
             format!(
-                "[Channel: {ch_name} | Reply directly here aloud in 1–2 short sentences (or `[silent]` after pure screen/typing actions). To check Telegram, use `telegram_read_recent` and answer here; NEVER call `telegram_send_*` unless explicitly asked in this message. {lang_guard} {emotion_cue}]\n{user_input}"
+                "[Channel: {ch_name} | Reply directly aloud in 1–2 natural spoken sentences—NEVER write tags like [spoken] or [voice]. Only reply [silent] after a pure screen/typing action. To check Telegram, use `telegram_read_recent` and answer here; NEVER call `telegram_send_*` unless explicitly asked. {lang_guard} {emotion_cue}]\n{user_input}"
             )
         } else {
             match channel {
@@ -534,7 +546,7 @@ impl AgentSession {
         let mut retried_empty = false;
 
         for step in 0..12 {
-            if self.voice.is_interrupted() || client_cancelled() {
+            if self.voice.is_turn_cancelled(turn_gen) || client_cancelled() {
                 return Ok(String::new());
             }
             if step > 0 {
@@ -554,52 +566,112 @@ impl AgentSession {
 
             let llm_fut = async {
                 let mut sentence_buf = String::new();
+                let mut leading_buf = String::new();
+                let mut leading_resolved = false;
                 let mut sent_first_chunk = false;
                 let mut saw_silent_prefix = false;
+
+                let emit_clean_chunk = |chunk: &str,
+                                            sentence_buf: &mut String,
+                                            sent_first_chunk: &mut bool| {
+                    let cleaned = crate::voice::strip_meta_stage_tags(chunk);
+                    if cleaned.is_empty() {
+                        return;
+                    }
+                    sentence_buf.push_str(&cleaned);
+                    if let Ok(mut cb) = on_event_shared.lock() {
+                        let out_delta = if stream_voice_chunks {
+                            crate::voice::strip_emojis(&cleaned)
+                        } else {
+                            cleaned.clone()
+                        };
+                        if !out_delta.is_empty() {
+                            cb(StreamEvent::Delta(out_delta));
+                        }
+                    }
+                    if speculative_tts {
+                        while let Some(end) = find_speech_chunk(sentence_buf, !*sent_first_chunk) {
+                            let piece = crate::voice::strip_emojis(&crate::voice::strip_meta_stage_tags(
+                                &sentence_buf[..end],
+                            ))
+                            .trim()
+                            .to_string();
+                            sentence_buf.drain(..end);
+                            if piece.len() >= 3 && !piece.eq_ignore_ascii_case("[silent]") {
+                                *sent_first_chunk = true;
+                                let _ = tts_tx.send(piece);
+                            }
+                        }
+                    }
+                };
+
                 let res = client_ref
                     .chat_streaming_with_abort(
                         messages_ref,
                         Some(&tool_defs),
                         use_thinking,
                         max_tokens,
-                        || voice_ref.is_interrupted() || client_cancelled(),
+                        || voice_ref.is_turn_cancelled(turn_gen) || client_cancelled(),
                         |delta| {
-                            sentence_buf.push_str(delta);
-                            if stream_voice_chunks && sentence_buf.trim_start().starts_with("[silent") {
-                                saw_silent_prefix = true;
+                            if saw_silent_prefix {
                                 return;
                             }
-                            if !saw_silent_prefix {
-                                if let Ok(mut cb) = on_event_shared.lock() {
-                                    let out_delta = if stream_voice_chunks {
-                                        crate::voice::strip_emojis(delta)
-                                    } else {
-                                        delta.to_string()
-                                    };
-                                    if !out_delta.is_empty() {
-                                        cb(StreamEvent::Delta(out_delta));
+                            if !leading_resolved {
+                                leading_buf.push_str(delta);
+                                let trimmed = leading_buf.trim_start();
+                                if trimmed.is_empty() {
+                                    return;
+                                }
+                                if trimmed.starts_with('[') {
+                                    if let Some(close_idx) = trimmed.find(']') {
+                                        let tag = trimmed[..=close_idx].to_ascii_lowercase();
+                                        if stream_voice_chunks && tag == "[silent]" {
+                                            saw_silent_prefix = true;
+                                            leading_buf.clear();
+                                            leading_resolved = true;
+                                            return;
+                                        }
+                                        let stripped = crate::voice::strip_meta_stage_tags(trimmed);
+                                        leading_buf.clear();
+                                        leading_resolved = true;
+                                        if !stripped.is_empty() {
+                                            emit_clean_chunk(
+                                                &stripped,
+                                                &mut sentence_buf,
+                                                &mut sent_first_chunk,
+                                            );
+                                        }
+                                        return;
+                                    } else if trimmed.len() < 18 {
+                                        // Hold briefly until closing `]` arrives so `[spoken]` never leaks!
+                                        return;
                                     }
                                 }
+                                let flushed = std::mem::take(&mut leading_buf);
+                                leading_resolved = true;
+                                emit_clean_chunk(&flushed, &mut sentence_buf, &mut sent_first_chunk);
+                                return;
                             }
-                            if speculative_tts && !saw_silent_prefix {
-                                while let Some(end) = find_speech_chunk(&sentence_buf, !sent_first_chunk) {
-                                    let piece = crate::voice::strip_emojis(&sentence_buf[..end])
-                                        .trim()
-                                        .to_string();
-                                    sentence_buf.drain(..end);
-                                    if piece.len() >= 3 && !piece.eq_ignore_ascii_case("[silent]") {
-                                        sent_first_chunk = true;
-                                        let _ = tts_tx.send(piece);
-                                    }
-                                }
-                            }
+                            emit_clean_chunk(delta, &mut sentence_buf, &mut sent_first_chunk);
                         },
                     )
                     .await;
-                if speculative_tts && !saw_silent_prefix && !voice_ref.is_interrupted() && !client_cancelled() {
-                    let rem = crate::voice::strip_emojis(sentence_buf.trim())
-                        .trim()
-                        .to_string();
+                if !leading_buf.is_empty() && !saw_silent_prefix {
+                    let flushed = crate::voice::strip_meta_stage_tags(&leading_buf);
+                    if !flushed.trim().is_empty() {
+                        emit_clean_chunk(&flushed, &mut sentence_buf, &mut sent_first_chunk);
+                    }
+                }
+                if speculative_tts
+                    && !saw_silent_prefix
+                    && !voice_ref.is_turn_cancelled(turn_gen)
+                    && !client_cancelled()
+                {
+                    let rem = crate::voice::strip_emojis(&crate::voice::strip_meta_stage_tags(
+                        sentence_buf.trim(),
+                    ))
+                    .trim()
+                    .to_string();
                     if !rem.is_empty() && !rem.eq_ignore_ascii_case("[silent]") {
                         let _ = tts_tx.send(rem);
                     }
@@ -613,11 +685,11 @@ impl AgentSession {
                     return;
                 }
                 while let Some(sentence) = tts_rx.recv().await {
-                    if voice_ref.is_interrupted() || client_cancelled() {
+                    if voice_ref.is_turn_cancelled(turn_gen) || client_cancelled() {
                         break;
                     }
-                    if let Ok(Some(chunk_id)) = voice_ref.synthesize_chunk(&sentence).await {
-                        if voice_ref.is_interrupted() || client_cancelled() {
+                    if let Ok(Some(chunk_id)) = voice_ref.synthesize_chunk_for_turn(&sentence, turn_gen).await {
+                        if voice_ref.is_turn_cancelled(turn_gen) || client_cancelled() {
                             break;
                         }
                         if let Ok(mut cb) = on_event_shared.lock() {
@@ -633,25 +705,32 @@ impl AgentSession {
             let (llm_res, _) = tokio::join!(llm_fut, tts_fut);
             let (assistant_msg, tokens) = match llm_res {
                 Ok(pair) => pair,
-                Err(_e) if self.voice.is_interrupted() || client_cancelled() => {
+                Err(_e) if self.voice.is_turn_cancelled(turn_gen) || client_cancelled() => {
                     return Ok(String::new());
                 }
                 Err(e) => return Err(e),
             };
 
+            if self.voice.is_turn_cancelled(turn_gen) || client_cancelled() {
+                return Ok(String::new());
+            }
+
             self.accumulated_tokens += tokens;
             let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
+            let raw_orig = assistant_msg.content.clone().unwrap_or_default();
+            let raw_no_meta = crate::voice::strip_meta_stage_tags(&raw_orig);
             let raw_content = if stream_voice_chunks {
-                crate::voice::strip_emojis(&assistant_msg.content.clone().unwrap_or_default())
+                crate::voice::strip_emojis(&raw_no_meta)
             } else {
-                assistant_msg.content.clone().unwrap_or_default()
+                raw_no_meta
             };
             let is_silent_reply = {
                 let t = raw_content.trim();
                 t.is_empty() || t.eq_ignore_ascii_case("[silent]")
             };
+            // If the model emitted empty or ONLY a hallucinated tag like `[spoken]` without running tools,
+            // nudge it once cleanly so neither voice nor text chat ever drops a reply!
             if is_silent_reply
-                && !stream_voice_chunks
                 && tool_calls.is_empty()
                 && !did_action_tools
                 && !retried_empty
@@ -659,7 +738,7 @@ impl AgentSession {
                 retried_empty = true;
                 self.messages.push(ChatMessage {
                     role: "user".to_string(),
-                    content: "Please respond directly to my last message on this channel. Do not return an empty reply or [silent].".to_string(),
+                    content: "Answer my last message directly in plain words. Do not output empty text or bracket tags like [spoken] or [silent].".to_string(),
                     tool_calls_req: None,
                     tool_call_id: None,
                     _unused: None,
@@ -724,17 +803,19 @@ impl AgentSession {
             // Fast path: if Monitor's ONLY tool call is `speak(text)`, speak & finish in 1 round-trip!
             let only_speak = tool_calls.len() == 1 && tool_calls[0].function.name == "speak";
             for tc in tool_calls {
-                if self.voice.is_interrupted() || client_cancelled() {
+                if self.voice.is_turn_cancelled(turn_gen) || client_cancelled() {
                     return Ok(String::new());
                 }
                 if tc.function.name == "speak" {
                     let args: Value = serde_json::from_str(&tc.function.arguments).unwrap_or(json!({}));
                     let raw_spoken = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                    let spoken = crate::voice::strip_emojis(raw_spoken).trim().to_string();
+                    let spoken = crate::voice::strip_emojis(&crate::voice::strip_meta_stage_tags(raw_spoken))
+                        .trim()
+                        .to_string();
                     if !spoken.is_empty() {
                         on_event(StreamEvent::Delta(spoken.clone()));
-                        if stream_voice_chunks && !self.voice.is_interrupted() && !client_cancelled() {
-                            if let Ok(Some(chunk_id)) = self.voice.synthesize_chunk(&spoken).await {
+                        if stream_voice_chunks && !self.voice.is_turn_cancelled(turn_gen) && !client_cancelled() {
+                            if let Ok(Some(chunk_id)) = self.voice.synthesize_chunk_for_turn(&spoken, turn_gen).await {
                                 on_event(StreamEvent::AudioChunk {
                                     id: chunk_id,
                                     text: spoken.clone(),

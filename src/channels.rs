@@ -1284,8 +1284,8 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/voice/speak-prompt",
             post(|State(st): State<AppState>, Json(req): Json<SpeakPromptReq>| async move {
-                st.voice.reset_turn();
-                match st.voice.synthesize_chunk(&req.text).await {
+                let gen = st.voice.begin_turn();
+                match st.voice.synthesize_chunk_for_turn(&req.text, gen).await {
                     Ok(Some(id)) => Json(json!({ "ok": true, "url": format!("/api/voice/chunk/{id}") })),
                     Ok(None) => Json(json!({ "ok": false })),
                     Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
@@ -1490,9 +1490,25 @@ pub fn build_router(state: AppState) -> Router {
                 };
                 let conv_id = req.conversation_id.clone();
                 let user_msg = req.message.clone();
+                // Atomically supersede any older voice turn BEFORE waiting on `agent.lock()` so
+                // an interrupted/in-flight stream unwinds immediately and no stale `/api/voice/interrupt`
+                // can ever cancel this brand-new request.
+                let turn_gen = if req.speak {
+                    Some(st.voice.begin_turn())
+                } else {
+                    None
+                };
+                let voice_handle = st.voice.clone();
 
                 tokio::spawn(async move {
                     let mut guard = agent.lock().await;
+                    if tx.is_closed()
+                        || turn_gen
+                            .map(|g| voice_handle.is_turn_cancelled(g))
+                            .unwrap_or(false)
+                    {
+                        return;
+                    }
                     if let Some(ref cid) = conv_id {
                         if let Ok(conv) = conversations::load_conversation(cid) {
                             let _ = guard.bind_conversation(cid, &conv.turns);
@@ -1506,6 +1522,7 @@ pub fn build_router(state: AppState) -> Router {
                             &req.message,
                             channel,
                             &policy,
+                            turn_gen,
                             move || tx_cancel.is_closed(),
                             move |ev| {
                                 let payload = match ev {
@@ -1524,7 +1541,11 @@ pub fn build_router(state: AppState) -> Router {
                         )
                         .await;
 
-                    if tx.is_closed() {
+                    if tx.is_closed()
+                        || turn_gen
+                            .map(|g| voice_handle.is_turn_cancelled(g))
+                            .unwrap_or(false)
+                    {
                         return;
                     }
 
@@ -1638,7 +1659,7 @@ async fn remote_auth_middleware(
 /// Strips inline vocal/emotion cues AND any leaked model-internal tool/XML markup from
 /// displayed/saved text while leaving vocal cues intact in the live TTS speech script.
 fn strip_emotion_tags_display(text: &str) -> String {
-    let text = crate::aiplug::strip_leaked_markup(text);
+    let text = crate::voice::strip_meta_stage_tags(&crate::aiplug::strip_leaked_markup(text));
     const CUE_WORDS: &[&str] = &[
         "laugh", "laughs", "laughing", "chuckle", "chuckles", "chuckling", "giggle", "giggles",
         "sigh", "sighs", "sighing", "gasp", "gasps", "cough", "coughs", "groan", "sniff",

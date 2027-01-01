@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     private var mouseTimer: Timer?
     private var hudFadedByHover = false
     private var hudVoiceActive = false
+    private var hudConvId: String = ""
     private let screenBridge = NativeScreenBridge()
 
     private let baseURL = "http://127.0.0.1:3777"
@@ -272,9 +273,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
             hudPanel.setFrameOrigin(NSPoint(x: screenFrame.maxX - panelW - 20, y: screenFrame.minY + 20))
         }
         hudVoiceActive = true
+        hudConvId = resumeConvId
         hudPanel.alphaValue = 0.96
         hudPanel.orderFrontRegardless()
-        mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(true);", completionHandler: nil)
+        let jsCid = String(reflecting: hudConvId)
+        mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(true, \(jsCid));", completionHandler: nil)
         let query = resumeConvId.isEmpty ? "hud=1" : "hud=1&cid=\(resumeConvId)"
         let target = URL(string: "\(baseURL)/?\(query)")!
         if hudWebView.url == nil {
@@ -282,14 +285,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 self?.hudWebView.load(URLRequest(url: target))
             }
         } else {
-            let jsArg = String(reflecting: resumeConvId)
-            hudWebView.evaluateJavaScript("window.startHudVoice && window.startHudVoice(\(jsArg));", completionHandler: nil)
+            hudWebView.evaluateJavaScript("window.startHudVoice && window.startHudVoice(\(jsCid));", completionHandler: nil)
         }
     }
 
     private func hideFloatingWave() {
         hudVoiceActive = false
-        mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(false);", completionHandler: nil)
+        hudConvId = ""
+        mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(false, \"\");", completionHandler: nil)
         if hudPanel != nil && hudPanel.isVisible {
             hudWebView.evaluateJavaScript("window.stopHudVoice && window.stopHudVoice();", completionHandler: nil)
             hudPanel.orderOut(nil)
@@ -329,15 +332,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
                 let parts = action.split(separator: ":", maxSplits: 1)
                 let cid = parts.count > 1 ? String(parts[1]) : ""
                 if self.hudPanel != nil && self.hudPanel.isVisible {
-                    self.hideFloatingWave()
+                    // Clicking the wave button on the SAME conversation stops the orb;
+                    // clicking it on a DIFFERENT conversation restarts/switches the orb into that conversation!
+                    if cid == self.hudConvId {
+                        self.hideFloatingWave()
+                    } else {
+                        self.showFloatingWave(resumeConvId: cid)
+                    }
                 } else {
                     self.showFloatingWave(resumeConvId: cid)
                 }
             } else if action == "hud-stop" {
                 self.hideFloatingWave()
+            } else if action.hasPrefix("hud-conv:") {
+                let cid = String(action.dropFirst("hud-conv:".count))
+                self.hudConvId = cid
+                if self.hudVoiceActive {
+                    let jsCid = String(reflecting: cid)
+                    self.mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(true, \(jsCid));", completionHandler: nil)
+                }
             } else if action.hasPrefix("hud-start") {
+                let parts = action.split(separator: ":", maxSplits: 1)
+                let cid = parts.count > 1 ? String(parts[1]) : ""
                 self.hudVoiceActive = true
-                self.mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(true);", completionHandler: nil)
+                if !cid.isEmpty { self.hudConvId = cid }
+                let jsCid = String(reflecting: self.hudConvId)
+                self.mainWebView?.evaluateJavaScript("window.setMainVoiceIndicator && window.setMainVoiceIndicator(true, \(jsCid));", completionHandler: nil)
             }
         }
     }

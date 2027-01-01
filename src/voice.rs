@@ -395,7 +395,9 @@ pub struct VoiceEngine {
     chunk_seq: Arc<AtomicU64>,
     download_status: Arc<RwLock<DownloadStatus>>,
     speaking: Arc<AtomicBool>,
-    interrupted: Arc<AtomicBool>,
+    /// Monotonic turn generation counter: `begin_turn()` & `interrupt()` bump this atomically
+    /// so a stale `/api/voice/interrupt` can NEVER kill a newer turn that has already started.
+    turn_gen: Arc<AtomicU64>,
     active_player: Arc<Mutex<Option<Child>>>,
 }
 
@@ -429,7 +431,7 @@ impl VoiceEngine {
             chunk_seq: Arc::new(AtomicU64::new(1)),
             download_status: Arc::new(RwLock::new(DownloadStatus::default())),
             speaking: Arc::new(AtomicBool::new(false)),
-            interrupted: Arc::new(AtomicBool::new(false)),
+            turn_gen: Arc::new(AtomicU64::new(1)),
             active_player: Arc::new(Mutex::new(None)),
         }
     }
@@ -565,8 +567,22 @@ impl VoiceEngine {
         self.speaking.load(Ordering::Relaxed)
     }
 
+    /// Atomically starts a new voice turn, immediately cancelling any older turn still in flight,
+    /// and returns the unique generation token for this new turn.
+    pub fn begin_turn(&self) -> u64 {
+        self.turn_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn current_turn_gen(&self) -> u64 {
+        self.turn_gen.load(Ordering::SeqCst)
+    }
+
+    pub fn is_turn_cancelled(&self, gen: u64) -> bool {
+        self.turn_gen.load(Ordering::SeqCst) != gen
+    }
+
     pub async fn interrupt(&self) {
-        self.interrupted.store(true, Ordering::Relaxed);
+        self.turn_gen.fetch_add(1, Ordering::SeqCst);
         {
             let mut guard = self.active_player.lock().await;
             if let Some(mut child) = guard.take() {
@@ -577,18 +593,10 @@ impl VoiceEngine {
         self.speaking.store(false, Ordering::Relaxed);
     }
 
-    pub fn reset_turn(&self) {
-        self.interrupted.store(false, Ordering::Relaxed);
-    }
-
-    pub fn is_interrupted(&self) -> bool {
-        self.interrupted.load(Ordering::Relaxed)
-    }
-
-    /// Synthesizes a sentence into a temporary `.wav` file and registers a streamable chunk ID
-    /// so the Web/HUD UI plays it through WebAudio AnalyserNode (driving real-time voice waves!).
-    pub async fn synthesize_chunk(&self, text: &str) -> Result<Option<u64>> {
-        if self.is_interrupted() {
+    /// Synthesizes a sentence into a temporary `.wav` file bound to `turn_gen` so any
+    /// superseding turn or explicit interrupt discards stale audio cleanly.
+    pub async fn synthesize_chunk_for_turn(&self, text: &str, turn_gen: u64) -> Result<Option<u64>> {
+        if self.is_turn_cancelled(turn_gen) {
             return Ok(None);
         }
         let st = self.settings.read().await.clone();
@@ -605,7 +613,7 @@ impl VoiceEngine {
             .run_worker_synthesis(preset.engine, preset.hf_repo, preset.id, &cleaned, st.speed)
             .await?;
 
-        if self.is_interrupted() {
+        if self.is_turn_cancelled(turn_gen) {
             let _ = std::fs::remove_file(&wav_path);
             return Ok(None);
         }
@@ -620,6 +628,12 @@ impl VoiceEngine {
             }
         }
         Ok(Some(id))
+    }
+
+    /// Synthesizes a sentence for one-off callers (CLI, Telegram voice notes, approval prompts).
+    pub async fn synthesize_chunk(&self, text: &str) -> Result<Option<u64>> {
+        self.synthesize_chunk_for_turn(text, self.current_turn_gen())
+            .await
     }
 
     pub async fn is_ready(&self) -> bool {
@@ -1329,11 +1343,73 @@ pub fn strip_emojis(s: &str) -> String {
     out
 }
 
+const VALID_CHATTERBOX_CUES: &[&str] = &[
+    "chuckle",
+    "laugh",
+    "sigh",
+    "gasp",
+    "cough",
+    "clear throat",
+    "sniff",
+    "groan",
+    "shush",
+];
+
+const HALLUCINATED_META_TAGS: &[&str] = &[
+    "spoken",
+    "voice",
+    "aloud",
+    "reply",
+    "speaking",
+    "silent",
+    "speech",
+    "audio",
+    "action",
+    "assistant",
+    "monitor",
+    "thinking",
+    "thought",
+    "response",
+    "text",
+];
+
+/// Strips hallucinated stage/meta tags like `[spoken]`, `[voice]`, `[aloud]`, `[reply]`, `[silent]`
+/// (which small local models sometimes invent) while leaving valid vocal cues intact for TTS.
+pub fn strip_meta_stage_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(end) = chars[i..].iter().position(|c| *c == ']') {
+                if end > 1 && end <= 24 {
+                    let inner: String = chars[i + 1..i + end]
+                        .iter()
+                        .collect::<String>()
+                        .trim()
+                        .to_ascii_lowercase();
+                    if HALLUCINATED_META_TAGS.contains(&inner.as_str()) {
+                        i += end + 1;
+                        if i < chars.len() && chars[i] == ' ' && (out.is_empty() || out.ends_with(' ')) {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 /// Strips markdown symbols AND all Unicode emojis/pictographs so TTS engines NEVER convert
 /// stray emoji characters into bizarre forced vocal laughs, gasps, or noises.
-/// Expression tags like `[laugh]` stay only for Chatterbox Turbo; everywhere else they are removed.
+/// ONLY genuine Chatterbox Turbo paralinguistic cues (`[chuckle]`, `[sigh]`, etc.) are kept for
+/// `chatterbox_turbo`; every other `[...]` tag (including hallucinated `[spoken]`) is ALWAYS removed.
 fn clean_for_speech(s: &str, engine: &str) -> String {
-    let keep_tags = engine == "chatterbox_turbo";
+    let allow_chatterbox_cues = engine == "chatterbox_turbo";
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -1343,9 +1419,19 @@ fn clean_for_speech(s: &str, engine: &str) -> String {
             i += 1;
             continue;
         }
-        if ch == '[' && !keep_tags {
+        if ch == '[' {
             if let Some(end) = chars[i..].iter().position(|c| *c == ']') {
-                if end <= 16 {
+                if end <= 24 {
+                    let inner: String = chars[i + 1..i + end]
+                        .iter()
+                        .collect::<String>()
+                        .trim()
+                        .to_ascii_lowercase();
+                    if allow_chatterbox_cues && VALID_CHATTERBOX_CUES.contains(&inner.as_str()) {
+                        for c in &chars[i..=i + end] {
+                            out.push(*c);
+                        }
+                    }
                     i += end + 1;
                     continue;
                 }
@@ -1460,11 +1546,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clean_for_speech_strips_emojis_while_keeping_chatterbox_cues() {
-        let raw = "Done! 😂🔥 [chuckle] Your **Telegram** inbox is clear ✨🚀.";
+    fn clean_for_speech_strips_emojis_and_meta_tags_while_keeping_valid_chatterbox_cues() {
+        let raw = "[spoken] Done! 😂🔥 [chuckle] Your **Telegram** inbox is clear ✨🚀.";
         let turbo = clean_for_speech(raw, "chatterbox_turbo");
         assert_eq!(turbo, "Done! [chuckle] Your Telegram inbox is clear .");
         let kokoro = clean_for_speech(raw, "kokoro_onnx");
         assert_eq!(kokoro, "Done! Your Telegram inbox is clear .");
+        assert_eq!(strip_meta_stage_tags("[spoken] Hello there"), "Hello there");
+        assert_eq!(strip_meta_stage_tags("[spoken]"), "");
     }
 }
