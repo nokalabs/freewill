@@ -58,15 +58,15 @@
     }
     body.hud-mode #hudRoot { display: flex; }
     .orb-circle {
-      width: 68px;
-      height: 68px;
+      width: 72px;
+      height: 72px;
       border: none;
       border-radius: 50%;
       overflow: hidden;
       background: transparent;
       box-shadow: none;
-      -webkit-mask-image: radial-gradient(circle, #000 44%, rgba(0, 0, 0, 0.72) 60%, transparent 74%);
-      mask-image: radial-gradient(circle, #000 44%, rgba(0, 0, 0, 0.72) 60%, transparent 74%);
+      -webkit-mask-image: radial-gradient(circle, #000 50%, rgba(0, 0, 0, 0.65) 68%, transparent 82%);
+      mask-image: radial-gradient(circle, #000 50%, rgba(0, 0, 0, 0.65) 68%, transparent 82%);
       cursor: pointer;
       pointer-events: auto;
       display: flex;
@@ -80,7 +80,7 @@
       filter: blur(0.8px);
       transform: scale(0.95);
     }
-    .orb-circle canvas { width: 68px; height: 68px; display: block; background: transparent; }
+    .orb-circle canvas { width: 72px; height: 72px; display: block; background: transparent; }
     .orb-overlay {
       position: absolute;
       left: 8px;
@@ -111,11 +111,11 @@
     #hudRoot.corner-left .orb-overlay-inner {
       justify-content: flex-start;
     }
-    /* Special status keys ("Listening...", "Working...", "Allow? Yes / No"): centered directly on the 68px orb */
+    /* Special status keys ("Listening...", "Working...", "Allow? Yes / No"): centered directly on the 72px orb */
     .orb-overlay.is-status-key {
       left: auto;
       right: 8px;
-      width: 68px;
+      width: 72px;
       justify-content: center;
     }
     #hudRoot.corner-left .orb-overlay.is-status-key {
@@ -139,12 +139,14 @@
       font-weight: 600;
       letter-spacing: -0.015em;
       color: #ffffff;
-      background: transparent;
-      text-shadow: 0 1px 12px rgba(0, 0, 0, 0.92), 0 0 22px rgba(0, 0, 0, 0.68);
+      background: none;
+      border: none;
+      box-shadow: none;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
       pointer-events: none;
     }
     @keyframes orbKeyPulse {
-      0%, 100% { opacity: 0.78; }
+      0%, 100% { opacity: 0.80; }
       50% { opacity: 1; }
     }
     .orb-overlay.is-status-key .orb-overlay-text {
@@ -152,8 +154,11 @@
       font-weight: 500;
       letter-spacing: 0.05em;
       text-transform: uppercase;
-      color: rgba(235, 240, 255, 0.92);
-      text-shadow: 0 1px 10px rgba(0, 0, 0, 0.95), 0 0 16px rgba(0, 0, 0, 0.75);
+      color: rgba(255, 255, 255, 0.94);
+      background: none;
+      border: none;
+      box-shadow: none;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.70);
       animation: orbKeyPulse 1.8s ease-in-out infinite;
     }
     .orb-pos-grid {
@@ -1899,11 +1904,25 @@
     }
 
     let tPhase = 0;
-    // Two crossing ribbons matching the Freewill logo mark (+ soft inner echo when speaking)
+    // Luminous Apple Intelligence Siri-inspired colourful crossing wave ribbons with individual glow
+    // so they pop vividly on both bright white and deep dark desktop backgrounds.
     const LOGO_RIBBONS = [
-      { alpha: 0.22, width: 2.0, freq: 1.0, phase: Math.PI * 0.5, speed: -0.65, band: 2, scale: 0.65 },
-      { alpha: 0.48, width: 3.4, freq: 1.0, phase: Math.PI,       speed: -0.95, band: 1, scale: 0.94 },
-      { alpha: 0.96, width: 3.6, freq: 1.0, phase: 0.0,           speed:  1.05, band: 0, scale: 1.00 }
+      {
+        alpha: 0.78, width: 3.0, freq: 1.0, phase: Math.PI * 0.45, speed: -0.72, band: 2, scale: 0.74,
+        stops: ['#2DD4BF', '#38BDF8', '#818CF8'], glow: 'rgba(56, 189, 248, 0.78)', blur: 10
+      },
+      {
+        alpha: 0.90, width: 3.6, freq: 1.0, phase: Math.PI, speed: -1.02, band: 1, scale: 0.94,
+        stops: ['#F43F5E', '#EC4899', '#FB923C'], glow: 'rgba(236, 72, 153, 0.85)', blur: 12
+      },
+      {
+        alpha: 0.96, width: 3.8, freq: 1.0, phase: 0.0, speed: 1.08, band: 0, scale: 1.00,
+        stops: ['#38BDF8', '#6366F1', '#C084FC'], glow: 'rgba(129, 140, 248, 0.92)', blur: 13
+      },
+      {
+        alpha: 0.58, width: 1.8, freq: 1.0, phase: 0.0, speed: 1.08, band: 0, scale: 1.00,
+        stops: ['#E0F2FE', '#FFFFFF', '#F5D0FE'], glow: 'rgba(255, 255, 255, 0.75)', blur: 6
+      }
     ];
 
     function sampleAnalyserBands(analyser, dataArr) {
@@ -1949,12 +1968,19 @@
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      LOGO_RIBBONS.forEach((rb) => {
+      LOGO_RIBBONS.forEach((rb, idx) => {
         const energy = mode === 'thinking' && !playingAudio
-          ? 0.44
+          ? 0.46
           : Math.min(1, breathe + bandLevels[rb.band] * 0.94);
         const amp = maxAmp * energy * rb.scale;
         const steps = 96;
+
+        // Smoothly flowing Apple Intelligence gradient along each wave thread
+        const drift = Math.sin(tPhase * 0.45 + idx * 1.4) * (w * 0.22);
+        const grad = ctx.createLinearGradient(drift, 0, w + drift, h);
+        grad.addColorStop(0.0, rb.stops[0]);
+        grad.addColorStop(0.5, rb.stops[1]);
+        grad.addColorStop(1.0, rb.stops[2]);
 
         ctx.beginPath();
         for (let i = 0; i <= steps; i++) {
@@ -1965,10 +1991,15 @@
           const y = midY + (primary + harmonic) * amp;
           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = `rgba(255, 255, 255, ${rb.alpha})`;
+        ctx.globalAlpha = rb.alpha;
+        ctx.strokeStyle = grad;
+        ctx.shadowColor = rb.glow;
+        ctx.shadowBlur = rb.blur + avg * 6;
         ctx.lineWidth = rb.width * 1.25;
         ctx.stroke();
       });
+      ctx.globalAlpha = 1;
+      ctx.shadowBlur = 0;
       ctx.restore();
       requestAnimationFrame(drawWaves);
     }

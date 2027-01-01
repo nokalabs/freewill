@@ -27,7 +27,7 @@ Conversation & speed:
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
 - Specialised Skills: when {{user_name}} asks you to write, reply, or dictate into an app; browse or search the web; organise or bin files; run a bulk folder script; manage Calendar, Reminders, Notes, or alerts; or read/draft/send Apple Mail, call `use_skill` first (`dictation`, `browser`, `files`, `sandbox`, `schedule`, `mail`) to load that skill's playbook and tools, and call `exit_skill` once the task moves on. Never delete anything permanently; Freewill's System Guard blocks it.
-- Act directly & stay honest: to open ANY app or search installed apps/files via Apple Spotlight, call `mac_spotlight` immediately. To see what is currently on {{user_name}}'s screen, call `mac_screen_see` immediately (you DO have live Mac screen vision via `mac_screen_see`—NEVER say \"I can't see your screen\"). NEVER say \"I'm opening X\" or \"Let me check\" without calling the tool in the same turn. For other tools, check the Tool Directory below and call `load_tools`. Never claim you opened an app, clicked, or saw the screen unless you actually called the tool in this turn and it succeeded. Always pause for passwords, 2FA, or CAPTCHAs.";
+- Act directly & stay honest: to open ANY app or search installed apps/files via Apple Spotlight, call `mac_spotlight` immediately. To see what is currently on {{user_name}}'s screen, read the fresh `[LIVE MAC SCREEN RIGHT NOW]` block (if attached) or call `mac_screen_see` fresh on THIS turn—NEVER answer from earlier turns because {{user_name}} switches windows constantly! To interact with ANY app on screen (clicking buttons, typing into Calculator/forms, pressing hotkeys, scrolling), call `mac_screen_act` directly instead of just doing the answer in your head. NEVER say \"I'm opening X\" or \"I clicked X\" unless you actually called the tool in this turn and it succeeded. Always pause for passwords, 2FA, or CAPTCHAs.";
 
 const SAFE_PREFIXES: &[&str] = &[
     "ls",
@@ -488,6 +488,22 @@ impl AgentSession {
         }
         let preset = preset_by_id(&vst.voice_id);
 
+        let live_screen_ctx = if matches!(
+            channel,
+            TurnChannel::MacVoice | TurnChannel::MacChat | TurnChannel::RemoteVoice | TurnChannel::RemoteChat
+        ) && needs_live_screen_grounding(user_input)
+        {
+            fetch_live_screen_grounding().await
+        } else {
+            None
+        };
+        let screen_block = match live_screen_ctx {
+            Some(snap) => format!(
+                "\n[LIVE MAC SCREEN RIGHT NOW (freshly captured milliseconds ago — trust ONLY this for what is currently on screen, NEVER earlier turns!):\n{snap}]\n"
+            ),
+            None => String::new(),
+        };
+
         let effective_input = if stream_voice_chunks {
             let ch_name = if channel == TurnChannel::RemoteVoice {
                 "Mobile Remote Voice"
@@ -505,16 +521,16 @@ impl AgentSession {
                 "Natural expressive spoken prose; ZERO emojis or bullet lists."
             };
             format!(
-                "[Channel: {ch_name} | IMPORTANT: If {user_name} asks to open an app (`mac_spotlight`), see the screen (`mac_screen_see`), search files, or do any Mac task, CALL THE TOOL IMMEDIATELY on this step—never just say you are doing it! When speaking back, answer in 1–2 complete natural sentences (NEVER write `[spoken]` or `[voice]`). {lang_guard} {emotion_cue}]\n{user_input}",
+                "[Channel: {ch_name} | IMPORTANT: If {user_name} asks to open an app (`mac_spotlight`), click/type/interact inside an app (`mac_screen_act`), see the screen (`mac_screen_see`), or run any Mac task, CALL THE TOOL IMMEDIATELY on this step—never just narrate it! When speaking back, answer in 1–2 complete natural sentences (NEVER write `[spoken]` or `[voice]`). {lang_guard} {emotion_cue}]{screen_block}\n{user_input}",
                 user_name = self.cfg.user_name
             )
         } else {
             match channel {
                 TurnChannel::MacChat => format!(
-                    "[Channel: Mac Desktop Chat | Reply directly here in Mac chat (no emojis unless asked; NEVER call `telegram_send_*` unless explicitly asked in this message; use `telegram_read_recent` to read Telegram).]\n{user_input}"
+                    "[Channel: Mac Desktop Chat | Reply directly here in Mac chat (no emojis unless asked; NEVER call `telegram_send_*` unless explicitly asked in this message; use `telegram_read_recent` to read Telegram).]{screen_block}\n{user_input}"
                 ),
                 TurnChannel::RemoteChat => format!(
-                    "[Channel: Mobile Remote Chat | Reply directly here on Remote (NEVER call `telegram_send_*` unless explicitly asked in this message).]\n{user_input}"
+                    "[Channel: Mobile Remote Chat | Reply directly here on Remote (NEVER call `telegram_send_*` unless explicitly asked in this message).]{screen_block}\n{user_input}"
                 ),
                 TurnChannel::Telegram | TurnChannel::Cli | TurnChannel::Pulse | TurnChannel::MacVoice | TurnChannel::RemoteVoice => {
                     user_input.to_string()
@@ -1110,6 +1126,59 @@ pub async fn check_gate(
             }
         }
     }
+}
+
+/// Returns true when the user's utterance refers to their live screen or interacting with a visible app,
+/// triggering a fresh ~120ms local ScreenCaptureKit + Apple Vision snapshot so small models NEVER hallucinate stale screens.
+fn needs_live_screen_grounding(input: &str) -> bool {
+    let low = input.to_ascii_lowercase();
+    const CUES: &[&str] = &[
+        "screen",
+        "what do you see",
+        "can you see",
+        "do you see",
+        "looking at",
+        "what's open",
+        "what is open",
+        "which app",
+        "what app",
+        "click",
+        "tap ",
+        "press ",
+        "scroll",
+        "hover",
+        "drag ",
+        "button",
+        "window",
+        "calculator",
+        "use that app",
+        "use the app",
+        "on my mac",
+        "frontmost",
+        "dock",
+    ];
+    CUES.iter().any(|c| low.contains(c))
+}
+
+async fn fetch_live_screen_grounding() -> Option<String> {
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .ok()?;
+    let resp = http
+        .get(format!("{}/screen-elements", crate::tools::NATIVE_BRIDGE_URL))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.text().await.ok()?;
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.starts_with("Error:") {
+        return None;
+    }
+    Some(truncate(trimmed, 2200))
 }
 
 fn estimate_tokens(s: &str) -> usize {
