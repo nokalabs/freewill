@@ -458,7 +458,7 @@ pub async fn execute_worker_safe_tool(name: &str, args: &Value) -> String {
         "search_files" => tool_search_files(args),
         "web_search" => tool_web_search(args).await,
         "web_fetch" => tool_web_fetch(args).await,
-        "mac_screen_see" => tool_mac_screen_see().await,
+        "mac_screen_see" => tool_mac_screen_see(args).await,
         "github_cli" => {
             let gh_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("");
             if !is_safe_gh(gh_args) {
@@ -618,7 +618,7 @@ pub async fn execute_tool(
         "search_files" => tool_search_files(args),
         "web_search" => tool_web_search(args).await,
         "web_fetch" => tool_web_fetch(args).await,
-        "mac_screen_see" => tool_mac_screen_see().await,
+        "mac_screen_see" => tool_mac_screen_see(args).await,
         "github_cli" => {
             let gh_args = args.get("args").and_then(|v| v.as_str()).unwrap_or("");
             let full = format!("gh {gh_args}");
@@ -1213,14 +1213,113 @@ pub fn mac_ui_bin() -> String {
     "freewill-mac-ui".to_string()
 }
 
-async fn tool_mac_screen_see() -> String {
-    // Prefer the in-process ScreenCaptureKit + Vision OCR bridge inside `Freewill.app`
-    // so Screen Recording & Accessibility belong to one single signed app (`freewill`).
+fn percent_encode_qs(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+async fn tool_mac_screen_see(args: &Value) -> String {
+    let action = args
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("inspect")
+        .trim()
+        .to_ascii_lowercase();
+
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .unwrap_or_default();
-    if let Ok(resp) = http.get(format!("{NATIVE_BRIDGE_URL}/screen-elements")).send().await {
+
+    if action == "preview" {
+        match http
+            .post(format!("{NATIVE_BRIDGE_URL}/screen-preview"))
+            .json(args)
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                        let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                        let path = val.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                        let eid = val.get("element_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let role = val.get("role").and_then(|v| v.as_str()).unwrap_or("Region");
+                        let label = val.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                        let center = val
+                            .get("center")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                format!(
+                                    "({}, {})",
+                                    a.first().and_then(|x| x.as_i64()).unwrap_or(0),
+                                    a.get(1).and_then(|x| x.as_i64()).unwrap_or(0)
+                                )
+                            })
+                            .unwrap_or_default();
+                        let bounds = val
+                            .get("bounds")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                format!(
+                                    "[{}, {}, {}x{}]",
+                                    a.first().and_then(|x| x.as_i64()).unwrap_or(0),
+                                    a.get(1).and_then(|x| x.as_i64()).unwrap_or(0),
+                                    a.get(2).and_then(|x| x.as_i64()).unwrap_or(0),
+                                    a.get(3).and_then(|x| x.as_i64()).unwrap_or(0)
+                                )
+                            })
+                            .unwrap_or_default();
+                        return format!(
+                            "Preview captured (pixel-calibrated Retina crop with cyan element box & red click crosshair).\n\
+                             Target: {} [{}] \"{}\" | Exact centre: {} | Bounds: {}\n\
+                             File: {}\n\
+                             To display this preview inline in Freewill chat, include: ![Element preview]({})\n\
+                             To send on Telegram, pass `{}` to `telegram_send_file`.",
+                            if eid.is_empty() { "region" } else { eid },
+                            role,
+                            label,
+                            center,
+                            bounds,
+                            path,
+                            url,
+                            path
+                        );
+                    }
+                    let err = val
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Preview capture failed");
+                    return format!("Error: {err}");
+                }
+            }
+            Err(e) => return format!("Error: native screen preview unavailable: {e}"),
+        }
+    }
+
+    // Prefer the in-process ScreenCaptureKit + Accessibility + Retina Vision OCR bridge inside `Freewill.app`
+    // so Screen Recording & Accessibility belong to one single signed app (`freewill`).
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let url = if query.is_empty() {
+        format!("{NATIVE_BRIDGE_URL}/screen-elements")
+    } else {
+        format!(
+            "{NATIVE_BRIDGE_URL}/screen-elements?query={}",
+            percent_encode_qs(query)
+        )
+    };
+    if let Ok(resp) = http.get(url).send().await {
         if let Ok(txt) = resp.text().await {
             if !txt.trim().is_empty() {
                 return truncate(&txt, 9000);
@@ -1242,6 +1341,16 @@ async fn tool_mac_screen_see() -> String {
 
 async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy, session_id: Option<&str>) -> String {
     let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let element_id = args
+        .get("element_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let target_element_id = args
+        .get("target_element_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
     let x = args.get("x").and_then(|v| v.as_i64()).unwrap_or(0);
     let y = args.get("y").and_then(|v| v.as_i64()).unwrap_or(0);
     let x2 = args.get("x2").and_then(|v| v.as_i64()).unwrap_or(x);
@@ -1251,12 +1360,24 @@ async fn tool_mac_screen_act(args: &Value, gate: &GatePolicy, session_id: Option
     let dwell_ms = args.get("dwell_ms").and_then(|v| v.as_i64()).unwrap_or(220);
     let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
 
+    let target_lbl = if !element_id.is_empty() {
+        format!("element {element_id}")
+    } else {
+        format!("({x}, {y})")
+    };
     let desc = match action {
-        "move" | "hover" => format!("move cursor to ({x}, {y})"),
-        "click" => format!("click at ({x}, {y})"),
-        "double_click" => format!("double-click at ({x}, {y})"),
-        "right_click" => format!("right-click at ({x}, {y})"),
-        "drag" => format!("drag from ({x}, {y}) to ({x2}, {y2})"),
+        "move" | "hover" => format!("move cursor to {target_lbl}"),
+        "click" => format!("click {target_lbl}"),
+        "double_click" => format!("double-click {target_lbl}"),
+        "right_click" => format!("right-click {target_lbl}"),
+        "drag" => {
+            let dest_lbl = if !target_element_id.is_empty() {
+                format!("element {target_element_id}")
+            } else {
+                format!("({x2}, {y2})")
+            };
+            format!("drag from {target_lbl} to {dest_lbl}")
+        }
         "scroll" => format!("scroll screen (dx={dx}, dy={dy})"),
         "type" => format!("type text on screen ({} chars)", text.len()),
         "hotkey" => format!("press hotkey `{text}`"),
@@ -1355,15 +1476,37 @@ fn def_speak() -> Value {
 fn def_mac_screen_see() -> Value {
     json!({
         "name": "mac_screen_see",
-        "description": "Inspect the live macOS screen using Apple Vision OCR: returns frontmost app, screen dimensions, current cursor position, Accessibility status, and `[x, y] label` pixel coordinates for visible buttons, links, tabs, emails, and inputs.",
-        "parameters": { "type": "object", "properties": {} }
+        "description": "Inspect the live macOS screen using ground-truth Accessibility UI geometry (0px error) + Retina accurate Vision OCR. Returns element IDs (`E1`.. for interactive buttons/menus/tabs/inputs, `T1`.. for visible text) with exact `@(x, y)` centres and `[x,y WxH]` bounds. Also supports `action=\"preview\"` to capture a pixel-calibrated Retina crop with target box and red crosshair for any `element_id` or `(x, y)`.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["inspect", "preview"],
+                    "description": "`inspect` (default) lists live screen elements with IDs and coordinates; `preview` captures a calibrated zoomed PNG crop with crosshair around `element_id` or `(x, y)`."
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional search filter for `inspect` (e.g. 'Search', 'Play', 'Close') to return matching elements cleanly."
+                },
+                "element_id": {
+                    "type": "string",
+                    "description": "Element ID from a recent `inspect` (e.g. 'E4' or 'T12') for `preview`."
+                },
+                "x": { "type": "integer", "description": "Optional logical screen X centre for `preview` when not using `element_id`." },
+                "y": { "type": "integer", "description": "Optional logical screen Y centre for `preview` when not using `element_id`." },
+                "width": { "type": "integer", "description": "Optional target box width in logical points for `preview` (default 96)." },
+                "height": { "type": "integer", "description": "Optional target box height in logical points for `preview` (default 44)." },
+                "padding": { "type": "integer", "description": "Context margin around target in logical points for `preview` (default 110)." }
+            }
+        }
     })
 }
 
 fn def_mac_screen_act() -> Value {
     json!({
         "name": "mac_screen_act",
-        "description": "Full macOS cursor & keyboard control: move/hover the cursor (including revealing a hidden Dock or hover menus), click, double_click, right_click, drag from (x,y) to (x2,y2), scroll (positive dy scrolls up, negative dy scrolls down), live type text into focused inputs, press hotkeys (`cmd+l`, `enter`, `down`, `escape`, etc.), or open_url. Never enter passwords or bypass CAPTCHAs/2FA—pause and ask the user.",
+        "description": "Full macOS cursor & keyboard control. ALWAYS prefer passing `element_id` (e.g. 'E4' or 'T12' from `mac_screen_see`) for pixel-exact 0px targeting on buttons, links, inputs, and drags; use raw `(x, y)` logical coordinates only for unlabelled canvas/arbitrary spots. Supports move/hover, click, double_click, right_click, drag (`element_id` -> `target_element_id` or `(x,y)` -> `(x2,y2)`), scroll, type, hotkey, and open_url. Never enter passwords or bypass CAPTCHAs/2FA—pause and ask the user.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -1371,10 +1514,12 @@ fn def_mac_screen_act() -> Value {
                     "type": "string",
                     "enum": ["open_url", "move", "hover", "click", "double_click", "right_click", "drag", "scroll", "type", "hotkey"]
                 },
-                "x": { "type": "integer", "description": "Screen X coordinate (for move/hover/click/double_click/right_click/drag start, optional for scroll)" },
-                "y": { "type": "integer", "description": "Screen Y coordinate (for move/hover/click/double_click/right_click/drag start, optional for scroll)" },
-                "x2": { "type": "integer", "description": "End X coordinate for drag" },
-                "y2": { "type": "integer", "description": "End Y coordinate for drag" },
+                "element_id": { "type": "string", "description": "Preferred pixel-exact target ID from `mac_screen_see` (e.g. 'E4' or 'T12') for click/double_click/right_click/hover/move/drag start." },
+                "target_element_id": { "type": "string", "description": "Preferred pixel-exact destination element ID for `drag`." },
+                "x": { "type": "integer", "description": "Logical screen X coordinate (fallback when `element_id` is not used, optional for scroll)" },
+                "y": { "type": "integer", "description": "Logical screen Y coordinate (fallback when `element_id` is not used, optional for scroll)" },
+                "x2": { "type": "integer", "description": "End X coordinate for drag (when not using `target_element_id`)" },
+                "y2": { "type": "integer", "description": "End Y coordinate for drag (when not using `target_element_id`)" },
                 "dx": { "type": "integer", "description": "Horizontal scroll pixels (positive=left, negative=right)" },
                 "dy": { "type": "integer", "description": "Vertical scroll pixels (positive=up, negative=down; default -320)" },
                 "dwell_ms": { "type": "integer", "description": "Milliseconds to hover after moving cursor (default 220)" },

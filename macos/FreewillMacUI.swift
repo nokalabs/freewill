@@ -6,10 +6,14 @@ import Foundation
 import Vision
 
 func mainRect() -> CGRect {
-    return NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let b = CGDisplayBounds(CGMainDisplayID())
+    return (b.width > 0 && b.height > 0) ? b : CGRect(x: 0, y: 0, width: 1440, height: 900)
 }
 
 func currentCursorPoint() -> CGPoint {
+    if let loc = CGEvent(source: nil)?.location {
+        return loc
+    }
     let loc = NSEvent.mouseLocation
     let screenH = mainRect().height
     return CGPoint(x: loc.x, y: screenH - loc.y)

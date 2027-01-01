@@ -124,7 +124,7 @@ Goal: Fast, spotless web searching, tab navigation, and visual interaction in wh
 2. NEVER double-press toggle keys (Play/Pause, Mute, Fullscreen):
    - For YouTube/media toggle keys (`space` or `k` to play/pause), press the key **EXACTLY ONCE** and stop! OCR cannot see SVG play/pause icons, so NEVER press `space`/`k` or click the video player a second time to \"check\" or \"confirm\"—that unpauses it!
 3. Spotless visual clicking & forms:
-   - Before clicking a link/button, rely on fresh `[x, y]` OCR coordinates (`mac_screen_see`). Click ONCE via `mac_screen_act`, scroll smoothly (`dy: -420`), and pause for passwords, 2FA, or CAPTCHAs. Call `exit_skill` when browsing finishes.",
+   - Before clicking a link/button, rely on fresh `mac_screen_see` element IDs (`E1`.. AX ground-truth controls or `T1`.. Retina OCR text) and pass `element_id` to `mac_screen_act` for pixel-exact clicks/drags. Click ONCE, scroll smoothly (`dy: -420`), and pause for passwords, 2FA, or CAPTCHAs. Call `exit_skill` when browsing finishes.",
 
             Self::Files => "\
 [ACTIVE SPECIALISED SKILL: SAFE FILES (`files`)]

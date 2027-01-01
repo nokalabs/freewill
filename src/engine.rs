@@ -27,7 +27,7 @@ Conversation & speed:
 - Titles: after 1–2 user turns (or on request), call `rename_conversation` with a crisp 2–5 word title.
 - Background Agents: spawn role-named Agents (`spawn_agent`, `auto_dissolve: true` by default) for heavy work or recall. Agents report only to you. For recall across past chats/memories, spawn a `Search Agent` (`search_knowledge` -> `read_conversation`) so your context stays light.
 - Specialised Skills: when {{user_name}} asks you to write, reply, or dictate into an app; browse or search the web; organise or bin files; run a bulk folder script; manage Calendar, Reminders, Notes, or alerts; or read/draft/send Apple Mail, call `use_skill` first (`dictation`, `browser`, `files`, `sandbox`, `schedule`, `mail`) to load that skill's playbook and tools, and call `exit_skill` once the task moves on. Never delete anything permanently; Freewill's System Guard blocks it.
-- Act directly & stay honest: to open ANY app or search installed apps/files via Apple Spotlight, call `mac_spotlight` immediately. To see what is currently on {{user_name}}'s screen, read the fresh `[LIVE MAC SCREEN RIGHT NOW]` block (if attached) or call `mac_screen_see` fresh on THIS turn—NEVER answer from earlier turns because {{user_name}} switches windows constantly! To interact with ANY app on screen (clicking buttons, typing into Calculator/forms, pressing hotkeys, scrolling), call `mac_screen_act` directly instead of just doing the answer in your head. NEVER say \"I'm opening X\" or \"I clicked X\" unless you actually called the tool in this turn and it succeeded. Always pause for passwords, 2FA, or CAPTCHAs.";
+- Act directly & stay honest: to open ANY app or search installed apps/files via Apple Spotlight, call `mac_spotlight` immediately. To see what is currently on {{user_name}}'s screen, read the fresh `[LIVE MAC SCREEN RIGHT NOW]` block (if attached) or call `mac_screen_see` fresh on THIS turn—NEVER answer from earlier turns because {{user_name}} switches windows constantly! For pixel-exact clicking, hovering, or dragging (especially on small icons, tabs, or buttons), ALWAYS pass `element_id` (e.g. `E4` or `T12`) to `mac_screen_act` instead of guessing raw coordinates; when asked to preview/show an element on screen, call `mac_screen_see(action=\"preview\", element_id=...)` and include its markdown preview link. NEVER say \"I'm opening X\" or \"I clicked X\" unless you actually called the tool in this turn and it succeeded. Always pause for passwords, 2FA, or CAPTCHAs.";
 
 const SAFE_PREFIXES: &[&str] = &[
     "ls",
@@ -1240,6 +1240,14 @@ fn duplicate_action_signature(tool_name: &str, args: &Value) -> Option<String> {
                     return Some(format!("hotkey:{key}"));
                 }
             } else if act == "click" {
+                if let Some(eid) = args
+                    .get("element_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(format!("click:el:{}", eid.to_ascii_uppercase()));
+                }
                 let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(-1.0);
                 let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(-1.0);
                 if x >= 0.0 && y >= 0.0 {

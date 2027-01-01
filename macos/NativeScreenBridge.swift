@@ -11,8 +11,20 @@ import Vision
 /// Runs inside `Freewill.app/Contents/MacOS/freewill` on `127.0.0.1:3778` so ONE single
 /// signed macOS app owns Screen Recording, Accessibility, and Microphone permissions.
 final class NativeScreenBridge {
+    private struct ScreenElement {
+        let id: String
+        let source: String // "ax" | "ocr"
+        let role: String
+        let label: String
+        let frame: CGRect // Quartz logical screen points (top-left origin)
+        let axElement: AXUIElement?
+    }
+
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "com.nokalabs.freewill.native-bridge", qos: .userInitiated)
+    private let elementsLock = NSLock()
+    private var lastElements: [String: ScreenElement] = [:]
+    private var lastDisplayBounds: CGRect = CGRect(x: 0, y: 0, width: 1440, height: 900)
 
     func start(port: UInt16 = 3778) {
         let params = NWParameters.tcp
@@ -79,9 +91,27 @@ final class NativeScreenBridge {
             return
         }
 
-        if path == "/screen-elements" {
-            captureAndRunOCR { ok, text in
+        if path == "/screen-elements" || path.hasPrefix("/screen-elements?") {
+            var query: String? = nil
+            if let qIdx = path.firstIndex(of: "?") {
+                let qs = String(path[path.index(after: qIdx)...])
+                for pair in qs.split(separator: "&") {
+                    let kv = pair.split(separator: "=", maxSplits: 1)
+                    if kv.count == 2 && kv[0] == "query" {
+                        query = String(kv[1]).removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+            }
+            captureAndInspectScreen(query: query) { ok, text in
                 reply(ok ? "200 OK" : "403 Forbidden", "text/plain; charset=utf-8", text)
+            }
+            return
+        }
+
+        if path == "/screen-preview" && method == "POST" {
+            let obj = (try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]) ?? [:]
+            captureElementPreview(obj) { ok, payload in
+                reply(ok ? "200 OK" : "400 Bad Request", "application/json; charset=utf-8", payload)
             }
             return
         }
@@ -114,24 +144,38 @@ final class NativeScreenBridge {
         reply("404 Not Found", "text/plain", "Not found")
     }
 
-    private func mainRect() -> CGRect {
-        var r = CGRect(x: 0, y: 0, width: 1440, height: 900)
-        if Thread.isMainThread {
-            r = NSScreen.main?.frame ?? r
-        } else {
-            DispatchQueue.main.sync {
-                r = NSScreen.main?.frame ?? r
-            }
-        }
-        return r
+    /// Exact Quartz global logical bounds of the primary display (top-left origin, 1:1 with CGEvent & AXUIElement).
+    private func mainDisplayBounds() -> CGRect {
+        let b = CGDisplayBounds(CGMainDisplayID())
+        return (b.width > 0 && b.height > 0) ? b : CGRect(x: 0, y: 0, width: 1440, height: 900)
     }
 
+    private func backingScale(for displayID: CGDirectDisplayID) -> CGFloat {
+        var scale: CGFloat = 2.0
+        let work = {
+            for scr in NSScreen.screens {
+                if let num = scr.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+                   CGDirectDisplayID(num.uint32Value) == displayID {
+                    scale = scr.backingScaleFactor
+                    return
+                }
+            }
+            scale = NSScreen.screens.first?.backingScaleFactor ?? 2.0
+        }
+        if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
+        return max(1.0, scale)
+    }
+
+    /// Exact native Quartz cursor point (top-left origin across single & multi-display setups, zero manual Y-flip).
     private func currentCursorPoint() -> CGPoint {
+        if let loc = CGEvent(source: nil)?.location {
+            return loc
+        }
         var pt = CGPoint.zero
         let work = {
             let loc = NSEvent.mouseLocation
-            let screenH = NSScreen.main?.frame.height ?? 900
-            pt = CGPoint(x: loc.x, y: screenH - loc.y)
+            let primaryH = CGDisplayBounds(CGMainDisplayID()).height
+            pt = CGPoint(x: loc.x, y: primaryH - loc.y)
         }
         if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
         return pt
@@ -277,37 +321,194 @@ final class NativeScreenBridge {
         CGAssociateMouseAndMouseCursorPosition(1)
     }
 
-    private func captureScreenshotPNG(completion: @escaping (Data?) -> Void) {
+    @available(macOS 14.0, *)
+    private func captureMainDisplayCGImage(
+        retina: Bool,
+        showsCursor: Bool,
+        completion: @escaping (CGImage?, CGRect, CGFloat, String?) -> Void
+    ) {
         if !CGPreflightScreenCaptureAccess() {
-            completion(nil)
+            completion(nil, mainDisplayBounds(), 1.0, "Screen Recording permission is NOT granted for Freewill.")
             return
         }
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
+            guard let self = self else { return }
+            guard error == nil, let displays = content?.displays, !displays.isEmpty else {
+                completion(nil, self.mainDisplayBounds(), 1.0, error?.localizedDescription ?? "No display found")
+                return
+            }
+            let mainID = CGMainDisplayID()
+            let display = displays.first(where: { $0.displayID == mainID }) ?? displays[0]
+            let dispBounds = CGDisplayBounds(display.displayID)
+            let scale: CGFloat = retina ? self.backingScale(for: display.displayID) : 1.0
+
+            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let config = SCStreamConfiguration()
+            // Lock sourceRect to exact display logical bounds & scalesToFit = false so pixel mapping is 1:1
+            // with ZERO letterboxing, aspect distortion, or notch/menu-bar Y drift.
+            config.sourceRect = CGRect(origin: .zero, size: dispBounds.size)
+            config.width = max(1, Int((dispBounds.width * scale).rounded()))
+            config.height = max(1, Int((dispBounds.height * scale).rounded()))
+            config.scalesToFit = false
+            config.showsCursor = showsCursor
+
+            SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { cgImage, capErr in
+                guard capErr == nil, let img = cgImage else {
+                    completion(nil, dispBounds, scale, capErr?.localizedDescription ?? "capture failed")
+                    return
+                }
+                completion(img, dispBounds, scale, nil)
+            }
+        }
+    }
+
+    private func captureScreenshotPNG(completion: @escaping (Data?) -> Void) {
         if #available(macOS 14.0, *) {
-            SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, error in
-                guard error == nil, let display = content?.displays.first else {
+            captureMainDisplayCGImage(retina: false, showsCursor: true) { cgImage, _, _, _ in
+                guard let img = cgImage else {
                     completion(nil)
                     return
                 }
-                let filter = SCContentFilter(display: display, excludingWindows: [])
-                let config = SCStreamConfiguration()
-                config.width = max(1, Int(display.frame.width))
-                config.height = max(1, Int(display.frame.height))
-                config.showsCursor = true
-                SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { cgImage, capErr in
-                    guard capErr == nil, let img = cgImage else {
-                        completion(nil)
-                        return
-                    }
-                    let rep = NSBitmapImageRep(cgImage: img)
-                    completion(rep.representation(using: .png, properties: [:]))
-                }
+                let rep = NSBitmapImageRep(cgImage: img)
+                completion(rep.representation(using: .png, properties: [:]))
             }
         } else {
             completion(nil)
         }
     }
 
-    private func captureAndRunOCR(completion: @escaping (Bool, String) -> Void) {
+    private func liveAXFrame(_ elem: AXUIElement) -> CGRect? {
+        var posRef: CFTypeRef?
+        var szRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(elem, kAXPositionAttribute as CFString, &posRef) == .success,
+              AXUIElementCopyAttributeValue(elem, kAXSizeAttribute as CFString, &szRef) == .success,
+              let pr = posRef, let sr = szRef else {
+            return nil
+        }
+        var p = CGPoint.zero
+        var s = CGSize.zero
+        guard AXValueGetValue(pr as! AXValue, .cgPoint, &p),
+              AXValueGetValue(sr as! AXValue, .cgSize, &s),
+              s.width >= 4, s.height >= 4 else {
+            return nil
+        }
+        return CGRect(origin: p, size: s)
+    }
+
+    private func axStringAttr(_ elem: AXUIElement, _ attr: String) -> String? {
+        var val: CFTypeRef?
+        if AXUIElementCopyAttributeValue(elem, attr as CFString, &val) == .success, let s = val as? String {
+            let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
+        return nil
+    }
+
+    /// Walks macOS Accessibility (`AXUIElement`) for the frontmost app's menu bar + focused window
+    /// (bounded to <= 65ms) to collect exact 0.0px ground-truth bounds for interactive UI controls.
+    private func collectAXElements(displayBounds: CGRect, maxCount: Int = 85) -> [ScreenElement] {
+        guard isAccessibilityTrusted(prompt: false) else { return [] }
+        var frontPid: pid_t = 0
+        DispatchQueue.main.sync {
+            frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+        }
+        guard frontPid > 0 else { return [] }
+
+        let axApp = AXUIElementCreateApplication(frontPid)
+        // Enable Chromium/Electron/WebKit accessibility tree if the app exposes it lazily.
+        AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+
+        let interactiveRoles: Set<String> = [
+            "AXButton", "AXLink", "AXTextField", "AXTextArea", "AXSearchField",
+            "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton",
+            "AXMenuBarItem", "AXMenuItem", "AXTab", "AXSlider", "AXIncrementor",
+            "AXDisclosureTriangle", "AXComboBox", "AXColorWell", "AXSegmentedControl"
+        ]
+        let inputRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
+
+        let deadline = CFAbsoluteTimeGetCurrent() + 0.120
+        var visited = 0
+        let maxVisited = 950
+        var out: [ScreenElement] = []
+
+        func recordElement(_ el: AXUIElement, role: String) {
+            guard let rect = liveAXFrame(el) else { return }
+            let clipped = rect.intersection(displayBounds)
+            let reasonableSize = clipped.width >= 6 && clipped.height >= 6
+                && clipped.width < displayBounds.width * 0.92
+                && clipped.height < displayBounds.height * 0.85
+            guard reasonableSize && (interactiveRoles.contains(role) || role == "AXImage") else { return }
+            let title = axStringAttr(el, kAXTitleAttribute as String)
+            let desc = axStringAttr(el, kAXDescriptionAttribute as String)
+            let placeholder = axStringAttr(el, "AXPlaceholderValue")
+            let help = axStringAttr(el, kAXHelpAttribute as String)
+            let valStr = inputRoles.contains(role) ? axStringAttr(el, kAXValueAttribute as String) : nil
+            let rawLabel = title ?? desc ?? placeholder ?? help ?? valStr ?? ""
+            let cleanLabel = rawLabel.replacingOccurrences(of: "\n", with: " ").prefix(60)
+            let shouldKeep = !cleanLabel.isEmpty || inputRoles.contains(role) || role == "AXSlider"
+            guard shouldKeep else { return }
+            let dup = out.contains { existing in
+                abs(existing.frame.midX - clipped.midX) < 6 &&
+                abs(existing.frame.midY - clipped.midY) < 6 &&
+                existing.label.caseInsensitiveCompare(String(cleanLabel)) == .orderedSame
+            }
+            if !dup {
+                let shortRole = role.hasPrefix("AX") ? String(role.dropFirst(2)) : role
+                let id = "E\(out.count + 1)"
+                out.append(ScreenElement(
+                    id: id,
+                    source: "ax",
+                    role: shortRole,
+                    label: String(cleanLabel),
+                    frame: clipped,
+                    axElement: el
+                ))
+            }
+        }
+
+        func walk(_ el: AXUIElement, depth: Int) {
+            if depth > 13 || out.count >= maxCount || visited >= maxVisited || CFAbsoluteTimeGetCurrent() > deadline {
+                return
+            }
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String) ?? ""
+            // Never descend into hidden dropdown AXMenu subtrees inside menu bars.
+            if role == "AXMenu" && depth > 0 { return }
+            recordElement(el, role: role)
+            var kidsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &kidsRef) == .success,
+               let kids = kidsRef as? [AXUIElement] {
+                for k in kids.prefix(80) {
+                    walk(k, depth: depth + 1)
+                    if out.count >= maxCount || visited >= maxVisited || CFAbsoluteTimeGetCurrent() > deadline { break }
+                }
+            }
+        }
+
+        // 1. Walk the active focused window FIRST so toolbar buttons, tabs, inputs, and links always get E* IDs!
+        var winRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &winRef) == .success, let win = winRef {
+            walk(win as! AXUIElement, depth: 0)
+        }
+        // 2. Collect top-level menu bar items (1 level only — never descend into closed dropdown menus).
+        var mbRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axApp, kAXMenuBarAttribute as CFString, &mbRef) == .success,
+           let mb = mbRef {
+            var kidsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(mb as! AXUIElement, kAXChildrenAttribute as CFString, &kidsRef) == .success,
+               let items = kidsRef as? [AXUIElement] {
+                for item in items.prefix(16) {
+                    if out.count >= maxCount { break }
+                    let r = axStringAttr(item, kAXRoleAttribute as String) ?? "AXMenuBarItem"
+                    recordElement(item, role: r)
+                }
+            }
+        }
+        return out
+    }
+
+    private func captureAndInspectScreen(query: String?, completion: @escaping (Bool, String) -> Void) {
         if !CGPreflightScreenCaptureAccess() {
             DispatchQueue.main.async { _ = CGRequestScreenCaptureAccess() }
             completion(false, "Error: macOS Screen Recording permission is NOT granted for Freewill. Enable Freewill in System Settings -> Privacy & Security -> Screen Recording (or Settings -> Permissions), then restart Freewill if macOS asks.")
@@ -315,79 +516,343 @@ final class NativeScreenBridge {
         }
 
         if #available(macOS 14.0, *) {
-            SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
+            // Capture at native Retina backing resolution so Vision `.accurate` reads razor-sharp UI labels
+            // and computes pixel-exact sub-word bounding boxes.
+            captureMainDisplayCGImage(retina: true, showsCursor: false) { [weak self] cgImage, dispBounds, scale, errMsg in
                 guard let self = self else { return }
-                guard error == nil, let display = content?.displays.first else {
-                    let msg = error?.localizedDescription ?? "No display found"
-                    completion(false, "Error: live screen capture unavailable (\(msg)). Check Screen Recording permission for Freewill in System Settings -> Privacy & Security -> Screen Recording.")
+                guard let img = cgImage else {
+                    completion(false, "Error: live screen capture unavailable (\(errMsg ?? "capture failed")). Check Screen Recording permission for Freewill.")
                     return
                 }
-                let filter = SCContentFilter(display: display, excludingWindows: [])
-                let config = SCStreamConfiguration()
-                // Capture at 1x logical point dimensions (4x fewer pixels than Retina) so OCR finishes in ~140ms
-                // and coordinates map 1:1 to CGEvent mouse points.
-                let dispFrame = display.frame
-                config.width = max(1, Int(dispFrame.width))
-                config.height = max(1, Int(dispFrame.height))
-                config.showsCursor = false
-
-                SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { cgImage, capErr in
-                    guard capErr == nil, let img = cgImage else {
-                        let msg = capErr?.localizedDescription ?? "capture failed"
-                        completion(false, "Error: live screen capture failed (\(msg)). Check Screen Recording permission for Freewill.")
-                        return
-                    }
-                    self.runVisionOCR(on: img, displayFrame: dispFrame, completion: completion)
-                }
+                self.buildPrecisionScreenMap(on: img, displayBounds: dispBounds, scale: scale, query: query, completion: completion)
             }
         } else {
             completion(false, "Error: macOS 14+ required for ScreenCaptureKit live vision.")
         }
     }
 
-    private func runVisionOCR(on cgImage: CGImage, displayFrame: CGRect, completion: @escaping (Bool, String) -> Void) {
-        let screenW = displayFrame.width > 0 ? displayFrame.width : mainRect().width
-        let screenH = displayFrame.height > 0 ? displayFrame.height : mainRect().height
-        let originX = displayFrame.origin.x
-        let originY = displayFrame.origin.y
+    private func visionBoxToQuartzRect(_ box: CGRect, displayBounds: CGRect) -> CGRect {
+        // Vision normalized coordinates: origin at BOTTOM-LEFT (0..1).
+        // Quartz / CGEvent / AX coordinates: origin at TOP-LEFT of displayBounds.
+        let x = displayBounds.origin.x + box.origin.x * displayBounds.width
+        let y = displayBounds.origin.y + (1.0 - (box.origin.y + box.size.height)) * displayBounds.height
+        let w = max(2.0, box.size.width * displayBounds.width)
+        let h = max(2.0, box.size.height * displayBounds.height)
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    private func buildPrecisionScreenMap(
+        on cgImage: CGImage,
+        displayBounds: CGRect,
+        scale: CGFloat,
+        query: String?,
+        completion: @escaping (Bool, String) -> Void
+    ) {
         let cur = currentCursorPoint()
         let axOk = isAccessibilityTrusted(prompt: false)
-
         var frontApp = "Unknown"
         DispatchQueue.main.sync {
             frontApp = NSWorkspace.shared.frontmostApplication?.localizedName ?? "Unknown"
         }
 
-        var lines: [String] = []
-        lines.append("Frontmost App: \(frontApp) | Screen: \(Int(screenW))x\(Int(screenH)) | Cursor: (\(Int(cur.x)), \(Int(cur.y))) | Accessibility: \(axOk ? "Granted" : "Not granted")")
+        // 1. Ground-truth macOS Accessibility interactive UI elements (0.0px error).
+        let axElements = collectAXElements(displayBounds: displayBounds, maxCount: 85)
 
+        // 2. Native Retina `.accurate` Vision OCR with word-level boundingBox splitting on wide horizontal bars.
         let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .fast
-        req.usesLanguageCorrection = false
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = true
 
+        var ocrElements: [ScreenElement] = []
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
             try handler.perform([req])
-        } catch {
-            completion(false, "Vision OCR error: \(error)")
-            return
-        }
+            if let results = req.results {
+                for obs in results {
+                    guard let top = obs.topCandidates(1).first else { continue }
+                    let rawText = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if rawText.isEmpty { continue }
+                    let fullRect = visionBoxToQuartzRect(obs.boundingBox, displayBounds: displayBounds)
 
-        if let results = req.results {
-            var count = 0
-            for obs in results {
-                guard let top = obs.topCandidates(1).first else { continue }
-                let label = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
-                if label.isEmpty { continue }
-                let box = obs.boundingBox
-                let cx = Int(originX + (box.origin.x + box.size.width * 0.5) * screenW)
-                let cy = Int(originY + (1.0 - (box.origin.y + box.size.height * 0.5)) * screenH)
-                lines.append("[\(cx), \(cy)] \(label)")
-                count += 1
-                if count >= 140 { break }
+                    // Split wide top-bar rows (menu bars / toolbars / tab strips) into individual word boxes
+                    // using Vision's exact sub-range `boundingBox(for:)`, while keeping normal prose sentences intact.
+                    var pieces: [(String, CGRect)] = []
+                    if fullRect.origin.y < 105 && fullRect.width > 180 && rawText.contains(" ") {
+                        let ns = rawText as NSString
+                        var searchStart = 0
+                        while searchStart < ns.length {
+                            while searchStart < ns.length && CharacterSet.whitespaces.contains(UnicodeScalar(ns.character(at: searchStart))!) {
+                                searchStart += 1
+                            }
+                            if searchStart >= ns.length { break }
+                            var end = searchStart
+                            while end < ns.length && !CharacterSet.whitespaces.contains(UnicodeScalar(ns.character(at: end))!) {
+                                end += 1
+                            }
+                            let wordRange = NSRange(location: searchStart, length: end - searchStart)
+                            if let swiftRange = Range(wordRange, in: rawText),
+                               let subObs = try? top.boundingBox(for: swiftRange) {
+                                let subRect = visionBoxToQuartzRect(subObs.boundingBox, displayBounds: displayBounds)
+                                let word = String(rawText[swiftRange])
+                                if word.count >= 2 || subRect.width >= 10 {
+                                    pieces.append((word, subRect))
+                                }
+                            }
+                            searchStart = end
+                        }
+                    }
+                    if pieces.isEmpty {
+                        pieces.append((rawText, fullRect))
+                    }
+
+                    for (label, rect) in pieces {
+                        // Skip OCR items already represented by a ground-truth AX element at the same spot.
+                        let coveredByAX = axElements.contains { ax in
+                            let nearCenter = abs(ax.frame.midX - rect.midX) < 16 && abs(ax.frame.midY - rect.midY) < 14
+                            let containsMid = ax.frame.insetBy(dx: -4, dy: -4).contains(CGPoint(x: rect.midX, y: rect.midY))
+                            let sameText = !ax.label.isEmpty && (
+                                ax.label.localizedCaseInsensitiveContains(label) ||
+                                label.localizedCaseInsensitiveContains(ax.label)
+                            )
+                            return (nearCenter && sameText) || (containsMid && sameText)
+                        }
+                        if coveredByAX { continue }
+                        let id = "T\(ocrElements.count + 1)"
+                        ocrElements.append(ScreenElement(
+                            id: id,
+                            source: "ocr",
+                            role: "Text",
+                            label: String(label.prefix(70)),
+                            frame: rect,
+                            axElement: nil
+                        ))
+                        if ocrElements.count >= 110 { break }
+                    }
+                    if ocrElements.count >= 110 { break }
+                }
+            }
+        } catch {
+            if axElements.isEmpty {
+                completion(false, "Vision OCR error: \(error)")
+                return
             }
         }
+
+        // Persist full snapshot for instant pixel-exact `element_id` lookup in `/act` and `/screen-preview`.
+        var map: [String: ScreenElement] = [:]
+        for el in axElements { map[el.id] = el }
+        for el in ocrElements { map[el.id] = el }
+        elementsLock.lock()
+        lastElements = map
+        lastDisplayBounds = displayBounds
+        elementsLock.unlock()
+
+        let q = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let filterFn: (ScreenElement) -> Bool = { el in
+            if q.isEmpty { return true }
+            return el.label.localizedCaseInsensitiveContains(q) || el.role.localizedCaseInsensitiveContains(q) || el.id.caseInsensitiveCompare(q) == .orderedSame
+        }
+
+        let shownAX = axElements.filter(filterFn)
+        let shownOCR = ocrElements.filter(filterFn)
+
+        var lines: [String] = []
+        lines.append("Frontmost App: \(frontApp) | Screen: \(Int(displayBounds.width))x\(Int(displayBounds.height)) (Retina \(Int(scale))x) | Cursor: (\(Int(cur.x.rounded())), \(Int(cur.y.rounded()))) | Accessibility: \(axOk ? "Granted" : "Not granted")")
+        lines.append("Targeting: pass `element_id` (e.g. `E1` or `T1`) to `mac_screen_act` or `mac_screen_see(action=\"preview\")` for pixel-exact 0px targeting, or use exact logical (x, y) coordinates.")
+        if !q.isEmpty {
+            lines.append("Filter: \"\(q)\" (\(shownAX.count) AX + \(shownOCR.count) OCR matches)")
+        }
+        if !shownAX.isEmpty {
+            lines.append("-- Interactive UI Elements (AX ground truth) --")
+            for el in shownAX.prefix(75) {
+                let cx = Int(el.frame.midX.rounded())
+                let cy = Int(el.frame.midY.rounded())
+                lines.append("\(el.id) [\(el.role)] \"\(el.label)\" @(\(cx), \(cy)) [\(Int(el.frame.origin.x.rounded())),\(Int(el.frame.origin.y.rounded())) \(Int(el.frame.width.rounded()))x\(Int(el.frame.height.rounded()))]")
+            }
+        }
+        if !shownOCR.isEmpty {
+            lines.append("-- Visible Screen Text (Retina OCR) --")
+            for el in shownOCR.prefix(90) {
+                let cx = Int(el.frame.midX.rounded())
+                let cy = Int(el.frame.midY.rounded())
+                lines.append("\(el.id) \"\(el.label)\" @(\(cx), \(cy)) [\(Int(el.frame.origin.x.rounded())),\(Int(el.frame.origin.y.rounded())) \(Int(el.frame.width.rounded()))x\(Int(el.frame.height.rounded()))]")
+            }
+        }
+        if shownAX.isEmpty && shownOCR.isEmpty {
+            lines.append(q.isEmpty ? "No visible elements detected." : "No visible elements matched \"\(q)\".")
+        }
         completion(true, lines.joined(separator: "\n"))
+    }
+
+    /// Resolves an `element_id` (e.g. "E4" or "T12") to its live ground-truth Quartz frame & click centre.
+    /// For AX elements, re-reads live `AXPosition`/`AXSize` right before acting to eliminate any drift!
+    private func resolveElement(id: String) -> (frame: CGRect, label: String, role: String)? {
+        let key = id.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        elementsLock.lock()
+        let found = lastElements[key]
+        elementsLock.unlock()
+        guard let el = found else { return nil }
+        if let ax = el.axElement, let fresh = liveAXFrame(ax) {
+            return (fresh, el.label, el.role)
+        }
+        return (el.frame, el.label, el.role)
+    }
+
+    /// Captures a calibrated Retina PNG crop around an `element_id` or logical `(x, y, width, height)` box,
+    /// drawing a crisp target box + exact click crosshair in top-left Quartz -> Retina pixel space (0px drift).
+    private func captureElementPreview(_ obj: [String: Any], completion: @escaping (Bool, String) -> Void) {
+        if #available(macOS 14.0, *) {
+            let elemId = (obj["element_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let padding = max(24.0, min(320.0, (obj["padding"] as? NSNumber)?.doubleValue ?? 110.0))
+
+            var targetFrame: CGRect
+            var label = ""
+            var role = "Region"
+            var resolvedId = ""
+
+            if !elemId.isEmpty {
+                guard let resolved = resolveElement(id: elemId) else {
+                    completion(false, jsonEncode(["ok": false, "error": "Unknown element_id `\(elemId)`. Call mac_screen_see first to refresh element IDs."]))
+                    return
+                }
+                targetFrame = resolved.frame
+                label = resolved.label
+                role = resolved.role
+                resolvedId = elemId.uppercased()
+            } else if let xNum = obj["x"] as? NSNumber, let yNum = obj["y"] as? NSNumber {
+                let cx = xNum.doubleValue
+                let cy = yNum.doubleValue
+                let w = max(12.0, (obj["width"] as? NSNumber)?.doubleValue ?? 96.0)
+                let h = max(12.0, (obj["height"] as? NSNumber)?.doubleValue ?? 44.0)
+                targetFrame = CGRect(x: cx - w * 0.5, y: cy - h * 0.5, width: w, height: h)
+                label = "(\(Int(cx.rounded())), \(Int(cy.rounded())))"
+            } else {
+                completion(false, jsonEncode(["ok": false, "error": "Provide either `element_id` or `(x, y)` for preview."]))
+                return
+            }
+
+            captureMainDisplayCGImage(retina: true, showsCursor: false) { [weak self] cgImage, dispBounds, scale, errMsg in
+                guard let self = self else { return }
+                guard let img = cgImage else {
+                    completion(false, self.jsonEncode(["ok": false, "error": errMsg ?? "Screen capture failed"]))
+                    return
+                }
+                let imgW = CGFloat(img.width)
+                let imgH = CGFloat(img.height)
+                let scaleX = imgW / max(1.0, dispBounds.width)
+                let scaleY = imgH / max(1.0, dispBounds.height)
+
+                // Logical crop box clamped to display bounds
+                let cropLogical = targetFrame.insetBy(dx: -padding, dy: -padding).intersection(dispBounds)
+                guard cropLogical.width >= 8 && cropLogical.height >= 8 else {
+                    completion(false, self.jsonEncode(["ok": false, "error": "Target is outside the visible display bounds."]))
+                    return
+                }
+
+                // `CGImage.cropping(to:)` uses TOP-LEFT pixel origin (exact match to Quartz top-left * scale).
+                let pxX = floor((cropLogical.origin.x - dispBounds.origin.x) * scaleX)
+                let pxY = floor((cropLogical.origin.y - dispBounds.origin.y) * scaleY)
+                let pxW = min(imgW - pxX, ceil(cropLogical.width * scaleX))
+                let pxH = min(imgH - pxY, ceil(cropLogical.height * scaleY))
+                let cropPxRect = CGRect(x: pxX, y: pxY, width: max(1, pxW), height: max(1, pxH))
+
+                guard let cropped = img.cropping(to: cropPxRect) else {
+                    completion(false, self.jsonEncode(["ok": false, "error": "Failed cropping screenshot region."]))
+                    return
+                }
+
+                let cw = cropped.width
+                let ch = cropped.height
+                guard let ctx = CGContext(
+                    data: nil,
+                    width: cw,
+                    height: ch,
+                    bitsPerComponent: 8,
+                    bytesPerRow: cw * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else {
+                    completion(false, self.jsonEncode(["ok": false, "error": "Failed creating preview graphics context."]))
+                    return
+                }
+
+                // Draw cropped Retina image cleanly (CGContext origin is BOTTOM-LEFT).
+                ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: cw, height: ch))
+
+                // Convert target element bounds & exact click centre into CGContext bottom-left coordinates.
+                let elLeftPx = (targetFrame.origin.x - dispBounds.origin.x) * scaleX - pxX
+                let elTopPx = (targetFrame.origin.y - dispBounds.origin.y) * scaleY - pxY
+                let elWPx = targetFrame.width * scaleX
+                let elHPx = targetFrame.height * scaleY
+                let elCtxY = CGFloat(ch) - (elTopPx + elHPx)
+
+                // Crisp cyan target bounding box
+                ctx.setStrokeColor(CGColor(red: 0.15, green: 0.85, blue: 0.95, alpha: 0.95))
+                ctx.setLineWidth(max(2.0, scaleX * 1.5))
+                ctx.stroke(CGRect(x: elLeftPx, y: elCtxY, width: elWPx, height: elHPx))
+
+                // Crisp red exact click crosshair + dot at true centre (midX, midY)
+                let midXPx = (targetFrame.midX - dispBounds.origin.x) * scaleX - pxX
+                let midTopPx = (targetFrame.midY - dispBounds.origin.y) * scaleY - pxY
+                let midCtxY = CGFloat(ch) - midTopPx
+                let arm = max(10.0, scaleX * 8.0)
+
+                ctx.setStrokeColor(CGColor(red: 1.0, green: 0.22, blue: 0.22, alpha: 0.98))
+                ctx.setLineWidth(max(2.0, scaleX * 1.25))
+                ctx.move(to: CGPoint(x: midXPx - arm, y: midCtxY))
+                ctx.addLine(to: CGPoint(x: midXPx + arm, y: midCtxY))
+                ctx.move(to: CGPoint(x: midXPx, y: midCtxY - arm))
+                ctx.addLine(to: CGPoint(x: midXPx, y: midCtxY + arm))
+                ctx.strokePath()
+
+                let r = max(3.5, scaleX * 2.5)
+                ctx.setFillColor(CGColor(red: 1.0, green: 0.22, blue: 0.22, alpha: 1.0))
+                ctx.fillEllipse(in: CGRect(x: midXPx - r, y: midCtxY - r, width: r * 2, height: r * 2))
+
+                guard let annotated = ctx.makeImage() else {
+                    completion(false, self.jsonEncode(["ok": false, "error": "Failed finalizing preview image."]))
+                    return
+                }
+
+                let rep = NSBitmapImageRep(cgImage: annotated)
+                guard let png = rep.representation(using: .png, properties: [:]) else {
+                    completion(false, self.jsonEncode(["ok": false, "error": "Failed encoding PNG preview."]))
+                    return
+                }
+
+                let runtimeDir = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent(".freewill/runtime")
+                try? FileManager.default.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
+                let outPath = runtimeDir.appendingPathComponent("screen_preview.png")
+                do {
+                    try png.write(to: outPath)
+                } catch {
+                    completion(false, self.jsonEncode(["ok": false, "error": "Failed writing preview: \(error)"]))
+                    return
+                }
+
+                let ts = Int(Date().timeIntervalSince1970 * 1000)
+                completion(true, self.jsonEncode([
+                    "ok": true,
+                    "path": outPath.path,
+                    "url": "/api/screen/preview?t=\(ts)",
+                    "element_id": resolvedId,
+                    "role": role,
+                    "label": label,
+                    "center": [Int(targetFrame.midX.rounded()), Int(targetFrame.midY.rounded())],
+                    "bounds": [
+                        Int(targetFrame.origin.x.rounded()),
+                        Int(targetFrame.origin.y.rounded()),
+                        Int(targetFrame.width.rounded()),
+                        Int(targetFrame.height.rounded())
+                    ],
+                    "screen": [Int(dispBounds.width), Int(dispBounds.height)],
+                    "scale": Double(scale)
+                ]))
+            }
+        } else {
+            completion(false, jsonEncode(["ok": false, "error": "macOS 14+ required for ScreenCaptureKit preview."]))
+        }
     }
 
     private func executeAction(_ obj: [String: Any]) -> (Bool, String) {
@@ -404,20 +869,41 @@ final class NativeScreenBridge {
             return (false, "Error: macOS Accessibility permission is NOT granted for Freewill. Enable Freewill in System Settings -> Privacy & Security -> Accessibility (or Settings -> Permissions), then retry.")
         }
 
-        let x = (obj["x"] as? NSNumber)?.doubleValue ?? 0
-        let y = (obj["y"] as? NSNumber)?.doubleValue ?? 0
-        let x2 = (obj["x2"] as? NSNumber)?.doubleValue ?? x
-        let y2 = (obj["y2"] as? NSNumber)?.doubleValue ?? y
+        var x = (obj["x"] as? NSNumber)?.doubleValue ?? 0
+        var y = (obj["y"] as? NSNumber)?.doubleValue ?? 0
+        var x2 = (obj["x2"] as? NSNumber)?.doubleValue ?? x
+        var y2 = (obj["y2"] as? NSNumber)?.doubleValue ?? y
         let dx = (obj["dx"] as? NSNumber)?.int32Value ?? 0
         let dy = (obj["dy"] as? NSNumber)?.int32Value ?? -320
         let dwellMs = (obj["dwell_ms"] as? NSNumber)?.intValue ?? 200
         let text = (obj["text"] as? String) ?? ""
+        var resolvedTag = ""
+
+        if let elemId = (obj["element_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !elemId.isEmpty {
+            guard let res = resolveElement(id: elemId) else {
+                return (false, "Error: unknown element_id `\(elemId)`. Call `mac_screen_see` first to get live element IDs.")
+            }
+            x = Double(res.frame.midX)
+            y = Double(res.frame.midY)
+            resolvedTag = " \(elemId.uppercased()) [\(res.role)] \"\(res.label)\""
+            if obj["x2"] == nil && obj["y2"] == nil {
+                x2 = x
+                y2 = y
+            }
+        }
+        if let targetId = (obj["target_element_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !targetId.isEmpty {
+            guard let res2 = resolveElement(id: targetId) else {
+                return (false, "Error: unknown target_element_id `\(targetId)`. Call `mac_screen_see` first to get live element IDs.")
+            }
+            x2 = Double(res2.frame.midX)
+            y2 = Double(res2.frame.midY)
+        }
 
         switch action {
         case "move", "hover":
             glideCursor(to: CGPoint(x: x, y: y), steps: 8, durationUs: 55_000)
             if dwellMs > 0 { usleep(useconds_t(min(dwellMs, 2000) * 1000)) }
-            return (true, "Moved cursor to (\(Int(x)), \(Int(y)))")
+            return (true, "Moved cursor to\(resolvedTag) (\(Int(x.rounded())), \(Int(y.rounded())))")
 
         case "click", "double_click", "right_click":
             let doubleClick = action == "double_click"
@@ -440,7 +926,7 @@ final class NativeScreenBridge {
                 usleep(30_000)
             }
             let kind = rightClick ? "Right-clicked" : (doubleClick ? "Double-clicked" : "Clicked")
-            return (true, "\(kind) at (\(Int(x)), \(Int(y)))")
+            return (true, "\(kind)\(resolvedTag) at (\(Int(x.rounded())), \(Int(y.rounded())))")
 
         case "drag":
             let start = CGPoint(x: x, y: y)

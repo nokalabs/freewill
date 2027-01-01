@@ -499,6 +499,24 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .route(
+            "/api/screen/preview",
+            get(|| async move {
+                let path = match crate::config::home_dir() {
+                    Ok(r) => r.join("runtime").join("screen_preview.png"),
+                    Err(_) => return (StatusCode::NOT_FOUND, "Preview not found").into_response(),
+                };
+                match std::fs::read(&path) {
+                    Ok(bytes) if bytes.len() > 64 => {
+                        let mut headers = HeaderMap::new();
+                        headers.insert(header::CONTENT_TYPE, "image/png".parse().unwrap());
+                        headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+                        (StatusCode::OK, headers, bytes).into_response()
+                    }
+                    _ => (StatusCode::NOT_FOUND, "Preview not found").into_response(),
+                }
+            }),
+        )
+        .route(
             "/vendor/marked.min.js",
             get(|| async {
                 let mut headers = HeaderMap::new();
