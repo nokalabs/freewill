@@ -210,6 +210,8 @@ struct MemoryEntryReq {
     content: String,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(default)]
+    tier: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1295,6 +1297,51 @@ pub fn build_router(state: AppState) -> Router {
             get(|| async { load_memory_bundle().unwrap_or_default() }),
         )
         .route(
+            "/api/memory/tiers",
+            get(|| async {
+                let view = memory::list_tiers().unwrap_or(memory::MemoryTiersView {
+                    core: Vec::new(),
+                    recent: Vec::new(),
+                    archives: Vec::new(),
+                });
+                Json(view)
+            }),
+        )
+        .route(
+            "/api/memory/housekeeping",
+            post(|State(st): State<AppState>| async move {
+                match memory::run_housekeeping() {
+                    Ok(rep) => {
+                        let _ = pulse::append_log(&pulse::PulseLogEntry {
+                            timestamp: chrono::Utc::now(),
+                            job_id: "manual-memory-housekeeping".to_string(),
+                            system: true,
+                            task: "3-tier memory housekeeping (dedupe & 7-day cold archive)".to_string(),
+                            tools_used: vec!["memory_housekeeping".to_string()],
+                            summary: format!(
+                                "Merged {} overlapping entries, archived {} entries older than 7d into {} cold file(s) (Core: {}, Recent: {}).",
+                                rep.merged_count,
+                                rep.archived_count,
+                                rep.archive_files_touched,
+                                rep.remaining_core,
+                                rep.remaining_recent
+                            ),
+                        });
+                        {
+                            let mut ag = st.agent.lock().await;
+                            let _ = ag.reset_with_fresh_memory();
+                        }
+                        {
+                            let mut rag = st.remote_agent.lock().await;
+                            let _ = rag.reset_with_fresh_memory();
+                        }
+                        Json(json!({ "ok": true, "report": rep }))
+                    }
+                    Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+                }
+            }),
+        )
+        .route(
             "/api/memory/entries",
             get(|| async {
                 let list = memory::list_entries().unwrap_or_default();
@@ -1307,8 +1354,14 @@ pub fn build_router(state: AppState) -> Router {
                 if req.title.trim().is_empty() || req.content.trim().is_empty() {
                     return Json(json!({ "ok": false, "error": "Title and content are required" }));
                 }
-                match memory::add_entry(req.date.as_deref(), &req.title, &req.content, req.tags) {
-                    Ok(entry) => {
+                match memory::add_entry_smart(
+                    req.date.as_deref(),
+                    &req.title,
+                    &req.content,
+                    req.tags,
+                    req.tier.as_deref(),
+                ) {
+                    Ok((entry, outcome)) => {
                         {
                             let mut ag = st.agent.lock().await;
                             let _ = ag.reset_with_fresh_memory();
@@ -1317,7 +1370,12 @@ pub fn build_router(state: AppState) -> Router {
                             let mut rag = st.remote_agent.lock().await;
                             let _ = rag.reset_with_fresh_memory();
                         }
-                        Json(json!({ "ok": true, "entry": entry }))
+                        let status = match outcome {
+                            memory::AddOutcome::Created => "created",
+                            memory::AddOutcome::MergedIntoExisting => "merged",
+                            memory::AddOutcome::DuplicateSkipped => "duplicate",
+                        };
+                        Json(json!({ "ok": true, "entry": entry, "outcome": status }))
                     }
                     Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
                 }
@@ -1329,7 +1387,7 @@ pub fn build_router(state: AppState) -> Router {
                 let tags = if req.tags.is_empty() { None } else { Some(req.tags) };
                 let title = if req.title.trim().is_empty() { None } else { Some(req.title.as_str()) };
                 let content = if req.content.trim().is_empty() { None } else { Some(req.content.as_str()) };
-                match memory::edit_entry(&id, req.date.as_deref(), title, content, tags) {
+                match memory::edit_entry(&id, req.date.as_deref(), title, content, tags, req.tier.as_deref()) {
                     Ok(Some(entry)) => {
                         {
                             let mut ag = st.agent.lock().await;
@@ -1347,9 +1405,55 @@ pub fn build_router(state: AppState) -> Router {
             }),
         )
         .route(
+            "/api/memory/entries/{id}/archive",
+            post(|State(st): State<AppState>, Path(id): Path<String>| async move {
+                match memory::archive_entry(&id) {
+                    Ok(Some(filename)) => {
+                        {
+                            let mut ag = st.agent.lock().await;
+                            let _ = ag.reset_with_fresh_memory();
+                        }
+                        {
+                            let mut rag = st.remote_agent.lock().await;
+                            let _ = rag.reset_with_fresh_memory();
+                        }
+                        Json(json!({ "ok": true, "filename": filename }))
+                    }
+                    Ok(None) => Json(json!({ "ok": false, "error": "Entry not found" })),
+                    Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+                }
+            }),
+        )
+        .route(
             "/api/memory/entries/{id}",
             delete(|State(st): State<AppState>, Path(id): Path<String>| async move {
                 let ok = memory::delete_entry(&id).unwrap_or(false);
+                if ok {
+                    {
+                        let mut ag = st.agent.lock().await;
+                        let _ = ag.reset_with_fresh_memory();
+                    }
+                    {
+                        let mut rag = st.remote_agent.lock().await;
+                        let _ = rag.reset_with_fresh_memory();
+                    }
+                }
+                Json(json!({ "deleted": ok }))
+            }),
+        )
+        .route(
+            "/api/memory/archives/{filename}/preview",
+            post(|Path(filename): Path<String>| async move {
+                match memory::open_archive_in_preview(&filename) {
+                    Ok(path) => Json(json!({ "ok": true, "path": path })),
+                    Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+                }
+            }),
+        )
+        .route(
+            "/api/memory/archives/{filename}",
+            delete(|State(st): State<AppState>, Path(filename): Path<String>| async move {
+                let ok = memory::delete_archive(&filename).unwrap_or(false);
                 if ok {
                     {
                         let mut ag = st.agent.lock().await;

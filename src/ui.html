@@ -3489,32 +3489,42 @@
     async function renderLibraryView() {
       const body = document.getElementById('libBody');
       if (activeLibTab === 'memory') {
-        const r = await fetch('/api/memory/entries');
-        const entries = r.ok ? await r.json() : [];
+        const r = await fetch('/api/memory/tiers');
+        const tiers = r.ok ? await r.json() : { core: [], recent: [], archives: [] };
+        const coreEntries = tiers.core || [];
+        const recentEntries = tiers.recent || [];
+        const archives = tiers.archives || [];
         const todayStr = new Date().toISOString().slice(0, 10);
 
         const newFormHtml = showNewMemoryForm ? `
           <div class="add-prov-card">
             <div class="panel-row">
-              <span class="panel-title">New diary entry</span>
+              <span class="panel-title">New memory entry</span>
               <button id="cancelMemBtn" class="flat-btn" type="button">Cancel</button>
             </div>
             <div class="field-stack">
+              <div class="field-group">
+                <label class="field-label" for="newMemTier">Tier</label>
+                <select id="newMemTier" class="field">
+                  <option value="recent">Recent (rolling 7-day active memory)</option>
+                  <option value="core">Core (always active, pinned)</option>
+                </select>
+              </div>
               <div class="field-group">
                 <label class="field-label" for="newMemDate">Date</label>
                 <input id="newMemDate" type="date" class="field" value="${escapeHtml(todayStr)}" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="newMemTitle">Title</label>
-                <input id="newMemTitle" class="field" placeholder="Short title (e.g. NokaLabs roadmap decision)" />
+                <input id="newMemTitle" class="field" placeholder="Short title (e.g. Project roadmap decision)" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="newMemContent">Summary</label>
-                <textarea id="newMemContent" class="field" style="min-height:92px;font-family:var(--font-sans);font-size:13px" placeholder="Concise note for Monitor to remember…"></textarea>
+                <textarea id="newMemContent" class="field" style="min-height:92px;font-family:var(--font-sans);font-size:13px" placeholder="Concise note to remember…"></textarea>
               </div>
               <div class="field-group">
                 <label class="field-label" for="newMemTags">Tags (comma-separated, optional)</label>
-                <input id="newMemTags" class="field" placeholder="e.g. work, decision" />
+                <input id="newMemTags" class="field" placeholder="e.g. work, preferences" />
               </div>
               <div class="panel-row" style="margin-top:2px">
                 <span id="newMemMsg" style="font-size:12px"></span>
@@ -3523,7 +3533,7 @@
             </div>
           </div>` : '';
 
-        const listHtml = entries.length ? entries.map((e) => {
+        const renderMemCard = (e, isCore) => {
           if (editingMemoryId === e.id) {
             return `
               <div class="diary-card">
@@ -3532,6 +3542,13 @@
                   <button class="flat-btn" data-cancel-edit type="button">Cancel</button>
                 </div>
                 <div class="field-stack">
+                  <div class="field-group">
+                    <label class="field-label" for="edTier">Tier</label>
+                    <select id="edTier" class="field">
+                      <option value="recent" ${!isCore ? 'selected' : ''}>Recent (7-day active)</option>
+                      <option value="core" ${isCore ? 'selected' : ''}>Core (always active, pinned)</option>
+                    </select>
+                  </div>
                   <div class="field-group">
                     <label class="field-label" for="edDate">Date</label>
                     <input id="edDate" type="date" class="field" value="${escapeHtml(e.date)}" />
@@ -3565,7 +3582,9 @@
                   <span class="diary-date">${escapeHtml(e.date)}</span>
                   <span class="panel-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(e.title)}</span>
                 </span>
-                <span style="display:flex;gap:4px;flex-shrink:0">
+                <span style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+                  <button class="flat-btn" style="padding:3px 8px;font-size:11px" type="button" data-tier-mem="${escapeHtml(e.id)}" data-next-tier="${isCore ? 'recent' : 'core'}" title="${isCore ? 'Move to Recent (7d)' : 'Pin to Core Memory'}">${isCore ? 'Unpin' : 'Pin'}</button>
+                  ${!isCore ? `<button class="flat-btn" style="padding:3px 8px;font-size:11px" type="button" data-arch-mem="${escapeHtml(e.id)}" title="Move to Cold Archive">Archive</button>` : ''}
                   <button class="icon-btn" type="button" data-edit-mem="${escapeHtml(e.id)}" title="Edit entry" aria-label="Edit entry">${EDIT_SVG}</button>
                   <button class="icon-btn danger" type="button" data-del-mem="${escapeHtml(e.id)}" title="Delete entry" aria-label="Delete entry">${TRASH_SVG}</button>
                 </span>
@@ -3573,19 +3592,68 @@
               <div class="md" style="margin-top:8px;color:var(--fg)">${renderMarkdown(e.content)}</div>
               ${tagsHtml}
             </div>`;
-        }).join('') : `<div class="empty-line">Memory diary is empty. Monitor automatically records dated entries for key decisions and plans, or you can add one above.</div>`;
+        };
+
+        const coreHtml = coreEntries.length
+          ? coreEntries.map((e) => renderMemCard(e, true)).join('')
+          : `<div class="empty-line" style="margin:6px 0 12px">No pinned Core memories yet. Pin enduring preferences or active projects so they always stay in context.</div>`;
+
+        const recentHtml = recentEntries.length
+          ? recentEntries.map((e) => renderMemCard(e, false)).join('')
+          : `<div class="empty-line" style="margin:6px 0 12px">No entries from the last 7 days. Older entries are neatly rolled into Cold Archives below.</div>`;
+
+        const archiveHtml = archives.length ? archives.map((a) => {
+          const kb = Math.max(1, Math.round((Number(a.size_bytes) || 0) / 1024));
+          return `
+            <div class="diary-card">
+              <div class="panel-row">
+                <span style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <span class="diary-date">${escapeHtml(a.period || 'Archive')}</span>
+                  <span class="panel-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(a.headline)}</span>
+                </span>
+                <span style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                  <button class="flat-btn" style="padding:4px 9px;font-size:11.5px" type="button" data-preview-arch="${escapeHtml(a.filename)}" title="Open in macOS Preview">Preview</button>
+                  <button class="icon-btn danger" type="button" data-del-arch="${escapeHtml(a.filename)}" title="Delete archive from Freewill" aria-label="Delete archive">${TRASH_SVG}</button>
+                </span>
+              </div>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:5px">${escapeHtml(a.filename)} · ${Number(a.entry_count) || 1} entries · ${kb} KB · topic: ${escapeHtml(a.topic || 'general')}</div>
+            </div>`;
+        }).join('') : `<div class="empty-line" style="margin:6px 0 0">No cold archives yet. Pulse automatically deduplicates and archives Recent entries older than 7 days.</div>`;
 
         body.innerHTML = `
           <div class="prov-toolbar">
             <div>
-              <div class="panel-title">Memory Diary</div>
-              <div class="prov-toolbar-sub">Dated entries managed by ${escapeHtml(monitorName())} (Monitor). Agents can read and suggest; only Monitor writes.</div>
+              <div class="panel-title">Memory</div>
+              <div class="prov-toolbar-sub">Core & Recent (7d) stay active; Pulse rolls older entries into searchable Cold Archives.</div>
             </div>
-            <button id="toggleNewMemBtn" class="icon-btn" type="button" title="New memory entry" aria-label="New memory entry">${PLUS_SVG}</button>
+            <span style="display:flex;align-items:center;gap:6px">
+              <button id="runHousekeepingBtn" class="flat-btn" type="button" title="Deduplicate entries and archive anything older than 7 days">Tidy & Archive</button>
+              <button id="toggleNewMemBtn" class="icon-btn" type="button" title="New memory entry" aria-label="New memory entry">${PLUS_SVG}</button>
+            </span>
           </div>
+          <div id="memHousekeepingMsg" style="font-size:12px;color:var(--muted);margin-bottom:8px"></div>
           ${newFormHtml}
-          ${listHtml}`;
+          <div class="panel-row" style="margin:10px 0 6px"><span class="panel-title" style="font-size:12.5px">Core Memory (Pinned · Always Active)</span><span class="tag">${coreEntries.length}</span></div>
+          ${coreHtml}
+          <div class="panel-row" style="margin:16px 0 6px"><span class="panel-title" style="font-size:12.5px">Recent Memory (Last 7 Days)</span><span class="tag">${recentEntries.length}</span></div>
+          ${recentHtml}
+          <div class="panel-row" style="margin:16px 0 6px"><span class="panel-title" style="font-size:12.5px">Cold Archives (macOS Preview & Searchable)</span><span class="tag">${archives.length}</span></div>
+          ${archiveHtml}`;
 
+        const hkBtn = document.getElementById('runHousekeepingBtn');
+        if (hkBtn) {
+          hkBtn.onclick = async () => {
+            hkBtn.disabled = true;
+            hkBtn.textContent = 'Tidying…';
+            const res = await fetch('/api/memory/housekeeping', { method: 'POST' }).then((x) => x.json()).catch(() => null);
+            await renderLibraryView();
+            const msgEl = document.getElementById('memHousekeepingMsg');
+            if (msgEl && res && res.ok && res.report) {
+              const rep = res.report;
+              msgEl.textContent = `Tidied: merged ${rep.merged_count} duplicate(s), archived ${rep.archived_count} older entries into ${rep.archive_files_touched} cold file(s).`;
+            }
+          };
+        }
         document.getElementById('toggleNewMemBtn').onclick = () => {
           showNewMemoryForm = !showNewMemoryForm;
           editingMemoryId = null;
@@ -3599,6 +3667,7 @@
             const title = document.getElementById('newMemTitle').value.trim();
             const content = document.getElementById('newMemContent').value.trim();
             const date = document.getElementById('newMemDate').value.trim();
+            const tier = document.getElementById('newMemTier').value;
             const tags = document.getElementById('newMemTags').value.split(',').map((s) => s.trim()).filter(Boolean);
             if (!title || !content) {
               document.getElementById('newMemMsg').textContent = 'Title and summary are required.';
@@ -3606,7 +3675,7 @@
             }
             await fetch('/api/memory/entries', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ date, title, content, tags })
+              body: JSON.stringify({ date, title, content, tags, tier })
             });
             showNewMemoryForm = false;
             renderLibraryView();
@@ -3624,18 +3693,45 @@
             const date = document.getElementById('edDate').value.trim();
             const title = document.getElementById('edTitle').value.trim();
             const content = document.getElementById('edContent').value.trim();
+            const tier = document.getElementById('edTier').value;
             const tags = document.getElementById('edTags').value.split(',').map((s) => s.trim()).filter(Boolean);
             await fetch('/api/memory/entries/' + encodeURIComponent(id), {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ date, title, content, tags })
+              body: JSON.stringify({ date, title, content, tags, tier })
             });
             editingMemoryId = null;
+            renderLibraryView();
+          };
+        });
+        body.querySelectorAll('[data-tier-mem]').forEach((b) => {
+          b.onclick = async () => {
+            await fetch('/api/memory/entries/' + encodeURIComponent(b.dataset.tierMem), {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ tier: b.dataset.nextTier })
+            });
+            renderLibraryView();
+          };
+        });
+        body.querySelectorAll('[data-arch-mem]').forEach((b) => {
+          b.onclick = async () => {
+            await fetch('/api/memory/entries/' + encodeURIComponent(b.dataset.archMem) + '/archive', { method: 'POST' });
             renderLibraryView();
           };
         });
         body.querySelectorAll('[data-del-mem]').forEach((b) => {
           b.onclick = async () => {
             await fetch('/api/memory/entries/' + encodeURIComponent(b.dataset.delMem), { method: 'DELETE' });
+            renderLibraryView();
+          };
+        });
+        body.querySelectorAll('[data-preview-arch]').forEach((b) => {
+          b.onclick = async () => {
+            await fetch('/api/memory/archives/' + encodeURIComponent(b.dataset.previewArch) + '/preview', { method: 'POST' });
+          };
+        });
+        body.querySelectorAll('[data-del-arch]').forEach((b) => {
+          b.onclick = async () => {
+            await fetch('/api/memory/archives/' + encodeURIComponent(b.dataset.delArch), { method: 'DELETE' });
             renderLibraryView();
           };
         });

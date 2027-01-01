@@ -117,6 +117,22 @@ pub fn ensure_system_jobs() -> Result<()> {
         changed = true;
     }
 
+    if !state.jobs.iter().any(|j| j.id == "system-memory-housekeeping") {
+        state.jobs.push(PulseJob {
+            id: "system-memory-housekeeping".to_string(),
+            schedule: PulseSchedule::Interval { seconds: 6 * 3600 },
+            command: None,
+            prompt: Some(
+                "System 3-tier memory housekeeping: deduplicate overlapping Core/Recent entries and roll Recent entries older than 7 days into topic-grouped Cold Archive Markdown files."
+                    .to_string(),
+            ),
+            alert_agent: false,
+            system: true,
+            last_run: Some(now),
+        });
+        changed = true;
+    }
+
     if changed {
         save_state(&state)?;
     }
@@ -192,6 +208,29 @@ pub async fn run_loop(tick_secs: u64, alert_tx: Arc<Sender<PulseTrigger>>) {
                 PulseSchedule::Cron { expr } => check_cron && matches_cron(expr, &now),
             };
             if !due {
+                continue;
+            }
+
+            if job.id == "system-memory-housekeeping" {
+                if let Ok(rep) = crate::memory::run_housekeeping() {
+                    let _ = append_log(&PulseLogEntry {
+                        timestamp: now,
+                        job_id: job.id.clone(),
+                        system: true,
+                        task: "3-tier memory housekeeping (dedupe & 7-day cold archive)".to_string(),
+                        tools_used: vec!["memory_housekeeping".to_string()],
+                        summary: format!(
+                            "Merged {} duplicate/overlapping entries, archived {} entries older than 7d into {} cold file(s) (Core: {}, Recent: {}).",
+                            rep.merged_count,
+                            rep.archived_count,
+                            rep.archive_files_touched,
+                            rep.remaining_core,
+                            rep.remaining_recent
+                        ),
+                    });
+                }
+                job.last_run = Some(now);
+                dirty = true;
                 continue;
             }
 

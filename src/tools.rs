@@ -445,7 +445,7 @@ pub async fn execute_worker_safe_tool(name: &str, args: &Value) -> String {
     match name {
         "search_knowledge" => tool_search_knowledge(args),
         "read_conversation" => tool_read_conversation(args),
-        "memory_list" => tool_memory_list(),
+        "memory_list" => tool_memory_list(args),
         "memory_read" => tool_memory_read(args),
         "run_shell" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
@@ -714,12 +714,13 @@ pub async fn execute_tool(
                 Err(e) => format!("Summary error: {e}"),
             }
         }
-        "memory_list" => tool_memory_list(),
+        "memory_list" => tool_memory_list(args),
         "memory_read" => tool_memory_read(args),
         "memory_add" => {
             let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
             let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("").trim();
             let date = args.get("date").and_then(|v| v.as_str());
+            let tier = args.get("tier").and_then(|v| v.as_str());
             let tags: Vec<String> = args
                 .get("tags")
                 .and_then(|v| v.as_array())
@@ -728,8 +729,16 @@ pub async fn execute_tool(
             if title.is_empty() || content.is_empty() {
                 return "Error: `title` and `content` are required.".to_string();
             }
-            match memory::add_entry(date, title, content, tags) {
-                Ok(e) => format!("Added diary memory `{}` ({}) — {}", e.id, e.date, e.title),
+            match memory::add_entry_smart(date, title, content, tags, tier) {
+                Ok((e, memory::AddOutcome::Created)) => {
+                    format!("Added {} memory `{}` ({}) — {}", e.tier, e.id, e.date, e.title)
+                }
+                Ok((e, memory::AddOutcome::MergedIntoExisting)) => {
+                    format!("Merged new details into existing {} memory `{}` ({}) — {}", e.tier, e.id, e.date, e.title)
+                }
+                Ok((e, memory::AddOutcome::DuplicateSkipped)) => {
+                    format!("Already remembered in {} memory `{}` ({}) — {} (skipped duplicate).", e.tier, e.id, e.date, e.title)
+                }
                 Err(err) => format!("Memory add error: {err}"),
             }
         }
@@ -738,14 +747,22 @@ pub async fn execute_tool(
             let date = args.get("date").and_then(|v| v.as_str());
             let title = args.get("title").and_then(|v| v.as_str());
             let content = args.get("content").and_then(|v| v.as_str());
+            let tier = args.get("tier").and_then(|v| v.as_str());
             let tags: Option<Vec<String>> = args.get("tags").and_then(|v| v.as_array()).map(|arr| {
                 arr.iter().filter_map(|x| x.as_str().map(String::from)).collect()
             });
             if id.is_empty() {
                 return "Error: `id` is required.".to_string();
             }
-            match memory::edit_entry(id, date, title, content, tags) {
-                Ok(Some(e)) => format!("Updated diary memory `{}` ({}) — {}", e.id, e.date, e.title),
+            if tier.map(|t| t.eq_ignore_ascii_case("archive") || t.eq_ignore_ascii_case("cold")).unwrap_or(false) {
+                return match memory::archive_entry(id) {
+                    Ok(Some(fname)) => format!("Moved memory `{id}` into Cold Archive `{fname}`."),
+                    Ok(None) => format!("Memory entry `{id}` not found."),
+                    Err(err) => format!("Memory archive error: {err}"),
+                };
+            }
+            match memory::edit_entry(id, date, title, content, tags, tier) {
+                Ok(Some(e)) => format!("Updated {} memory `{}` ({}) — {}", e.tier, e.id, e.date, e.title),
                 Ok(None) => format!("Memory entry `{id}` not found."),
                 Err(err) => format!("Memory edit error: {err}"),
             }
@@ -858,31 +875,20 @@ fn tool_search_knowledge(args: &Value) -> String {
     if query.is_empty() {
         return "Error: `query` is required.".to_string();
     }
-    let terms: Vec<String> = query
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() >= 2)
-        .map(String::from)
-        .collect();
 
-    let mut all_hits: Vec<conversations::SearchHit> = Vec::new();
-    if let Ok(entries) = memory::list_entries() {
-        for e in entries {
-            let hay = format!("{} {} {} {}", e.date, e.title, e.tags.join(" "), e.content).to_lowercase();
-            let score = conversations::score_terms(&hay, &terms);
-            if score > 0 {
-                all_hits.push(conversations::SearchHit {
-                    source: "memory".to_string(),
-                    id: e.id,
-                    title: e.title,
-                    date: e.date,
-                    score: score + 2,
-                    snippet: e.content.chars().take(240).collect::<String>().replace('\n', " "),
-                });
-            }
-        }
-    }
-    if let Ok(conv_hits) = conversations::search_conversations(query, deep, 8) {
+    // Tier-prioritised memory search: 1. Recent (7d) -> 2. Core (pinned) -> 3. Cold Archive (.md)
+    let mut all_hits: Vec<conversations::SearchHit> = memory::search_tiered(query, 8)
+        .into_iter()
+        .map(|h| conversations::SearchHit {
+            source: format!("memory:{}", h.tier),
+            id: h.id,
+            title: h.title,
+            date: h.date,
+            score: h.score,
+            snippet: h.snippet,
+        })
+        .collect();
+    if let Ok(conv_hits) = conversations::search_conversations(query, deep, 6) {
         all_hits.extend(conv_hits);
     }
 
@@ -890,7 +896,7 @@ fn tool_search_knowledge(args: &Value) -> String {
     all_hits.truncate(10);
 
     if all_hits.is_empty() {
-        return format!("No matches found for `{query}` across Memory Diary or conversations.");
+        return format!("No matches found for `{query}` across Recent, Core, Cold Archives, or conversations.");
     }
     all_hits
         .iter()
@@ -928,23 +934,82 @@ fn tool_read_conversation(args: &Value) -> String {
     }
 }
 
-fn tool_memory_list() -> String {
-    match memory::list_entries() {
-        Ok(list) if list.is_empty() => "No memory entries yet.".to_string(),
-        Ok(list) => list
+fn tool_memory_list(args: &Value) -> String {
+    let tier = args
+        .get("tier")
+        .and_then(|v| v.as_str())
+        .unwrap_or("all")
+        .trim()
+        .to_ascii_lowercase();
+    let query = args
+        .get("query")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, 40) as usize;
+
+    let Ok(view) = memory::list_tiers() else {
+        return "Memory list error.".to_string();
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let matches_q = |hay: &str| query.is_empty() || hay.to_ascii_lowercase().contains(&query);
+
+    if matches!(tier.as_str(), "all" | "core" | "pinned") {
+        let core: Vec<_> = view
+            .core
             .iter()
-            .map(|e| {
-                let tags = if e.tags.is_empty() {
-                    String::new()
-                } else {
-                    format!(" [{}]", e.tags.join(", "))
-                };
-                format!("- `{}` ({}) **{}**{}", e.id, e.date, e.title, tags)
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(e) => format!("Memory list error: {e}"),
+            .filter(|e| matches_q(&format!("{} {} {}", e.title, e.tags.join(" "), e.content)))
+            .take(limit)
+            .collect();
+        if !core.is_empty() {
+            lines.push("## Core Memory (pinned)".to_string());
+            for e in core {
+                let tags = if e.tags.is_empty() { String::new() } else { format!(" [{}]", e.tags.join(", ")) };
+                lines.push(format!("- `{}` ({}) **{}**{}", e.id, e.date, e.title, tags));
+            }
+        }
     }
+    if matches!(tier.as_str(), "all" | "recent") {
+        let recent: Vec<_> = view
+            .recent
+            .iter()
+            .filter(|e| matches_q(&format!("{} {} {}", e.title, e.tags.join(" "), e.content)))
+            .take(limit)
+            .collect();
+        if !recent.is_empty() {
+            lines.push("## Recent Memory (last 7 days)".to_string());
+            for e in recent {
+                let tags = if e.tags.is_empty() { String::new() } else { format!(" [{}]", e.tags.join(", ")) };
+                lines.push(format!("- `{}` ({}) **{}**{}", e.id, e.date, e.title, tags));
+            }
+        }
+    }
+    if matches!(tier.as_str(), "all" | "archive" | "cold") {
+        let archs: Vec<_> = view
+            .archives
+            .iter()
+            .filter(|a| matches_q(&format!("{} {} {}", a.filename, a.headline, a.topic)))
+            .take(limit)
+            .collect();
+        if !archs.is_empty() {
+            lines.push("## Cold Archives".to_string());
+            for a in archs {
+                lines.push(format!(
+                    "- `{}` ({}, {} entries) — {}",
+                    a.filename, a.period, a.entry_count, a.headline
+                ));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return "No matching memory entries found.".to_string();
+    }
+    lines.join("\n")
 }
 
 fn tool_memory_read(args: &Value) -> String {
@@ -952,8 +1017,17 @@ fn tool_memory_read(args: &Value) -> String {
     if id.is_empty() {
         return "Error: `id` is required.".to_string();
     }
+    if id.ends_with(".md") {
+        return match memory::read_archive(id) {
+            Ok(raw) => truncate(&raw, 7000),
+            Err(e) => format!("Cold archive `{id}` not found: {e}"),
+        };
+    }
     match memory::get_entry(id) {
-        Ok(Some(e)) => format!("# {} ({})\nID: `{}`\n\n{}", e.title, e.date, e.id, e.content),
+        Ok(Some(e)) => format!(
+            "# {} ({})\nID: `{}` | Tier: {}\n\n{}",
+            e.title, e.date, e.id, e.tier, e.content
+        ),
         Ok(None) => format!("Memory entry `{id}` not found."),
         Err(e) => format!("Memory read error: {e}"),
     }
@@ -1822,15 +1896,22 @@ fn def_report_to_monitor() -> Value {
 fn def_memory_list() -> Value {
     json!({
         "name": "memory_list",
-        "description": "List all dated diary memory entries (ID, date, title, tags).",
-        "parameters": { "type": "object", "properties": {} }
+        "description": "List compact paginated memory headers across tiers (Core, Recent 7d, Cold Archives) without flooding context.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tier": { "type": "string", "enum": ["all", "recent", "core", "archive"], "description": "Filter by memory tier (default 'all')" },
+                "query": { "type": "string", "description": "Optional keyword filter" },
+                "limit": { "type": "integer", "description": "Max entries per tier (default 20, max 40)" }
+            }
+        }
     })
 }
 
 fn def_memory_read() -> Value {
     json!({
         "name": "memory_read",
-        "description": "Read the full Markdown body of a dated memory entry by ID.",
+        "description": "Read the full Markdown body of a memory entry by ID or a Cold Archive file by filename (e.g. '2027-01-work.md').",
         "parameters": {
             "type": "object",
             "properties": { "id": { "type": "string" } },
@@ -1842,14 +1923,15 @@ fn def_memory_read() -> Value {
 fn def_memory_add() -> Value {
     json!({
         "name": "memory_add",
-        "description": "Add a dated entry to Monitor's memory diary (Monitor-only). Keep entries short, factual, and scannable.",
+        "description": "Save a concise factual memory entry (Monitor-only). Automatically deduplicates & merges overlapping entries so memory stays clean. Use `tier=\"core\"` only for evergreen profile/preferences/active projects; use `tier=\"recent\"` (default) for dated notes that auto-archive after 7 days.",
         "parameters": {
             "type": "object",
             "properties": {
                 "date": { "type": "string", "description": "Optional YYYY-MM-DD date (defaults to today)" },
                 "title": { "type": "string", "description": "Short descriptive title" },
-                "content": { "type": "string", "description": "Concise Markdown summary of what to remember" },
-                "tags": { "type": "array", "items": { "type": "string" } }
+                "content": { "type": "string", "description": "Concise Markdown summary of what to remember (keep under 600 chars)" },
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "tier": { "type": "string", "enum": ["recent", "core"], "description": "'recent' (7-day active diary, default) or 'core' (always-active pinned fact)" }
             },
             "required": ["title", "content"]
         }
@@ -1859,7 +1941,7 @@ fn def_memory_add() -> Value {
 fn def_memory_edit() -> Value {
     json!({
         "name": "memory_edit",
-        "description": "Edit an existing dated memory entry by ID (Monitor-only).",
+        "description": "Edit an existing memory entry by ID, promote/demote its tier ('core' or 'recent'), or pass `tier=\"archive\"` to move it to Cold Archive immediately (Monitor-only).",
         "parameters": {
             "type": "object",
             "properties": {
@@ -1867,7 +1949,8 @@ fn def_memory_edit() -> Value {
                 "date": { "type": "string" },
                 "title": { "type": "string" },
                 "content": { "type": "string" },
-                "tags": { "type": "array", "items": { "type": "string" } }
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "tier": { "type": "string", "enum": ["recent", "core", "archive"] }
             },
             "required": ["id"]
         }

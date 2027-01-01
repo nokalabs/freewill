@@ -144,10 +144,44 @@ final class NativeScreenBridge {
         reply("404 Not Found", "text/plain", "Not found")
     }
 
-    /// Exact Quartz global logical bounds of the primary display (top-left origin, 1:1 with CGEvent & AXUIElement).
-    private func mainDisplayBounds() -> CGRect {
-        let b = CGDisplayBounds(CGMainDisplayID())
+    /// Exact Quartz global logical bounds of the given display (top-left origin, 1:1 with CGEvent & AXUIElement).
+    private func displayBounds(for displayID: CGDirectDisplayID) -> CGRect {
+        let b = CGDisplayBounds(displayID)
         return (b.width > 0 && b.height > 0) ? b : CGRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    private func mainDisplayBounds() -> CGRect {
+        return displayBounds(for: CGMainDisplayID())
+    }
+
+    /// Resolves which display currently contains a Quartz logical point (supports negative/multi-monitor coordinates).
+    private func displayID(containing point: CGPoint) -> CGDirectDisplayID {
+        var did: CGDirectDisplayID = CGMainDisplayID()
+        var count: UInt32 = 0
+        if CGGetDisplaysWithPoint(point, 1, &did, &count) == .success && count > 0 {
+            return did
+        }
+        return CGMainDisplayID()
+    }
+
+    /// Resolves the display owning the frontmost app's focused window (falling back to cursor's display, then main).
+    private func activeWindowDisplayID() -> CGDirectDisplayID {
+        if isAccessibilityTrusted(prompt: false) {
+            var frontPid: pid_t = 0
+            DispatchQueue.main.sync {
+                frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+            }
+            if frontPid > 0 {
+                let axApp = AXUIElementCreateApplication(frontPid)
+                var winRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+                   let win = winRef,
+                   let frame = liveAXFrame(win as! AXUIElement) {
+                    return displayID(containing: CGPoint(x: frame.midX, y: frame.midY))
+                }
+            }
+        }
+        return displayID(containing: currentCursorPoint())
     }
 
     private func backingScale(for displayID: CGDirectDisplayID) -> CGFloat {
@@ -322,7 +356,8 @@ final class NativeScreenBridge {
     }
 
     @available(macOS 14.0, *)
-    private func captureMainDisplayCGImage(
+    private func captureDisplayCGImage(
+        targetDisplayID: CGDirectDisplayID? = nil,
         retina: Bool,
         showsCursor: Bool,
         completion: @escaping (CGImage?, CGRect, CGFloat, String?) -> Void
@@ -331,21 +366,23 @@ final class NativeScreenBridge {
             completion(nil, mainDisplayBounds(), 1.0, "Screen Recording permission is NOT granted for Freewill.")
             return
         }
+        let wantedID = targetDisplayID ?? activeWindowDisplayID()
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self] content, error in
             guard let self = self else { return }
             guard error == nil, let displays = content?.displays, !displays.isEmpty else {
-                completion(nil, self.mainDisplayBounds(), 1.0, error?.localizedDescription ?? "No display found")
+                completion(nil, self.displayBounds(for: wantedID), 1.0, error?.localizedDescription ?? "No display found")
                 return
             }
-            let mainID = CGMainDisplayID()
-            let display = displays.first(where: { $0.displayID == mainID }) ?? displays[0]
-            let dispBounds = CGDisplayBounds(display.displayID)
+            let display = displays.first(where: { $0.displayID == wantedID })
+                ?? displays.first(where: { $0.displayID == CGMainDisplayID() })
+                ?? displays[0]
+            let dispBounds = self.displayBounds(for: display.displayID)
             let scale: CGFloat = retina ? self.backingScale(for: display.displayID) : 1.0
 
             let filter = SCContentFilter(display: display, excludingWindows: [])
             let config = SCStreamConfiguration()
             // Lock sourceRect to exact display logical bounds & scalesToFit = false so pixel mapping is 1:1
-            // with ZERO letterboxing, aspect distortion, or notch/menu-bar Y drift.
+            // with ZERO letterboxing, aspect distortion, or notch/menu-bar Y drift on any Mac or external monitor.
             config.sourceRect = CGRect(origin: .zero, size: dispBounds.size)
             config.width = max(1, Int((dispBounds.width * scale).rounded()))
             config.height = max(1, Int((dispBounds.height * scale).rounded()))
@@ -364,7 +401,7 @@ final class NativeScreenBridge {
 
     private func captureScreenshotPNG(completion: @escaping (Data?) -> Void) {
         if #available(macOS 14.0, *) {
-            captureMainDisplayCGImage(retina: false, showsCursor: true) { cgImage, _, _, _ in
+            captureDisplayCGImage(targetDisplayID: nil, retina: false, showsCursor: true) { cgImage, _, _, _ in
                 guard let img = cgImage else {
                     completion(nil)
                     return
@@ -516,9 +553,9 @@ final class NativeScreenBridge {
         }
 
         if #available(macOS 14.0, *) {
-            // Capture at native Retina backing resolution so Vision `.accurate` reads razor-sharp UI labels
-            // and computes pixel-exact sub-word bounding boxes.
-            captureMainDisplayCGImage(retina: true, showsCursor: false) { [weak self] cgImage, dispBounds, scale, errMsg in
+            // Capture the display owning the frontmost window at native Retina backing resolution
+            // so multi-monitor Macs (Retina + 1x external) map 1:1 to global Quartz coordinates.
+            captureDisplayCGImage(targetDisplayID: nil, retina: true, showsCursor: false) { [weak self] cgImage, dispBounds, scale, errMsg in
                 guard let self = self else { return }
                 guard let img = cgImage else {
                     completion(false, "Error: live screen capture unavailable (\(errMsg ?? "capture failed")). Check Screen Recording permission for Freewill.")
@@ -731,7 +768,8 @@ final class NativeScreenBridge {
                 return
             }
 
-            captureMainDisplayCGImage(retina: true, showsCursor: false) { [weak self] cgImage, dispBounds, scale, errMsg in
+            let targetDisp = displayID(containing: CGPoint(x: targetFrame.midX, y: targetFrame.midY))
+            captureDisplayCGImage(targetDisplayID: targetDisp, retina: true, showsCursor: false) { [weak self] cgImage, dispBounds, scale, errMsg in
                 guard let self = self else { return }
                 guard let img = cgImage else {
                     completion(false, self.jsonEncode(["ok": false, "error": errMsg ?? "Screen capture failed"]))
